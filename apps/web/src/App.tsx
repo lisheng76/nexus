@@ -4,6 +4,8 @@ import ChatView from "./ChatView";
 import FilesView from "./FilesView";
 import GroupView from "./GroupView";
 import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsPhase2";
+import LlmModelSelect, { splitLlmValue } from "./LlmModelSelect";
+import UserAgentsTab from "./UserAgentsTab";
 
 type Role = "superadmin" | "user";
 type User = {
@@ -382,37 +384,6 @@ function UsersTab({ currentUser, agents, onChanged }: { currentUser: User; agent
   );
 }
 
-function LlmModelSelect({ value, onChange, providers, placeholder }: {
-  value: string; onChange: (value: string) => void; providers: any[]; placeholder?: string;
-}) {
-  const groups = providers
-    .map((p) => ({
-      p,
-      models: Array.from(new Set([...(p.models || []), ...(p.defaultModel ? [p.defaultModel] : [])])) as string[],
-    }))
-    .filter((g) => g.models.length > 0);
-  const known = new Set(groups.flatMap((g) => g.models.map((m) => `${g.p.id}::${m}`)));
-  const hasFallback = !!value && !known.has(value);
-  return (
-    <select value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">{placeholder || "未指定（使用自带配置）"}</option>
-      {hasFallback && <option value={value}>{value.replace("::", " / ")}（不可用）</option>}
-      {groups.map(({ p, models }) => (
-        <optgroup key={p.id} label={`${p.name}${p.scope === "system" ? "（系统）" : ""}${p.enabled === false ? "（已禁用）" : ""}`}>
-          {models.map((m) => <option key={m} value={`${p.id}::${m}`}>{m}{m === p.defaultModel ? " · 供应商默认" : ""}</option>)}
-        </optgroup>
-      ))}
-    </select>
-  );
-}
-
-function splitLlmValue(value: string): { llmProviderId: string; llmModel: string } | null {
-  if (!value) return null;
-  const idx = value.indexOf("::");
-  if (idx <= 0) return null;
-  return { llmProviderId: value.slice(0, idx), llmModel: value.slice(idx + 2) };
-}
-
 function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promise<void> }) {
   const emptyForm = { name: "", description: "", kind: "local", scope: "system", ownerUserId: "", config: "{}", llm: "", remoteFriendId: "", remoteAgentId: "" };
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -761,6 +732,7 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
   useEffect(() => { void loadAdmin(); }, [loadAdmin]);
   const tabs = [
     { id: "general", label: "常规与个人" },
+    ...(!isAdmin ? [{ id: "my-agents", label: "智能体" }] : []),
     { id: "friends", label: "好友与联系人" },
     { id: "providers", label: "大模型供应商" },
     ...(isAdmin ? [
@@ -781,6 +753,7 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
       </nav>
       <div className="settings-content">
         {tab === "general" && <GeneralTab user={user} system={system} preferences={preferences} isAdmin={isAdmin} onUserUpdated={onUserUpdated} onPreferences={onPreferences} />}
+        {tab === "my-agents" && !isAdmin && <UserAgentsTab />}
         {tab === "friends" && <FriendsTab />}
         {tab === "providers" && <ProvidersTab isAdmin={isAdmin} />}
         {tab === "users" && isAdmin && <UsersTab currentUser={user} agents={agents} onChanged={async () => { await loadAdmin(); await onUserUpdated(); }} />}

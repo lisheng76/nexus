@@ -68,6 +68,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .form label:not(.check-row) > input, .form label:not(.check-row) > select, .form label:not(.check-row) > textarea { width: 100%; max-width: 100%; }
 .form label.check-row { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
 .form-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.full-span { grid-column: 1 / -1; }
+.settings-static { padding: 7px 9px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; min-height: 36px; display: flex; align-items: center; line-height: 1.4; }
 
 /* App shell */
 .app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }

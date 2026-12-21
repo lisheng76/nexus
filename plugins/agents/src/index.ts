@@ -38,6 +38,8 @@ interface ProviderInfo {
   models: string[];
   defaultModel: string;
   enabled: boolean;
+  scope: string;
+  ownerUserId: string | null;
 }
 interface ProvidersLike {
   getProviderById(id: string): ProviderInfo | null;
@@ -132,6 +134,39 @@ export class AgentsService extends Service {
         agents,
       });
     });
+
+    // Per-user settings for agents granted to the current user. These settings never change
+    // the shared agent definition and only apply to this user's runs.
+    http.get("/api/v1/agents/settings", async (rc) => {
+      const user = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      const agents = this.rbac.availableAgents(user).map((a) => this.publicUserAgent(a, user.id));
+      rc.sendJson(200, { agents });
+    });
+
+    http.put("/api/v1/agents/settings/:agentId", async (rc) => {
+      const user = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      const agent = this.getAgent(rc.params.agentId);
+      if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, agent.id)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const settings = this.saveUserAgentSettings(user, agent.id, body);
+      this.audit?.log(user, "agent.user_settings.update", "agent", agent.id, {
+        llmProviderId: settings.llmProviderId || null,
+        llmModel: settings.llmModel || null,
+        hasCustomInstruction: !!settings.customInstruction,
+      });
+      rc.sendJson(200, { agent: this.publicUserAgent(agent, user.id), settings });
+    });
+
+    http.delete("/api/v1/agents/settings/:agentId", async (rc) => {
+      const user = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      const agent = this.getAgent(rc.params.agentId);
+      if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, agent.id)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+      this.db.run("DELETE FROM user_agent_settings WHERE user_id = ? AND agent_id = ?", user.id, agent.id);
+      rc.sendNoContent();
+    });
   }
 
   private get db(): SqliteDatabase {
@@ -187,6 +222,70 @@ export class AgentsService extends Service {
     if (provider.models.length && !provider.models.includes(model) && provider.defaultModel !== model) {
       throw new HttpError(400, "UNKNOWN_MODEL", "所选模型不在该供应商的模型列表中");
     }
+  }
+
+  private emptyUserAgentSettings(): { llmProviderId: string; llmModel: string; customInstruction: string; updatedAt: string | null } {
+    return { llmProviderId: "", llmModel: "", customInstruction: "", updatedAt: null };
+  }
+
+  getUserAgentSettings(userId: string, agentId: string): { llmProviderId: string; llmModel: string; customInstruction: string; updatedAt: string | null } {
+    const row = this.db.get<any>("SELECT * FROM user_agent_settings WHERE user_id = ? AND agent_id = ?", userId, agentId);
+    if (!row) return this.emptyUserAgentSettings();
+    return {
+      llmProviderId: String(row.llm_provider_id || ""),
+      llmModel: String(row.llm_model || ""),
+      customInstruction: String(row.custom_instruction || ""),
+      updatedAt: row.updated_at ? String(row.updated_at) : null,
+    };
+  }
+
+  private publicUserAgent(agent: AgentDefinition, userId: string) {
+    const settings = this.getUserAgentSettings(userId, agent.id);
+    return {
+      id: agent.id,
+      name: agent.name,
+      description: agent.description,
+      kind: agent.kind,
+      scope: agent.scope,
+      enabled: agent.enabled,
+      updatedAt: agent.updatedAt,
+      settings,
+      defaults: {
+        llmProviderId: typeof agent.config.llmProviderId === "string" ? agent.config.llmProviderId : "",
+        llmModel: typeof agent.config.llmModel === "string" ? agent.config.llmModel : "",
+      },
+    };
+  }
+
+  private saveUserAgentSettings(user: UserPublic, agentId: string, body: Record<string, unknown>) {
+    const existing = this.getUserAgentSettings(user.id, agentId);
+    const providerId = body.llmProviderId === undefined ? existing.llmProviderId : (typeof body.llmProviderId === "string" ? body.llmProviderId.trim() : "");
+    const model = body.llmModel === undefined ? existing.llmModel : (typeof body.llmModel === "string" ? body.llmModel.trim() : "");
+    let instruction = body.customInstruction === undefined ? existing.customInstruction : (typeof body.customInstruction === "string" ? body.customInstruction.trim() : "");
+    if (instruction.length > 2000) throw new HttpError(400, "VALIDATION_ERROR", "自定义指令不能超过 2000 个字符");
+    if (providerId || model) {
+      if (!providerId) throw new HttpError(400, "LLM_PROVIDER_REQUIRED", "请选择 LLM 供应商");
+      if (!model) throw new HttpError(400, "LLM_MODEL_REQUIRED", "请选择默认大模型");
+      const provider = this.providers.getProviderById(providerId);
+      if (!provider) throw new HttpError(400, "UNKNOWN_PROVIDER", "LLM 供应商不存在");
+      if (!provider.enabled) throw new HttpError(400, "PROVIDER_DISABLED", "LLM 供应商已禁用");
+      if (!(provider.scope === "system" || provider.ownerUserId === user.id)) {
+        throw new HttpError(400, "PROVIDER_FORBIDDEN", "只能选择系统供应商或自己的个人供应商");
+      }
+      if (provider.models.length && !provider.models.includes(model) && provider.defaultModel !== model) {
+        throw new HttpError(400, "UNKNOWN_MODEL", "所选模型不在该供应商的模型列表中");
+      }
+    }
+    if (!providerId && !model && !instruction) {
+      this.db.run("DELETE FROM user_agent_settings WHERE user_id = ? AND agent_id = ?", user.id, agentId);
+      return this.emptyUserAgentSettings();
+    }
+    const now = nowIso();
+    this.db.run(
+      "INSERT INTO user_agent_settings (user_id, agent_id, llm_provider_id, llm_model, custom_instruction, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, agent_id) DO UPDATE SET llm_provider_id = excluded.llm_provider_id, llm_model = excluded.llm_model, custom_instruction = excluded.custom_instruction, updated_at = excluded.updated_at",
+      user.id, agentId, providerId, model, instruction, now,
+    );
+    return this.getUserAgentSettings(user.id, agentId);
   }
 
   private runCommand(command: string, args: string[], timeoutMs = 6000): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -379,7 +478,14 @@ export class AgentsService extends Service {
   async run(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult> {
     // Resolve remote agents: a remote agent bound to a friend's agent delegates to that
     // friend's agent configuration (the creator's optional LLM selection overrides it).
-    let effective = agent;
+    const userSettings = input.userId ? this.getUserAgentSettings(input.userId, agent.id) : null;
+    const baseCfg: Record<string, unknown> = { ...(agent.config || {}) };
+    if (userSettings?.llmProviderId && userSettings.llmModel) {
+      baseCfg.llmProviderId = userSettings.llmProviderId;
+      baseCfg.llmModel = userSettings.llmModel;
+    }
+    const customInstruction = userSettings?.customInstruction?.trim() || "";
+    let effective: AgentDefinition = { ...agent, config: baseCfg };
     let depth = 0;
     const seen = new Set<string>([agent.id]);
     const fail = (error: string): AgentRunResult => ({ nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error });
@@ -437,9 +543,22 @@ export class AgentsService extends Service {
           return fail(`准备 Prime Agent 模型配置失败：${String((e as Error)?.message || e)}`);
         }
       }
-      return await this.runAdapterWithPrimeRecovery(effective, cfg, input, adapter);
+      const runInput = this.withUserInstruction(input, cfg, adapter, customInstruction);
+      return await this.runAdapterWithPrimeRecovery(effective, cfg, runInput, adapter);
     }
-    return await this.runAdapterWithPrimeRecovery(effective, cfg, input, adapterFor(effective));
+    const adapter = adapterFor(effective);
+    const runInput = this.withUserInstruction(input, cfg, adapter, customInstruction);
+    return await this.runAdapterWithPrimeRecovery(effective, cfg, runInput, adapter);
+  }
+
+  private withUserInstruction(input: AgentRunInput, cfg: Record<string, unknown>, adapter: string, customInstruction: string): AgentRunInput {
+    if (!customInstruction) return input;
+    if (adapter === "openai") {
+      const prev = typeof cfg.systemPrompt === "string" ? cfg.systemPrompt : "";
+      cfg.systemPrompt = `${prev ? `${prev}\n\n` : ""}[用户自定义指令]\n${customInstruction}`;
+      return input;
+    }
+    return { ...input, prompt: `${input.prompt}\n\n[用户自定义指令]\n${customInstruction}` };
   }
 
   /** Run an agent adapter; for Prime Agent, clear stale Nexus lease holders and retry once. */

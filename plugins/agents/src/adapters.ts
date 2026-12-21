@@ -20,6 +20,7 @@ export interface AgentHistoryMessage {
 export interface AgentRunInput {
   prompt: string;
   cwd: string;
+  userId?: string;
   nativeSessionId?: string | null;
   history?: AgentHistoryMessage[];
   signal?: AbortSignal;

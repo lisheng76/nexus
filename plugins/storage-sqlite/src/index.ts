@@ -306,6 +306,17 @@ const MIGRATIONS: string[] = [
   `,
   `
   ALTER TABLE llm_providers ADD COLUMN default_model TEXT NOT NULL DEFAULT '';
+  `,
+  `
+  CREATE TABLE IF NOT EXISTS user_agent_settings (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    llm_provider_id TEXT NOT NULL DEFAULT '',
+    llm_model TEXT NOT NULL DEFAULT '',
+    custom_instruction TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, agent_id)
+  );
   `
 ];
 

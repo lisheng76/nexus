@@ -658,6 +658,7 @@ export class GroupChatService extends Service {
         const result = await this.agents.run(agent, {
           prompt,
           cwd: this.files.workspaceRoot(groupRow.owner_user_id),
+          userId: actor.id,
           nativeSessionId,
           history: [],
           signal: controller.signal,

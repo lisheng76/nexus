@@ -2,8 +2,8 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.1.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
-[![Tests](https://img.shields.io/badge/tests-9%2F9%20passing-1f9d6b)](tests)
+[![Version](https://img.shields.io/badge/version-1.2.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Tests](https://img.shields.io/badge/tests-10%2F10%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
 [![Port](https://img.shields.io/badge/default%20port-8091-blue)](apps/gateway/src/main.ts)
@@ -70,6 +70,11 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
   - **Prime Agent**：在 `data/agent-envs/prime-agent/<providerId>/` 生成独立 `models.json` 与 `settings.json`，通过 `PRIME_AGENT_CODING_AGENT_DIR` 让任意 OpenAI 兼容供应商/模型可用；会话与运行租约隔离在该目录中，网关启动/恢复前会清理遗留的 Nexus Prime Agent 进程，租约冲突时自动清理持有者并重试一次
 - **远程 Agent**：新增 Agent 选择「远程」后从好友列表选择好友，再从该好友可用的智能体中选取；运行时委托给好友智能体的适配器/模型/供应商配置
 - 内置「通用大模型（`llm`）」Agent，使用 OpenAI 兼容适配器并跟随所选供应商/模型
+- **普通用户的个人智能体设置**（设置 › 智能体）：
+  - 普通用户可看到管理员授权给自己的智能体（不暴露 Agent 内部配置），逐个设置**默认大模型**（可选系统供应商或个人供应商的模型，留空则跟随默认配置）与**自定义指令**（最多 2000 字）
+  - 设置存放在 `user_agent_settings` 表，按 `用户 + Agent` 维度保存，**仅对当前用户生效**，不修改管理员全局配置，也不影响其他用户
+  - 单聊与群聊运行时自动应用：用户模型覆盖优先于 Agent 默认模型；自定义指令对 OpenAI 兼容适配器追加到 system prompt，对 CLI/Prime/generic 适配器追加到当次 Prompt
+  - 接口：`GET /api/v1/agents/settings`、`PUT/DELETE /api/v1/agents/settings/:agentId`；校验授权关系与供应商归属，禁止使用他人的个人供应商
 
 ### 工作区与版本管理
 - 每用户隔离工作区 `data/workspaces/<userId>/`，带路径穿越与符号链接逃逸防护
@@ -144,7 +149,7 @@ packages/
 plugins/            内置 Cordis 插件（20 个目录）
 examples/
   plugins/hello-nexus/  第三方插件示例
-tests/              phase0–phase8 集成测试（9 个测试文件）
+tests/              phase0–phase9 集成测试（10 个测试文件）
 scripts/            Windows 启动守护脚本示例
 ```
 
@@ -260,7 +265,7 @@ data/
 | 认证 | `POST /auth/login`、`POST /auth/register`、`POST /auth/logout`、`GET /auth/me`、`GET /auth/setup`、`GET/POST /auth/tokens`、`DELETE /auth/tokens/:id` |
 | 设置 | `GET /settings`、`GET /settings/public`、`PUT /settings/profile`、`PUT /settings/preferences`、`PUT /admin/settings` |
 | 用户/权限 | `GET/POST /users`、`PATCH/DELETE /users/:id`、`GET/PUT /users/:id/agents`、`GET /admin/audit` |
-| 智能体 | `GET /agents`、`GET/POST /admin/agents`、`PATCH/DELETE /admin/agents/:id`、`GET /friends/:userId/agents` |
+| 智能体 | `GET /agents`、`GET /agents/settings`、`PUT/DELETE /agents/settings/:agentId`、`GET/POST /admin/agents`、`PATCH/DELETE /admin/agents/:id`、`GET /friends/:userId/agents` |
 | LLM 供应商 | `GET/POST /providers`、`PATCH/DELETE /providers/:id`、`POST /providers/models`、`POST /providers/:id/test` |
 | 单聊 | `GET/POST /chat/sessions`、`GET/PATCH/DELETE /chat/sessions/:id`、`GET /chat/sessions/:id/events`、`POST /chat/sessions/:id/messages`、`POST /chat/sessions/:id/attachments`、`POST /chat/sessions/:id/abort`、`POST /chat/sessions/:id/fork` |
 | 群聊 | `GET/POST /groups`、`GET/PATCH/DELETE /groups/:id`、`POST/DELETE /groups/:id/members`、`GET/POST /groups/:id/messages`、`GET /groups/:id/events`、`POST /groups/:id/abort`、`POST /groups/:id/attachments`、`POST /groups/:id/fork`、`GET /groups/:id/files`、`GET /groups/:id/files/raw` |
@@ -302,10 +307,10 @@ export default {
 ```bash
 pnpm typecheck     # 全 workspace TypeScript 检查
 pnpm build         # 前端 Vite 构建 + 网关检查
-pnpm test          # 9 个集成测试文件（phase0–phase8）
+pnpm test          # 10 个集成测试文件（phase0–phase9）
 ```
 
-测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换、切换智能体时的上下文承接。
+测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换、切换智能体时的上下文承接、普通用户个人智能体设置隔离。
 
 ## 安全说明
 
@@ -317,6 +322,12 @@ pnpm test          # 9 个集成测试文件（phase0–phase8）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.2.0 — 2026-12-22
+- 普通用户新增「设置 › 智能体」：可对管理员授权给自己的智能体设置个人默认大模型（系统/个人供应商）与自定义指令，仅对本人生效
+- 运行时自动应用个人模型覆盖与自定义指令（单聊、群聊）；新增 `user_agent_settings` 表（迁移 v6）及 `GET/PUT/DELETE /api/v1/agents/settings` 接口
+- 设置接口不返回 Agent 内部配置，校验授权与供应商归属（不能使用他人个人供应商）
+- 新增 `tests/phase9.integration.test.mjs`（普通用户个人设置与隔离），共 10 个测试文件全部通过
 
 ### v1.1.1 — 2026-12-22
 - 修复单聊顶部下拉菜单/斜杠菜单切换智能体：切换后保留当前会话消息，后续消息携带原对话上下文继续聊天（修复用户消息未进入历史上下文的问题）

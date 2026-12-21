@@ -545,6 +545,7 @@ export class ChatService extends Service {
       const result = await this.agents.run(agent, {
         prompt,
         cwd: this.files.workspaceRoot(user.id),
+        userId: user.id,
         nativeSessionId,
         history,
         signal: controller.signal,
