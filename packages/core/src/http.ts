@@ -1,0 +1,328 @@
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { extname, join, normalize, resolve, sep } from "node:path";
+import { Context, Service } from "@deepseek-ai/cordis";
+import { HttpError, errorBody } from "./index";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    http: HttpServer;
+  }
+}
+
+export interface RouteContext {
+  req: IncomingMessage;
+  res: ServerResponse;
+  params: Record<string, string>;
+  query: URLSearchParams;
+  url: URL;
+  ip: string;
+  readJson<T = any>(): Promise<T>;
+  sendJson(status: number, body: unknown): void;
+  sendNoContent(): void;
+  setCookie(name: string, value: string, opts?: { maxAge?: number; httpOnly?: boolean; sameSite?: string; path?: string }): void;
+  clearCookie(name: string): void;
+  getCookie(name: string): string;
+}
+
+export type RouteHandler = (ctx: RouteContext) => Promise<void> | void;
+
+interface Route {
+  method: string;
+  segments: string[];
+  handler: RouteHandler;
+}
+
+export interface HttpConfig {
+  host?: string;
+  port?: number;
+  staticDir?: string;
+}
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".map": "application/json",
+};
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx < 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function splitPath(pathname: string): string[] {
+  return pathname.split("/").filter((s) => s.length > 0);
+}
+
+function matchRoute(route: Route, pathSegments: string[]): Record<string, string> | null {
+  if (route.segments.length !== pathSegments.length) return null;
+  const params: Record<string, string> = {};
+  for (let i = 0; i < route.segments.length; i++) {
+    const rs = route.segments[i];
+    const ps = pathSegments[i];
+    if (rs.startsWith(":")) {
+      params[rs.slice(1)] = decodeURIComponent(ps);
+    } else if (rs !== ps) {
+      return null;
+    }
+  }
+  return params;
+}
+
+export class HttpServer extends Service {
+  static inject = [] as string[];
+  readonly host: string;
+  readonly port: number;
+  readonly routes: Route[] = [];
+  staticDir: string;
+  private server: Server | null = null;
+  private listening = false;
+
+  constructor(ctx: Context, config: HttpConfig = {}) {
+    super(ctx, "http");
+    this.host = config.host || process.env.NEXUS_HOST || "0.0.0.0";
+    this.port = Number(config.port || process.env.NEXUS_PORT || 8091);
+    this.staticDir = resolve(config.staticDir || process.env.NEXUS_WEB_DIST || join(process.cwd(), "apps/web/dist"));
+  }
+
+  route(method: string, path: string, handler: RouteHandler): void {
+    const m = method.toUpperCase();
+    const segments = splitPath(path);
+    this.routes.push({ method: m, segments, handler });
+  }
+
+  get(path: string, handler: RouteHandler): void {
+    this.route("GET", path, handler);
+  }
+  post(path: string, handler: RouteHandler): void {
+    this.route("POST", path, handler);
+  }
+  patch(path: string, handler: RouteHandler): void {
+    this.route("PATCH", path, handler);
+  }
+  put(path: string, handler: RouteHandler): void {
+    this.route("PUT", path, handler);
+  }
+  delete(path: string, handler: RouteHandler): void {
+    this.route("DELETE", path, handler);
+  }
+
+  setStaticDir(dir: string): void {
+    this.staticDir = resolve(dir);
+  }
+
+  async listen(): Promise<{ host: string; port: number }> {
+    if (this.listening && this.server) return { host: this.host, port: this.port };
+    const server = createServer((req, res) => {
+      this.handle(req, res).catch((err) => {
+        this.ctx.logger.error("Unhandled request error: %s", err?.stack || err);
+        if (!res.headersSent) {
+          res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify(errorBody("INTERNAL_ERROR", "Internal server error")));
+        } else {
+          try {
+            res.end();
+          } catch {
+            /* ignore */
+          }
+        }
+      });
+    });
+    this.server = server;
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen(this.port, this.host, () => {
+        server.removeListener("error", rejectListen);
+        resolveListen();
+      });
+    });
+    this.listening = true;
+    this.ctx.effect(() => () => {
+      this.listening = false;
+      try {
+        server.close();
+      } catch {
+        /* ignore */
+      }
+    });
+    return { host: this.host, port: this.port };
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url || "/", "http://localhost");
+    const method = (req.method || "GET").toUpperCase();
+    const segments = splitPath(url.pathname);
+    const cookies = parseCookies(req.headers.cookie);
+    const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+
+    for (const route of this.routes) {
+      if (route.method !== method) continue;
+      const params = matchRoute(route, segments);
+      if (!params) continue;
+      let bodyPromise: Promise<any> | null = null;
+      const readJson = <T = any>(): Promise<T> => {
+        if (!bodyPromise) {
+          bodyPromise = new Promise<T>((resolveBody, rejectBody) => {
+            const chunks: Buffer[] = [];
+            let size = 0;
+            const limit = 4 * 1024 * 1024;
+            req.on("data", (chunk: Buffer) => {
+              size += chunk.length;
+              if (size > limit) {
+                rejectBody(new HttpError(413, "PAYLOAD_TOO_LARGE", "Request body too large"));
+                req.destroy();
+                return;
+              }
+              chunks.push(chunk);
+            });
+            req.on("end", () => {
+              if (!chunks.length) return resolveBody({} as T);
+              try {
+                const text = Buffer.concat(chunks).toString("utf8");
+                resolveBody((text.trim() ? JSON.parse(text) : {}) as T);
+              } catch {
+                rejectBody(new HttpError(400, "INVALID_JSON", "Request body must be valid JSON"));
+              }
+            });
+            req.on("error", (err) => rejectBody(err));
+          });
+        }
+        return bodyPromise;
+      };
+
+      const ctx: RouteContext = {
+        req,
+        res,
+        params,
+        query: url.searchParams,
+        url,
+        ip,
+        readJson,
+        sendJson: (status, body) => {
+          if (res.headersSent) return;
+          const payload = JSON.stringify(body);
+          res.writeHead(status, {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": Buffer.byteLength(payload),
+            "cache-control": "no-store",
+          });
+          res.end(payload);
+        },
+        sendNoContent: () => {
+          if (res.headersSent) return;
+          res.writeHead(204, { "cache-control": "no-store" });
+          res.end();
+        },
+        setCookie: (name, value, opts = {}) => {
+          const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${opts.path || "/"}`];
+          if (opts.maxAge !== undefined) parts.push(`Max-Age=${Math.floor(opts.maxAge)}`);
+          if (opts.httpOnly !== false) parts.push("HttpOnly");
+          parts.push(`SameSite=${opts.sameSite || "Lax"}`);
+          if ((req.socket as any)?.encrypted || String(req.headers["x-forwarded-proto"] || "").startsWith("https")) parts.push("Secure");
+          const prev = res.getHeader("set-cookie");
+          const next = parts.join("; ");
+          if (prev === undefined) res.setHeader("set-cookie", next);
+          else if (Array.isArray(prev)) res.setHeader("set-cookie", [...prev, next]);
+          else res.setHeader("set-cookie", [String(prev), next]);
+        },
+        clearCookie: (name) => {
+          const prev = res.getHeader("set-cookie");
+          const next = `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+          if (prev === undefined) res.setHeader("set-cookie", next);
+          else if (Array.isArray(prev)) res.setHeader("set-cookie", [...prev, next]);
+          else res.setHeader("set-cookie", [String(prev), next]);
+        },
+        getCookie: (name) => cookies[name] || "",
+      };
+
+      try {
+        await route.handler(ctx);
+      } catch (error) {
+        if (res.headersSent) {
+          try {
+            res.end();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        if (error instanceof HttpError) {
+          ctx.sendJson(error.status, errorBody(error.code, error.message, error.details));
+        } else {
+          // Cordis logger has no console exporter unless one is loaded; always emit to stderr too.
+          const detail = (error as any)?.stack || String(error);
+          this.ctx.logger.error("Route error %s %s: %s", method, url.pathname, detail);
+          console.error(`[nexus] route error ${method} ${url.pathname}: ${detail}`);
+          ctx.sendJson(500, errorBody("INTERNAL_ERROR", "Internal server error"));
+        }
+      }
+      return;
+    }
+
+    if (method === "GET" && !url.pathname.startsWith("/api/")) {
+      this.serveStatic(url.pathname, res);
+      return;
+    }
+    if (url.pathname.startsWith("/api/")) {
+      const payload = JSON.stringify(errorBody("NOT_FOUND", `Route not found: ${method} ${url.pathname}`));
+      res.writeHead(404, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end("Not found");
+  }
+
+  private serveStatic(pathname: string, res: ServerResponse): void {
+    if (!this.staticDir || !existsSync(this.staticDir)) {
+      res.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Nexus web frontend is not built. Run: pnpm --filter @nexus/web build");
+      return;
+    }
+    const root = resolve(this.staticDir);
+    const rel = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, "");
+    let file = resolve(join(root, rel));
+    if (!(file === root || file.startsWith(root + sep))) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Forbidden");
+      return;
+    }
+    if (!existsSync(file) || statSync(file).isDirectory()) {
+      file = join(root, "index.html");
+    }
+    if (!existsSync(file)) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+      return;
+    }
+    const ext = extname(file).toLowerCase();
+    const headers: Record<string, string> = { "content-type": MIME[ext] || "application/octet-stream" };
+    if (ext === ".html") headers["cache-control"] = "no-cache";
+    else if (file.includes(`${sep}assets${sep}`)) headers["cache-control"] = "public, max-age=31536000, immutable";
+    res.writeHead(200, headers);
+    createReadStream(file).pipe(res);
+  }
+}
+
+export default HttpServer;

@@ -1,0 +1,43 @@
+{
+  "name": "@nexus/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/main.ts",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.1",
+    "@nexus/contracts": "workspace:*",
+    "@nexus/core": "workspace:*",
+    "@nexus/plugin-agents": "workspace:*",
+    "@nexus/plugin-audit": "workspace:*",
+    "@nexus/plugin-auth-users": "workspace:*",
+    "@nexus/plugin-channels": "workspace:*",
+    "@nexus/plugin-chat": "workspace:*",
+    "@nexus/plugin-files": "workspace:*",
+    "@nexus/plugin-friends": "workspace:*",
+    "@nexus/plugin-group-chat": "workspace:*",
+    "@nexus/plugin-mcp": "workspace:*",
+    "@nexus/plugin-memory": "workspace:*",
+    "@nexus/plugin-manager": "workspace:*",
+    "@nexus/plugin-providers": "workspace:*",
+    "@nexus/plugin-rbac": "workspace:*",
+    "@nexus/plugin-rollback": "workspace:*",
+    "@nexus/plugin-settings": "workspace:*",
+    "@nexus/plugin-skills": "workspace:*",
+    "@nexus/plugin-storage-sqlite": "workspace:*",
+    "@nexus/plugin-tools": "workspace:*",
+    "@nexus/plugin-tts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,0 +1,189 @@
+import { Context, Service } from "@deepseek-ai/cordis";
+import type { AgentDefinition, UserPublic } from "@nexus/contracts";
+import {
+  HttpError,
+  asBoolean,
+  asString,
+  isRecord,
+  newId,
+  nowIso,
+  type HttpServer,
+  type RouteContext,
+} from "@nexus/core";
+import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
+
+interface AuthLike {
+  requireAdmin(rc: RouteContext): Promise<UserPublic>;
+  getUser(id: string): UserPublic | null;
+}
+interface RbacLike {
+  grantedAgentIds(userId: string): string[];
+}
+interface AuditLike {
+  log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
+}
+
+function rowToAgent(r: any): AgentDefinition {
+  let config: Record<string, unknown> = {};
+  try {
+    config = JSON.parse(r.config_json || "{}");
+  } catch {
+    config = {};
+  }
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    description: String(r.description || ""),
+    kind: r.kind === "remote" ? "remote" : "local",
+    scope: r.scope === "user" ? "user" : "system",
+    ownerUserId: r.owner_user_id ?? null,
+    enabled: Number(r.enabled) !== 0,
+    config,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export class AgentsService extends Service {
+  static inject = ["db", "http", "auth", "rbac", "audit"] as string[];
+
+  constructor(ctx: Context) {
+    super(ctx, "agents");
+    const http = ctx.http as HttpServer;
+    http.get("/api/v1/admin/agents", async (rc) => {
+      await this.requireAdmin(rc);
+      rc.sendJson(200, { agents: this.listAll() });
+    });
+    http.post("/api/v1/admin/agents", async (rc) => {
+      const actor = await this.requireAdmin(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const agent = this.create(body);
+      this.audit?.log(actor, "agent.create", "agent", agent.id, { name: agent.name, kind: agent.kind, scope: agent.scope });
+      rc.sendJson(201, { agent });
+    });
+    http.patch("/api/v1/admin/agents/:id", async (rc) => {
+      const actor = await this.requireAdmin(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const agent = this.update(rc.params.id, body);
+      this.audit?.log(actor, "agent.update", "agent", agent.id, { fields: Object.keys(body) });
+      rc.sendJson(200, { agent });
+    });
+    http.delete("/api/v1/admin/agents/:id", async (rc) => {
+      const actor = await this.requireAdmin(rc);
+      this.delete(rc.params.id);
+      this.audit?.log(actor, "agent.delete", "agent", rc.params.id);
+      rc.sendNoContent();
+    });
+  }
+
+  private get db(): SqliteDatabase {
+    return this.ctx.db as SqliteDatabase;
+  }
+  private get auth(): AuthLike {
+    return this.ctx.auth as unknown as AuthLike;
+  }
+  private get audit(): AuditLike | null {
+    const a = (this.ctx as any).audit;
+    return a && typeof a.log === "function" ? a : null;
+  }
+  private requireAdmin(rc: RouteContext): Promise<UserPublic> {
+    return this.auth.requireAdmin(rc);
+  }
+
+  listAll(): AgentDefinition[] {
+    return this.db.all<any>("SELECT * FROM agents ORDER BY created_at ASC").map(rowToAgent);
+  }
+
+  create(body: Record<string, unknown>): AgentDefinition {
+    const name = asString(body.name, "name", { min: 1, max: 80 });
+    const description = body.description === undefined ? "" : asString(body.description, "description", { max: 500 });
+    const kind = body.kind === "remote" ? "remote" : "local";
+    if (body.kind !== undefined && body.kind !== "local" && body.kind !== "remote") {
+      throw new HttpError(400, "VALIDATION_ERROR", "kind must be local or remote");
+    }
+    const scope = body.scope === "user" ? "user" : "system";
+    if (body.scope !== undefined && body.scope !== "system" && body.scope !== "user") {
+      throw new HttpError(400, "VALIDATION_ERROR", "scope must be system or user");
+    }
+    let ownerUserId: string | null = null;
+    if (scope === "user") {
+      ownerUserId = asString(body.ownerUserId, "ownerUserId", { min: 1, max: 100 });
+      if (!this.auth.getUser(ownerUserId)) throw new HttpError(400, "UNKNOWN_USER", "ownerUserId does not exist");
+    }
+    const enabled = body.enabled === undefined ? true : asBoolean(body.enabled, "enabled");
+    const config = body.config === undefined ? {} : body.config;
+    if (!isRecord(config)) throw new HttpError(400, "VALIDATION_ERROR", "config must be an object");
+    const id = typeof body.id === "string" && body.id.trim()
+      ? asString(body.id, "id", { min: 2, max: 64, pattern: /^[a-zA-Z0-9_.-]+$/ })
+      : newId("agt");
+    if (this.db.get<any>("SELECT id FROM agents WHERE id = ?", id)) throw new HttpError(409, "AGENT_EXISTS", "Agent id already exists");
+    const now = nowIso();
+    this.db.run(
+      "INSERT INTO agents (id, name, description, kind, scope, owner_user_id, enabled, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      id, name, description, kind, scope, ownerUserId, enabled ? 1 : 0, JSON.stringify(config), now, now,
+    );
+    return rowToAgent(this.db.get<any>("SELECT * FROM agents WHERE id = ?", id));
+  }
+
+  update(id: string, patch: Record<string, unknown>): AgentDefinition {
+    const row = this.db.get<any>("SELECT * FROM agents WHERE id = ?", id);
+    if (!row) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
+    const sets: string[] = [];
+    const params: any[] = [];
+    if (patch.name !== undefined) {
+      sets.push("name = ?");
+      params.push(asString(patch.name, "name", { min: 1, max: 80 }));
+    }
+    if (patch.description !== undefined) {
+      sets.push("description = ?");
+      params.push(asString(patch.description, "description", { max: 500 }));
+    }
+    if (patch.kind !== undefined) {
+      if (patch.kind !== "local" && patch.kind !== "remote") throw new HttpError(400, "VALIDATION_ERROR", "kind must be local or remote");
+      sets.push("kind = ?");
+      params.push(patch.kind);
+    }
+    if (patch.enabled !== undefined) {
+      sets.push("enabled = ?");
+      params.push(asBoolean(patch.enabled, "enabled") ? 1 : 0);
+    }
+    if (patch.scope !== undefined) {
+      if (patch.scope !== "system" && patch.scope !== "user") throw new HttpError(400, "VALIDATION_ERROR", "scope must be system or user");
+      sets.push("scope = ?");
+      params.push(patch.scope);
+      if (patch.scope === "system") {
+        sets.push("owner_user_id = ?");
+        params.push(null);
+      }
+    }
+    if (patch.ownerUserId !== undefined) {
+      const scope = patch.scope !== undefined ? patch.scope : row.scope;
+      if (scope === "user") {
+        const owner = asString(patch.ownerUserId, "ownerUserId", { min: 1, max: 100 });
+        if (!this.auth.getUser(owner)) throw new HttpError(400, "UNKNOWN_USER", "ownerUserId does not exist");
+        sets.push("owner_user_id = ?");
+        params.push(owner);
+      }
+    }
+    if (patch.config !== undefined) {
+      if (!isRecord(patch.config)) throw new HttpError(400, "VALIDATION_ERROR", "config must be an object");
+      sets.push("config_json = ?");
+      params.push(JSON.stringify(patch.config));
+    }
+    if (sets.length) {
+      sets.push("updated_at = ?");
+      params.push(nowIso(), id);
+      this.db.run(`UPDATE agents SET ${sets.join(", ")} WHERE id = ?`, ...params);
+    }
+    return rowToAgent(this.db.get<any>("SELECT * FROM agents WHERE id = ?", id));
+  }
+
+  delete(id: string): void {
+    const result = this.db.run("DELETE FROM agents WHERE id = ?", id);
+    if (result.changes === 0) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
+  }
+}
+
+export default AgentsService;

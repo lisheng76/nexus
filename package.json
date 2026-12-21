@@ -1,0 +1,22 @@
+{
+  "name": "nexus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Nexus — Cordis-based multi-agent, multi-user workspace and chat platform",
+  "packageManager": "pnpm@9.12.3",
+  "type": "module",
+  "scripts": {
+    "dev:gateway": "pnpm --filter @nexus/gateway dev",
+    "dev:web": "pnpm --filter @nexus/web dev",
+    "build": "pnpm --filter @nexus/web build && pnpm --filter @nexus/gateway build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "node --import tsx --test tests/phase0.integration.test.mjs",
+    "start": "pnpm --filter @nexus/gateway start",
+    "nexus": "node packages/cli/bin/nexus.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
