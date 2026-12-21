@@ -11,7 +11,17 @@ Cordis-based multi-agent, multi-user workspace and chat platform.
 - `plugins/*` — built-in Cordis plugins
 - `packages/cli` — `nexus` launcher
 
-## Phase 2 (current)
+## Phase 3 (current)
+
+- **Third-party external plugins** (`plugins/plugin-manager` + Settings › Plugins):
+  - `POST /api/v1/admin/plugins/install` supports `source: "upload"` (single `.mjs`/`.js` module), `"local"` directory (`nexus-plugin.json` or `package.json`), `"url"` (single module URL) and `"npm"` package (installed under `data/plugins` with `--ignore-scripts`).
+  - `DELETE /api/v1/admin/plugins/:id` uninstalls external plugins; `PATCH /api/v1/admin/plugins/:id` enables/disables/configures them (loader creates/removes the plugin at runtime).
+  - External plugins persist in SQLite `external_plugins` and are reloaded on gateway startup when enabled.
+  - Example plugin: `examples/plugins/hello-nexus` (registers `GET /api/v1/hello-nexus`).
+  - Admin UI: Plugins tab has install form (upload/local/url/npm), plugin type column and uninstall button.
+- Gateway version `1.0.0` (Phase 3); default port remains **8091** (8090 agent-web is untouched).
+
+## Phase 2 (completed)
 
 - **Friends plugin** (`plugins/friends`): friend search/requests/accept/reject/remove, invite codes, channel contact list.
 - **Group chat plugin** (`plugins/group-chat`): groups with `agent` / `user` / `channel_contact` members, sequential/parallel agent replies, shared context, SSE streaming, attachments, queued messages, owner/member permissions, snapshot per agent reply.

@@ -130,7 +130,7 @@ function LoginPage({ setup, onAuthed }: { setup: SetupInfo; onAuthed: () => Prom
           {notice && <div className="banner ok">{notice}</div>}
           <button className="primary" type="submit" disabled={busy}>{busy ? "请稍候…" : mode === "login" ? "登录" : "注册"}</button>
         </form>
-        <p className="muted small">Phase 2 · Cordis Gateway · SQLite WAL</p>
+        <p className="muted small">Phase 3 · Cordis Gateway · SQLite WAL</p>
       </div>
     </div>
   );
@@ -451,32 +451,96 @@ function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promi
 
 function PluginsTab() {
   const [plugins, setPlugins] = useState<Plugin[]>([]);
-  const [err, setErr] = useState("");
+  const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  const [source, setSource] = useState<"local" | "upload" | "url" | "npm">("upload");
+  const [form, setForm] = useState({ path: "D:\\lisheng\\software\\nexus\\examples\\plugins\\hello-nexus", package: "", url: "", id: "", name: "", version: "", description: "", code: "" });
+  const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     try { setPlugins((await api<{ plugins: Plugin[] }>("/api/v1/plugins")).plugins); } catch (e) { setErr(errMessage(e)); }
   }, []);
   useEffect(() => { void load(); }, [load]);
   async function toggle(p: Plugin) {
-    setErr("");
+    setErr(""); setMsg("");
     try {
       await api(`/api/v1/admin/plugins/${p.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !p.enabled }) });
       await load();
     } catch (e) { setErr(errMessage(e)); }
   }
+  async function uninstall(p: Plugin) {
+    if (!confirm(`卸载第三方插件 ${p.name}？`)) return;
+    setErr(""); setMsg("");
+    try { await api(`/api/v1/admin/plugins/${p.id}`, { method: "DELETE" }); setMsg("插件已卸载"); await load(); }
+    catch (e) { setErr(errMessage(e)); }
+  }
+  async function pickFile(file: File | null) {
+    if (!file) return;
+    const code = await file.text();
+    setForm((f) => ({ ...f, code, id: f.id || file.name.replace(/\.(mjs|js)$/i, "").replace(/^nexus-plugin-/, ""), name: f.name || file.name.replace(/\.(mjs|js)$/i, "") }));
+  }
+  async function install(e: React.FormEvent) {
+    e.preventDefault(); setErr(""); setMsg(""); setBusy(true);
+    try {
+      const body: Record<string, unknown> = { source };
+      if (source === "local") { body.path = form.path; if (form.id) body.id = form.id; }
+      else if (source === "npm") { body.package = form.package; if (form.id) body.id = form.id; }
+      else if (source === "url") { body.url = form.url; body.id = form.id; body.name = form.name; body.version = form.version; body.description = form.description; }
+      else { body.code = form.code; body.id = form.id; body.name = form.name; body.version = form.version; body.description = form.description; }
+      const res = await api<{ plugin: Plugin }>("/api/v1/admin/plugins/install", { method: "POST", body: JSON.stringify(body) });
+      setMsg(`插件 ${res.plugin.name} 安装成功`); await load();
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setBusy(false); }
+  }
   return (
     <div className="stack">
-      {err && <div className="banner error">{err}</div>}
+      {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
+      {msg && <div className="banner ok">{msg}</div>}
       <section className="card">
-        <h3>内置插件（{plugins.length}）</h3>
-        <p className="muted small">Phase 0 已实现核心插件；标为 Phase 1/2 的插件为占位插件，可在后续阶段实现。</p>
+        <h3>安装第三方插件</h3>
+        <div className="tabs compact">
+          {(["upload", "local", "url", "npm"] as const).map((s) => (
+            <button key={s} type="button" className={source === s ? "active" : ""} onClick={() => setSource(s)}>{s === "upload" ? "上传 .mjs" : s === "local" ? "本地目录" : s === "url" ? "URL" : "npm 包"}</button>
+          ))}
+        </div>
+        <form className="form grid2" onSubmit={install}>
+          {source === "local" && (
+            <label>本地插件目录路径<input value={form.path} onChange={(e) => setForm({ ...form, path: e.target.value })} placeholder="包含 nexus-plugin.json 或 package.json 的目录" required /></label>
+          )}
+          {source === "npm" && (
+            <label>npm 包名<input value={form.package} onChange={(e) => setForm({ ...form, package: e.target.value })} placeholder="nexus-plugin-example 或 @scope/pkg" required /></label>
+          )}
+          {source === "url" && (
+            <label>模块 URL<input value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="https://example.com/plugin.mjs" required /></label>
+          )}
+          {source === "upload" && (
+            <>
+              <label>插件文件（.mjs / .js）<input type="file" accept=".mjs,.js" onChange={(e) => void pickFile(e.target.files?.[0] || null)} /></label>
+              <label>或直接粘贴代码<textarea rows={4} value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="export default function (ctx, config) { ... }" /></label>
+            </>
+          )}
+          {(source === "upload" || source === "url") && (
+            <>
+              <label>插件 ID<input value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })} placeholder="my-plugin" required /></label>
+              <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="My Plugin" /></label>
+              <label>版本<input value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })} placeholder="0.1.0" /></label>
+              <label>描述<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+            </>
+          )}
+          {(source === "local" || source === "npm") && <label>自定义插件 ID（可选）<input value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })} placeholder="留空自动使用包名" /></label>}
+          <div className="form-actions"><button className="primary" type="submit" disabled={busy}>{busy ? "安装中…" : "安装插件"}</button></div>
+        </form>
+        <p className="muted small">第三方插件为 Cordis 插件模块，默认导出函数/对象：<code>export default function (ctx, config) {"{ ... }"}</code>。本地示例位于仓库 <code>examples/plugins/hello-nexus</code>。</p>
+      </section>
+      <section className="card">
+        <h3>插件列表（{plugins.length}）</h3>
         <table className="table">
-          <thead><tr><th>插件</th><th>ID</th><th>类型</th><th>阶段</th><th>依赖</th><th>启用</th></tr></thead>
+          <thead><tr><th>插件</th><th>ID</th><th>类型</th><th>阶段</th><th>依赖</th><th>启用</th><th></th></tr></thead>
           <tbody>
             {plugins.map((p) => (
               <tr key={p.id}>
                 <td><b>{p.name}</b><div className="muted small">{p.description}</div></td>
-                <td><code>{p.id}</code></td><td>{p.kind}</td><td>Phase {p.phase}</td><td className="muted small">{p.requires.join(", ") || "-"}</td>
+                <td><code>{p.id}</code></td><td>{p.kind}</td><td>{p.kind === "external" ? "第三方" : `Phase ${p.phase}`}</td><td className="muted small">{p.requires.join(", ") || "-"}</td>
                 <td><input type="checkbox" checked={p.enabled} onChange={() => toggle(p)} /></td>
+                <td>{p.kind === "external" && <button className="danger small-btn" type="button" onClick={() => uninstall(p)}>卸载</button>}</td>
               </tr>
             ))}
           </tbody>
@@ -649,7 +713,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand-row small">
           <div className="logo">N</div>
-          <div><b>{title}</b><div className="muted small">Cordis Gateway · Phase 2</div></div>
+          <div><b>{title}</b><div className="muted small">Cordis Gateway · Phase 3</div></div>
         </div>
         <div className="topbar-actions">
           <button className={view === "settings" ? "active" : ""} type="button" onClick={() => setView("settings")}>设置</button>
@@ -663,7 +727,7 @@ export default function App() {
             { id: "chat", label: "聊天", phase: "Phase 1" },
             { id: "files", label: "文件", phase: "Phase 1" },
             { id: "group", label: "群聊", phase: "Phase 2" },
-            { id: "settings", label: "设置", phase: "Phase 2" },
+            { id: "settings", label: "设置", phase: "Phase 3" },
           ].map((item) => (
             <button key={item.id} type="button" className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>
               <span>{item.label}</span><span className="muted small">{item.phase}</span>

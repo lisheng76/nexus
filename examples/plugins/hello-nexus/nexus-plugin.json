@@ -1,0 +1,7 @@
+{
+  "id": "hello-nexus",
+  "name": "Hello Nexus",
+  "version": "0.1.0",
+  "description": "Example external Cordis plugin that registers GET /api/v1/hello-nexus",
+  "main": "index.mjs"
+}

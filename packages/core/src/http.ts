@@ -109,7 +109,21 @@ export class HttpServer extends Service {
   route(method: string, path: string, handler: RouteHandler): void {
     const m = method.toUpperCase();
     const segments = splitPath(path);
-    this.routes.push({ method: m, segments, handler });
+    const entry: Route = { method: m, segments, handler };
+    this.routes.push(entry);
+    // Tie the route lifetime to the calling plugin fiber (Cordis service tracking binds
+    // `this.ctx` to the caller's context), so disposing a plugin removes its routes.
+    try {
+      const effect = (this.ctx as any)?.effect;
+      if (typeof effect === "function") {
+        effect.call(this.ctx, () => () => {
+          const idx = this.routes.indexOf(entry);
+          if (idx >= 0) this.routes.splice(idx, 1);
+        });
+      }
+    } catch {
+      /* best-effort cleanup */
+    }
   }
 
   get(path: string, handler: RouteHandler): void {

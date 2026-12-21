@@ -290,6 +290,19 @@ const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL,
     PRIMARY KEY (channel_id, external_group_id)
   );
+  `,
+  `
+  CREATE TABLE IF NOT EXISTS external_plugins (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL DEFAULT '0.0.0',
+    description TEXT NOT NULL DEFAULT '',
+    entry_path TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'upload',
+    installed_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
   `
 ];
 
