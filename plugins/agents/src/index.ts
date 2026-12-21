@@ -19,10 +19,13 @@ import { adapterFor, runAgentAdapter, resolveBin, type AgentRunInput, type Agent
 
 interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
+  requireUser(rc: RouteContext): Promise<UserPublic>;
   getUser(id: string): UserPublic | null;
 }
 interface RbacLike {
   grantedAgentIds(userId: string): string[];
+  canUseAgent(user: UserPublic, agentId: string): boolean;
+  availableAgents(user: UserPublic): AgentDefinition[];
 }
 interface AuditLike {
   log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
@@ -88,15 +91,15 @@ export class AgentsService extends Service {
       const actor = await this.requireAdmin(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
-      const agent = this.create(body);
-      this.audit?.log(actor, "agent.create", "agent", agent.id, { name: agent.name, kind: agent.kind, scope: agent.scope });
+      const agent = this.create(body, actor);
+      this.audit?.log(actor, "agent.create", "agent", agent.id, { name: agent.name, kind: agent.kind, scope: agent.scope, remoteUserId: agent.config.remoteUserId, remoteAgentId: agent.config.remoteAgentId });
       rc.sendJson(201, { agent });
     });
     http.patch("/api/v1/admin/agents/:id", async (rc) => {
       const actor = await this.requireAdmin(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
-      const agent = this.update(rc.params.id, body);
+      const agent = this.update(rc.params.id, body, actor);
       this.audit?.log(actor, "agent.update", "agent", agent.id, { fields: Object.keys(body) });
       rc.sendJson(200, { agent });
     });
@@ -105,6 +108,26 @@ export class AgentsService extends Service {
       this.delete(rc.params.id);
       this.audit?.log(actor, "agent.delete", "agent", rc.params.id);
       rc.sendNoContent();
+    });
+
+    // Agents available to a friend, used when creating a remote agent bound to a friend's agent.
+    http.get("/api/v1/friends/:userId/agents", async (rc) => {
+      const actor = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      const friendId = rc.params.userId;
+      const isFriend = !!this.db.get<any>("SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_user_id = ?", actor.id, friendId);
+      if (!isFriend) throw new HttpError(403, "NOT_FRIENDS", "只能查看好友的智能体");
+      const friend = this.auth.getUser(friendId);
+      if (!friend) throw new HttpError(404, "USER_NOT_FOUND", "Friend not found");
+      const agents = this.rbac.availableAgents(friend)
+        .map((a) => ({
+          ...a,
+          owned: a.scope === "user" && a.ownerUserId === friendId,
+          source: a.scope === "user" && a.ownerUserId === friendId ? "owned" : "shared",
+        }));
+      rc.sendJson(200, {
+        friend: { id: friend.id, username: friend.username, displayName: friend.displayName },
+        agents,
+      });
     });
   }
 
@@ -120,6 +143,9 @@ export class AgentsService extends Service {
   }
   private get providers(): ProvidersLike {
     return (this.ctx as any).providers as ProvidersLike;
+  }
+  private get rbac(): RbacLike {
+    return (this.ctx as any).rbac as RbacLike;
   }
   private requireAdmin(rc: RouteContext): Promise<UserPublic> {
     return this.auth.requireAdmin(rc);
@@ -210,19 +236,63 @@ export class AgentsService extends Service {
     return target;
   }
 
+  private validateRemoteConfig(config: Record<string, unknown>, actor?: UserPublic | null): void {
+    const rawAgent = typeof config.remoteAgentId === "string" ? config.remoteAgentId.trim() : "";
+    const rawUser = typeof config.remoteUserId === "string" ? config.remoteUserId.trim() : "";
+    if (!rawAgent && !rawUser) return;
+    if (!rawAgent || !rawUser) throw new HttpError(400, "VALIDATION_ERROR", "remoteUserId and remoteAgentId must be provided together");
+    if (actor) {
+      const isFriend = !!this.db.get<any>("SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_user_id = ?", actor.id, rawUser);
+      if (!isFriend) throw new HttpError(400, "NOT_FRIENDS", "只能选择好友的智能体");
+    }
+    const friend = this.auth.getUser(rawUser);
+    if (!friend) throw new HttpError(400, "UNKNOWN_USER", "好友用户不存在");
+    const target = this.getAgent(rawAgent);
+    if (!target) throw new HttpError(400, "REMOTE_AGENT_NOT_FOUND", "所选好友的智能体不存在");
+    if (!target.enabled) throw new HttpError(400, "REMOTE_AGENT_DISABLED", "所选好友的智能体已禁用");
+    if (!this.rbac.canUseAgent(friend, rawAgent)) throw new HttpError(400, "REMOTE_AGENT_FORBIDDEN", "该好友无法使用所选智能体");
+  }
+
   async run(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult> {
-    const cfg = { ...(agent.config || {}) } as Record<string, unknown>;
+    // Resolve remote agents: a remote agent bound to a friend's agent delegates to that
+    // friend's agent configuration (the creator's optional LLM selection overrides it).
+    let effective = agent;
+    let depth = 0;
+    const seen = new Set<string>([agent.id]);
+    const fail = (error: string): AgentRunResult => ({ nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error });
+    while (effective.kind === "remote" && effective.config && typeof effective.config.remoteAgentId === "string" && effective.config.remoteAgentId.trim() && depth < 4) {
+      const targetId = String(effective.config.remoteAgentId).trim();
+      if (seen.has(targetId)) return fail(`检测到远程智能体循环引用：${targetId}`);
+      const target = this.getAgent(targetId);
+      if (!target) return fail(`远程智能体不存在：${targetId}`);
+      if (!target.enabled) return fail(`远程智能体已禁用：${target.name || targetId}`);
+      const friendId = typeof effective.config.remoteUserId === "string" ? effective.config.remoteUserId.trim() : "";
+      if (friendId) {
+        const friend = this.auth.getUser(friendId);
+        if (!friend) return fail(`好友用户不存在：${friendId}`);
+        if (!this.rbac.canUseAgent(friend, target.id)) return fail(`好友已无法使用智能体：${target.name || target.id}`);
+      }
+      seen.add(targetId);
+      const mergedCfg: Record<string, unknown> = { ...(target.config || {}) };
+      if (typeof effective.config.llmProviderId === "string" && effective.config.llmProviderId.trim()) {
+        mergedCfg.llmProviderId = effective.config.llmProviderId;
+        mergedCfg.llmModel = effective.config.llmModel;
+      }
+      effective = { ...target, id: agent.id, name: agent.name, description: agent.description, config: mergedCfg };
+      depth++;
+    }
+    const cfg = { ...(effective.config || {}) } as Record<string, unknown>;
     const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
     if (providerId) {
       const modelOverride = typeof cfg.llmModel === "string" ? cfg.llmModel.trim() : "";
       const resolved = this.providers.resolveRunConfig(providerId, modelOverride);
       if (!resolved) {
-        return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: `LLM 供应商不存在或已禁用：${providerId}` };
+        return fail(`LLM 供应商不存在或已禁用：${providerId}`);
       }
       if (!resolved.model) {
-        return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: "该 Agent 未选择默认大模型，且 LLM 供应商未设置默认模型" };
+        return fail("该 Agent 未选择默认大模型，且 LLM 供应商未设置默认模型");
       }
-      const adapter = adapterFor(agent);
+      const adapter = adapterFor(effective);
       cfg.model = resolved.model;
       cfg._llm = {
         providerId: resolved.providerId,
@@ -240,15 +310,15 @@ export class AgentsService extends Service {
           cfg.primeAgentDir = this.preparePrimeAgentEnv(resolved);
           cfg.provider = "nexus";
         } catch (e) {
-          return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: `准备 Prime Agent 模型配置失败：${String((e as Error)?.message || e)}` };
+          return fail(`准备 Prime Agent 模型配置失败：${String((e as Error)?.message || e)}`);
         }
       }
-      return await runAgentAdapter({ ...agent, config: cfg }, input);
+      return await runAgentAdapter({ ...effective, config: cfg }, input);
     }
-    return await runAgentAdapter(agent, input);
+    return await runAgentAdapter({ ...effective, config: cfg }, input);
   }
 
-  create(body: Record<string, unknown>): AgentDefinition {
+  create(body: Record<string, unknown>, actor?: UserPublic | null): AgentDefinition {
     const name = asString(body.name, "name", { min: 1, max: 80 });
     const description = body.description === undefined ? "" : asString(body.description, "description", { max: 500 });
     const kind = body.kind === "remote" ? "remote" : "local";
@@ -268,6 +338,7 @@ export class AgentsService extends Service {
     const config = body.config === undefined ? {} : body.config;
     if (!isRecord(config)) throw new HttpError(400, "VALIDATION_ERROR", "config must be an object");
     this.validateLlmConfig(config);
+    this.validateRemoteConfig(config, actor);
     const id = typeof body.id === "string" && body.id.trim()
       ? asString(body.id, "id", { min: 2, max: 64, pattern: /^[a-zA-Z0-9_.-]+$/ })
       : newId("agt");
@@ -280,7 +351,7 @@ export class AgentsService extends Service {
     return rowToAgent(this.db.get<any>("SELECT * FROM agents WHERE id = ?", id));
   }
 
-  update(id: string, patch: Record<string, unknown>): AgentDefinition {
+  update(id: string, patch: Record<string, unknown>, actor?: UserPublic | null): AgentDefinition {
     const row = this.db.get<any>("SELECT * FROM agents WHERE id = ?", id);
     if (!row) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
     const sets: string[] = [];
@@ -323,6 +394,7 @@ export class AgentsService extends Service {
     if (patch.config !== undefined) {
       if (!isRecord(patch.config)) throw new HttpError(400, "VALIDATION_ERROR", "config must be an object");
       this.validateLlmConfig(patch.config);
+      this.validateRemoteConfig(patch.config, actor);
       sets.push("config_json = ?");
       params.push(JSON.stringify(patch.config));
     }

@@ -414,33 +414,78 @@ function splitLlmValue(value: string): { llmProviderId: string; llmModel: string
 }
 
 function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promise<void> }) {
+  const emptyForm = { name: "", description: "", kind: "local", scope: "system", ownerUserId: "", config: "{}", llm: "", remoteFriendId: "", remoteAgentId: "" };
   const [agents, setAgents] = useState<Agent[]>([]);
   const [providers, setProviders] = useState<any[]>([]);
-  const [form, setForm] = useState({ name: "", description: "", kind: "local", scope: "system", ownerUserId: "", config: "{}", llm: "" });
+  const [friends, setFriends] = useState<any[]>([]);
+  const [friendAgents, setFriendAgents] = useState<any[]>([]);
+  const [loadingFriendAgents, setLoadingFriendAgents] = useState(false);
+  const [form, setForm] = useState(emptyForm);
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const load = useCallback(async () => {
     try {
-      const [a, p] = await Promise.all([
+      const [a, p, f] = await Promise.all([
         api<{ agents: Agent[] }>("/api/v1/admin/agents"),
         api<{ providers: any[] }>("/api/v1/providers"),
+        api<{ friends: any[] }>("/api/v1/friends").catch(() => ({ friends: [] })),
       ]);
       setAgents(a.agents);
       setProviders(p.providers || []);
+      setFriends(f.friends || []);
     } catch (e) { setErr(errMessage(e)); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  async function handleFriendChange(friendId: string) {
+    setErr(""); setMsg("");
+    setForm((f) => ({ ...f, remoteFriendId: friendId, remoteAgentId: "" }));
+    setFriendAgents([]);
+    if (!friendId) return;
+    setLoadingFriendAgents(true);
+    try {
+      const res = await api<{ agents: any[] }>(`/api/v1/friends/${encodeURIComponent(friendId)}/agents`);
+      setFriendAgents(res.agents || []);
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setLoadingFriendAgents(false); }
+  }
+
+  function handleFriendAgentChange(agentId: string) {
+    const friend = friends.find((f) => f.id === form.remoteFriendId);
+    const ag = friendAgents.find((a) => a.id === agentId);
+    const friendName = friend?.displayName || friend?.username || "好友";
+    setForm((f) => ({
+      ...f,
+      remoteAgentId: agentId,
+      name: f.name || (ag ? `${ag.name}（${friendName}）` : f.name),
+      description: f.description || (ag ? `远程调用 ${friendName} 的智能体 ${ag.name}` : f.description),
+    }));
+  }
+
+  function handleKindChange(kind: string) {
+    setForm((f) => ({ ...f, kind, llm: kind === "remote" ? "" : f.llm, remoteFriendId: kind === "remote" ? f.remoteFriendId : "", remoteAgentId: kind === "remote" ? f.remoteAgentId : "" }));
+    if (kind !== "remote") setFriendAgents([]);
+  }
+
   async function createAgent(e: React.FormEvent) {
     e.preventDefault(); setErr(""); setMsg("");
     try {
-      let config: unknown = {};
-      try { config = JSON.parse(form.config || "{}"); } catch { throw new Error("config 不是有效 JSON"); }
-      if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("config 必须是 JSON 对象");
-      const nextConfig: Record<string, unknown> = { ...(config as Record<string, unknown>) };
-      const llm = splitLlmValue(form.llm);
-      if (llm) { nextConfig.llmProviderId = llm.llmProviderId; nextConfig.llmModel = llm.llmModel; }
+      let nextConfig: Record<string, unknown>;
+      if (form.kind === "remote") {
+        if (!form.remoteFriendId || !form.remoteAgentId) throw new Error("请选择好友及其智能体");
+        nextConfig = { remoteUserId: form.remoteFriendId, remoteAgentId: form.remoteAgentId };
+      } else {
+        let config: unknown = {};
+        try { config = JSON.parse(form.config || "{}"); } catch { throw new Error("config 不是有效 JSON"); }
+        if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("config 必须是 JSON 对象");
+        nextConfig = { ...(config as Record<string, unknown>) };
+        const llm = splitLlmValue(form.llm);
+        if (llm) { nextConfig.llmProviderId = llm.llmProviderId; nextConfig.llmModel = llm.llmModel; }
+      }
       await api("/api/v1/admin/agents", { method: "POST", body: JSON.stringify({ name: form.name, description: form.description, kind: form.kind, scope: form.scope, ownerUserId: form.scope === "user" ? form.ownerUserId : undefined, config: nextConfig }) });
-      setForm({ name: "", description: "", kind: "local", scope: "system", ownerUserId: "", config: "{}", llm: "" });
-      setMsg("Agent 已创建"); await load(); await onChanged();
+      setForm(emptyForm);
+      setFriendAgents([]);
+      setMsg(form.kind === "remote" ? "远程 Agent 已创建，可在单聊和群聊中使用" : "Agent 已创建");
+      await load(); await onChanged();
     } catch (e) { setErr(errMessage(e)); }
   }
   async function toggle(a: Agent) {
@@ -463,6 +508,12 @@ function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promi
     } catch (e) { setErr(errMessage(e)); }
   }
   const llmValue = (a: Agent) => (a.config?.llmProviderId && a.config?.llmModel ? `${a.config.llmProviderId}::${a.config.llmModel}` : "");
+  const isFriendRemote = (a: Agent) => a.kind === "remote" && typeof a.config?.remoteAgentId === "string" && !!a.config.remoteAgentId;
+  const remoteInfo = (a: Agent) => {
+    const friendId = typeof a.config?.remoteUserId === "string" ? a.config.remoteUserId : "";
+    const friend = friends.find((f) => f.id === friendId) || users.find((u) => u.id === friendId);
+    return `${friend ? `${friend.displayName || friend.username} / ` : ""}${String(a.config?.remoteAgentId || "")}`;
+  };
   return (
     <div className="stack">
       {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
@@ -472,34 +523,57 @@ function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promi
         <form className="form grid2" onSubmit={createAgent}>
           <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
           <label>描述<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
-          <label>类型<select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}><option value="local">本地</option><option value="remote">远程</option></select></label>
+          <label>类型<select value={form.kind} onChange={(e) => handleKindChange(e.target.value)}><option value="local">本地</option><option value="remote">远程</option></select></label>
           <label>范围<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}><option value="system">系统级</option><option value="user">用户级</option></select></label>
           {form.scope === "user" && (
             <label>所属用户<select value={form.ownerUserId} onChange={(e) => setForm({ ...form, ownerUserId: e.target.value })} required>
               <option value="">选择用户</option>{users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.displayName})</option>)}
             </select></label>
           )}
-          <label>默认大模型
-            <LlmModelSelect value={form.llm} onChange={(llm) => setForm({ ...form, llm })} providers={providers} />
-          </label>
-          <label>配置 JSON<textarea rows={2} value={form.config} onChange={(e) => setForm({ ...form, config: e.target.value })} /></label>
+          {form.kind === "remote" && (
+            <>
+              <label>好友名称
+                <select value={form.remoteFriendId} onChange={(e) => void handleFriendChange(e.target.value)} required>
+                  <option value="">选择好友</option>
+                  {friends.map((f) => <option key={f.id} value={f.id}>{f.displayName || f.username} (@{f.username})</option>)}
+                </select>
+              </label>
+              <label>好友的智能体
+                <select value={form.remoteAgentId} onChange={(e) => handleFriendAgentChange(e.target.value)} required disabled={!form.remoteFriendId || loadingFriendAgents}>
+                  <option value="">{loadingFriendAgents ? "加载中…" : form.remoteFriendId ? (friendAgents.length ? "选择好友的智能体" : "该好友暂无可用智能体") : "请先选择好友"}</option>
+                  {friendAgents.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.id}){a.owned ? " · 个人" : " · 共享"}</option>)}
+                </select>
+              </label>
+            </>
+          )}
+          {form.kind === "local" && (
+            <>
+              <label>默认大模型
+                <LlmModelSelect value={form.llm} onChange={(llm) => setForm({ ...form, llm })} providers={providers} />
+              </label>
+              <label>配置 JSON<textarea rows={2} value={form.config} onChange={(e) => setForm({ ...form, config: e.target.value })} /></label>
+            </>
+          )}
           <div className="form-actions"><button className="primary" type="submit">创建 Agent</button></div>
         </form>
-        {!providers.some((p) => (p.models || []).length > 0) && (
+        {form.kind === "remote" && (
+          <p className="muted small">远程 Agent 会调用所选好友的智能体（模型与配置跟随该好友的智能体），创建后可像普通 Agent 一样用于单聊和群聊。{!friends.length && " 暂无好友：请先在「设置 › 好友与联系人」添加好友。"}</p>
+        )}
+        {form.kind === "local" && !providers.some((p) => (p.models || []).length > 0) && (
           <p className="muted small">暂无可用模型：请先在「设置 › 大模型供应商」添加供应商，填写 Base URL 与 API Key 并获取模型列表。</p>
         )}
       </section>
       <section className="card">
         <h3>Agent 列表</h3>
-        <p className="muted small">「默认大模型」可为每个 Agent 选择系统或个人的 LLM 供应商及模型，单聊和群聊都会使用该设置。</p>
+        <p className="muted small">「默认大模型」可为每个 Agent 选择系统或个人的 LLM 供应商及模型，单聊和群聊都会使用该设置；远程 Agent 则跟随所选好友的智能体。</p>
         <table className="table">
-          <thead><tr><th>ID</th><th>名称</th><th>类型</th><th>范围</th><th>默认大模型</th><th>启用</th><th>配置</th><th></th></tr></thead>
+          <thead><tr><th>ID</th><th>名称</th><th>类型</th><th>范围</th><th>默认大模型 / 远程来源</th><th>启用</th><th>配置</th><th></th></tr></thead>
           <tbody>
             {agents.map((a) => (
               <tr key={a.id}>
                 <td><code>{a.id}</code></td><td>{a.name}<div className="muted small">{a.description}</div></td><td>{a.kind}</td>
                 <td>{a.scope}{a.ownerUserId ? ` · ${a.ownerUserId}` : ""}</td>
-                <td><LlmModelSelect value={llmValue(a)} onChange={(v) => void setAgentLlm(a, v)} providers={providers} /></td>
+                <td>{isFriendRemote(a) ? <span className="muted small">远程调用：{remoteInfo(a)}</span> : <LlmModelSelect value={llmValue(a)} onChange={(v) => void setAgentLlm(a, v)} providers={providers} />}</td>
                 <td><input type="checkbox" checked={a.enabled} onChange={() => toggle(a)} /></td>
                 <td><code className="ellipsis">{JSON.stringify(a.config)}</code></td>
                 <td><button className="danger small-btn" onClick={() => remove(a)} type="button">删除</button></td>

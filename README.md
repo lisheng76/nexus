@@ -27,6 +27,11 @@ Cordis-based multi-agent, multi-user workspace and chat platform.
   - At runtime (`AgentsService.run`) the selected provider's Base URL, decrypted API key and model are injected for the OpenAI-compatible adapter, and model + `NEXUS_LLM_*` / `OPENAI_*` env vars + `{{model}}` placeholder for CLI/generic adapters. Both single chat and group chat use the same resolved model.
   - Prime Agent: Nexus materializes an isolated coding-agent dir under `data/agent-envs/prime-agent/<providerId>/` with a generated `models.json` (provider `nexus`, Base URL, API key, model list) and `PRIME_AGENT_CODING_AGENT_DIR`, and runs `prime-agent --provider nexus --model <selected model>`, so any added OpenAI-compatible provider/model works in Prime Agent chat and group chat.
   - Provider `测试` / `刷新模型` buttons show connection results inline in the provider row as well as in the top banner; the add/edit form has `测试连接并获取模型`.
+- **Remote agents from friends**:
+  - Creating an agent with `类型 = 远程` shows a `好友名称` dropdown (accepted friends) and a `好友的智能体` dropdown loaded from `GET /api/v1/friends/:userId/agents` (the friend's own agents plus agents shared/granted to them).
+  - The stored agent config keeps `remoteUserId` + `remoteAgentId`. Server-side validation requires an accepted friendship and an agent the friend can actually use.
+  - At runtime the remote agent delegates to the friend's agent configuration (adapter, model, provider credentials); it works in single chat and group chat. Deleted/disabled targets return a clear error.
+  - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
   - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
 
 ## Phase 2 (completed)
