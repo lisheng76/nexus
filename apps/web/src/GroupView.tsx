@@ -125,6 +125,9 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
         setLive((cur) => { const next = { ...cur }; delete next[data.agentId]; return next; });
       } else if (t === "error") {
         setError(String(data.error || "群聊执行失败"));
+      } else if (t === "files_synced") {
+        const files: string[] = Array.isArray(data.files) ? data.files.map(String) : [];
+        if (files.length) setMsg(`文件已生成并同步到所有群成员工作区（已纳入版本管理）：${files.join("、")}`);
       } else if (t === "run_end") {
         setRunning(false); setLive({}); void loadGroups(); void loadDetail(selectedId);
       }

@@ -31,6 +31,11 @@ Cordis-based multi-agent, multi-user workspace and chat platform.
   - Creating an agent with `类型 = 远程` shows a `好友名称` dropdown (accepted friends) and a `好友的智能体` dropdown loaded from `GET /api/v1/friends/:userId/agents` (the friend's own agents plus agents shared/granted to them).
   - The stored agent config keeps `remoteUserId` + `remoteAgentId`. Server-side validation requires an accepted friendship and an agent the friend can actually use.
   - At runtime the remote agent delegates to the friend's agent configuration (adapter, model, provider credentials); it works in single chat and group chat. Deleted/disabled targets return a clear error.
+- **Group-generated files synced to all member workspaces**:
+  - Before a group run, Nexus scans the owner's workspace; after all agents finish it diffs the workspace (path + sha256) and collects newly generated/modified files.
+  - Each generated file is copied (preserving relative paths) into every user member's workspace (owner + `user` group members); personal pre-existing files are never copied.
+  - A version snapshot is created in every member workspace (label `群聊「…」生成 N 个文件（同步）`) so the generated files are tracked in Files › 快照 version management.
+  - Group chat SSE emits `files_synced` and the UI shows a notice listing synced files.
   - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
   - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
 

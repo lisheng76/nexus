@@ -298,6 +298,42 @@ export class FilesService extends Service {
     return { id, fileCount: files.length, totalBytes, createdAt: now };
   }
 
+  /** Scan all version-tracked files in a user's workspace (same rules as snapshots). */
+  async scanWorkspaceFiles(userId: string): Promise<Array<{ path: string; hash: string; size: number; mode: number }>> {
+    const root = resolve(this.workspaceRoot(userId));
+    const files: Array<{ path: string; hash: string; size: number; mode: number }> = [];
+    const walk = async (dirAbs: string, relDir: string): Promise<void> => {
+      const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          if (SNAPSHOT_SKIP_DIRS.has(ent.name)) continue;
+          await walk(join(dirAbs, ent.name), relDir ? `${relDir}/${ent.name}` : ent.name);
+        } else if (ent.isFile()) {
+          const abs = join(dirAbs, ent.name);
+          const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+          const st = await stat(abs).catch(() => null);
+          if (!st) continue;
+          if (st.size > 64 * 1024 * 1024) continue;
+          const buf = await readFile(abs);
+          const hash = createHash("sha256").update(buf).digest("hex");
+          files.push({ path: rel, hash, size: st.size, mode: st.mode & 0o777 });
+        }
+      }
+    };
+    await walk(root, "");
+    return files;
+  }
+
+  /** Copy one workspace-relative file from one user's workspace into another user's workspace. */
+  async copyFileToWorkspace(fromUserId: string, toUserId: string, rel: string): Promise<void> {
+    const relNorm = normalizeRelPath(rel, { allowEmpty: false });
+    const fromAbs = await this.resolveSafe(fromUserId, relNorm);
+    const toAbs = await this.resolveSafe(toUserId, relNorm);
+    const buf = await readFile(fromAbs);
+    await mkdir(dirname(toAbs), { recursive: true });
+    await writeFile(toAbs, buf);
+  }
+
   listSnapshots(userId: string, limit = 100): Array<{ id: string; label: string; fileCount: number; totalBytes: number; createdAt: string }> {
     return this.db.all<any>("SELECT * FROM workspace_snapshots WHERE user_id = ? ORDER BY created_at DESC LIMIT ?", userId, limit).map((r) => ({
       id: String(r.id),
