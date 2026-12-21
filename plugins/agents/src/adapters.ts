@@ -147,6 +147,15 @@ function parseJsonLine(line: string): any | null {
   }
 }
 
+export function adapterSupportsSteer(agent: AgentDefinition): boolean {
+  const cfg = (agent.config || {}) as Record<string, unknown>;
+  if (typeof cfg.steer === "boolean") return cfg.steer;
+  const adapter = adapterFor(agent);
+  // Stateless/restartable adapters can be steered by aborting the current run and
+  // immediately restarting with the same context plus the new message.
+  return adapter === "echo" || adapter === "openai" || adapter === "generic";
+}
+
 export function adapterFor(agent: AgentDefinition): string {
   const cfg = (agent.config || {}) as Record<string, unknown>;
   if (typeof cfg.adapter === "string" && cfg.adapter.trim()) return cfg.adapter.trim().toLowerCase();

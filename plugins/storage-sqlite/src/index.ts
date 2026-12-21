@@ -172,6 +172,124 @@ const MIGRATIONS: string[] = [
     mode INTEGER NOT NULL DEFAULT 420,
     PRIMARY KEY (snapshot_id, path)
   );
+  `,
+  `
+  ALTER TABLE chat_messages ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+  CREATE TABLE IF NOT EXISTS friend_requests (
+    id TEXT PRIMARY KEY,
+    from_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    to_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected','cancelled')),
+    message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    responded_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_friend_requests_to ON friend_requests(to_user_id, status);
+  CREATE TABLE IF NOT EXISTS friendships (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    friend_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, friend_user_id)
+  );
+  CREATE TABLE IF NOT EXISTS invite_links (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code TEXT NOT NULL UNIQUE,
+    max_uses INTEGER,
+    uses INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS channel_contacts (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    channel_id TEXT,
+    channel TEXT NOT NULL DEFAULT 'generic',
+    external_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    linked_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(channel, external_id)
+  );
+  CREATE TABLE IF NOT EXISTS llm_providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'openai-compatible',
+    base_url TEXT NOT NULL DEFAULT '',
+    api_key_encrypted TEXT NOT NULL DEFAULT '',
+    models_json TEXT NOT NULL DEFAULT '[]',
+    scope TEXT NOT NULL DEFAULT 'user' CHECK (scope IN ('system','user')),
+    owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS rollback_points (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL CHECK (scope IN ('chat','group')),
+    session_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    target_message_id TEXT NOT NULL,
+    before_snapshot_id TEXT NOT NULL,
+    target_snapshot_id TEXT NOT NULL,
+    hidden_message_ids_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    reverted_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_rollback_session ON rollback_points(session_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS group_sessions (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT 'New group',
+    mode TEXT NOT NULL DEFAULT 'sequential' CHECK (mode IN ('sequential','parallel')),
+    share_context INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS group_members (
+    group_id TEXT NOT NULL REFERENCES group_sessions(id) ON DELETE CASCADE,
+    member_type TEXT NOT NULL CHECK (member_type IN ('agent','user','channel_contact')),
+    member_id TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    config_json TEXT NOT NULL DEFAULT '{}',
+    order_index INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (group_id, member_type, member_id)
+  );
+  CREATE TABLE IF NOT EXISTS group_messages (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES group_sessions(id) ON DELETE CASCADE,
+    sender_type TEXT NOT NULL CHECK (sender_type IN ('user','agent','channel_contact','system')),
+    sender_id TEXT NOT NULL DEFAULT '',
+    sender_name TEXT NOT NULL DEFAULT '',
+    content_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'done',
+    error TEXT,
+    agent_id TEXT,
+    snapshot_id TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    run_id TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_group_messages_group ON group_messages(group_id, created_at);
+  CREATE TABLE IF NOT EXISTS channel_configs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'generic',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    token TEXT NOT NULL DEFAULT '',
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS channel_group_bindings (
+    channel_id TEXT NOT NULL REFERENCES channel_configs(id) ON DELETE CASCADE,
+    external_group_id TEXT NOT NULL,
+    group_id TEXT NOT NULL REFERENCES group_sessions(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, external_group_id)
+  );
   `
 ];
 

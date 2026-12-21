@@ -1,9 +1,539 @@
-import type { Context } from "@deepseek-ai/cordis";
+import { Context, Service } from "@deepseek-ai/cordis";
+import type { AgentDefinition, UserPublic } from "@nexus/contracts";
+import { HttpError, asString, isRecord, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
+import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
+import type { AgentsService } from "@nexus/plugin-agents";
+import type { FilesService } from "@nexus/plugin-files";
+import type { AgentStreamEvent } from "@nexus/plugin-agents/adapters";
 
-// Group Chat — Multi-agent and multi-user group conversations (Phase 2)
-export default {
-  name: "@nexus/plugin-group-chat",
-  apply(_ctx: Context) {
-    // Phase 2: implemented in a later milestone.
-  },
-};
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    groups: GroupChatService;
+  }
+}
+
+interface AuthLike {
+  requireUser(rc: RouteContext): Promise<UserPublic>;
+}
+interface RbacLike {
+  canUseAgent(user: UserPublic, agentId: string): boolean;
+}
+interface ActiveGroupRun {
+  runId: string;
+  controller: AbortController;
+  ownerUserId: string;
+}
+
+type Block =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string }
+  | { type: "file"; id: string; name: string; mime: string; size: number; path: string }
+  | { type: "toolCall"; id: string; name: string; args: unknown; output?: string; isError?: boolean };
+
+function parseBlocks(s: any): Block[] {
+  try {
+    const v = JSON.parse(s || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+function blocksText(blocks: Block[]): string {
+  return blocks.map((b) => {
+    if (!b) return "";
+    if (b.type === "text") return b.text || "";
+    if (b.type === "file") return `[附件: ${b.name} (${b.path})]`;
+    return "";
+  }).filter(Boolean).join("\n");
+}
+function rowToGroup(r: any) {
+  return {
+    id: String(r.id),
+    ownerUserId: String(r.owner_user_id),
+    title: String(r.title || "群聊"),
+    mode: r.mode === "parallel" ? "parallel" : "sequential",
+    shareContext: Number(r.share_context) !== 0,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+function rowToMember(r: any) {
+  let config: Record<string, unknown> = {};
+  try { config = JSON.parse(r.config_json || "{}"); } catch { config = {}; }
+  return {
+    groupId: String(r.group_id),
+    type: String(r.member_type),
+    id: String(r.member_id),
+    displayName: String(r.display_name || r.member_id),
+    config,
+    orderIndex: Number(r.order_index || 0),
+    addedAt: String(r.added_at),
+  };
+}
+function rowToGroupMessage(r: any) {
+  return {
+    id: String(r.id),
+    groupId: String(r.group_id),
+    senderType: String(r.sender_type),
+    senderId: String(r.sender_id || ""),
+    senderName: String(r.sender_name || ""),
+    content: parseBlocks(r.content_json),
+    status: String(r.status || "done"),
+    error: r.error ?? null,
+    agentId: r.agent_id ?? null,
+    snapshotId: r.snapshot_id ?? null,
+    runId: r.run_id ?? null,
+    createdAt: String(r.created_at),
+  };
+}
+
+export class GroupChatService extends Service {
+  static inject = ["db", "http", "auth", "rbac", "agents", "files"] as string[];
+  private activeRuns = new Map<string, ActiveGroupRun>();
+  private subscribers = new Map<string, Set<any>>();
+  private messageListeners = new Set<(groupId: string, message: any) => void>();
+
+  onMessage(listener: (groupId: string, message: any) => void): () => void {
+    this.messageListeners.add(listener);
+    return () => this.messageListeners.delete(listener);
+  }
+
+  submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string): { message: any; queued: boolean; runId?: string } {
+    const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", groupId);
+    if (!groupRow) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
+    // Ensure the channel contact is a group member so it appears in the member list.
+    const exists = this.db.get<any>("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND member_type = 'channel_contact' AND member_id = ?", groupId, contact.id);
+    if (!exists) {
+      const order = Number(this.db.get<any>("SELECT COALESCE(MAX(order_index), 0) AS m FROM group_members WHERE group_id = ?", groupId)?.m || 0) + 1;
+      this.db.run(
+        "INSERT OR IGNORE INTO group_members (group_id, member_type, member_id, display_name, config_json, order_index, added_at) VALUES (?, 'channel_contact', ?, ?, ?, ?, ?)",
+        groupId, contact.id, contact.name, JSON.stringify({ channelId: channelId || null }), order, nowIso(),
+      );
+    }
+    const msgId = newId("gmsg");
+    const now = nowIso();
+    const running = this.activeRuns.has(groupId);
+    const blocks: Block[] = [{ type: "text", text }];
+    this.db.run(
+      "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'channel_contact', ?, ?, ?, ?, ?)",
+      msgId, groupId, contact.id, contact.name, JSON.stringify(blocks), running ? "queued" : "done", now,
+    );
+    this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", now, groupId);
+    const message = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
+    this.emitGroupEvent(groupId, "message", { message });
+    if (running) return { message, queued: true };
+    const runId = newId("grun");
+    const controller = new AbortController();
+    this.activeRuns.set(groupId, { runId, controller, ownerUserId: groupRow.owner_user_id });
+    const owner = this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
+    void this.executeGroupBatch(rowToGroup(groupRow), owner, msgId, runId, controller);
+    return { message, queued: false, runId };
+  }
+
+  constructor(ctx: Context) {
+    super(ctx, "groups");
+    const http = ctx.http as HttpServer;
+
+    http.get("/api/v1/groups", async (rc) => {
+      const user = await this.requireUser(rc);
+      const rows = this.db.all<any>(
+        `SELECT DISTINCT g.* FROM group_sessions g
+         LEFT JOIN group_members m ON m.group_id = g.id AND m.member_type = 'user' AND m.member_id = ?
+         WHERE g.owner_user_id = ? OR m.member_id IS NOT NULL
+         ORDER BY g.updated_at DESC`,
+        user.id, user.id,
+      );
+      rc.sendJson(200, {
+        groups: rows.map((r) => ({
+          ...rowToGroup(r),
+          memberCount: Number(this.db.get<any>("SELECT COUNT(*) AS c FROM group_members WHERE group_id = ?", r.id)?.c || 0),
+          running: this.activeRuns.has(String(r.id)),
+        })),
+      });
+    });
+
+    http.post("/api/v1/groups", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const title = body.title === undefined || body.title === "" ? "新群聊" : asString(body.title, "title", { max: 120 });
+      const mode = body.mode === "parallel" ? "parallel" : "sequential";
+      const shareContext = body.shareContext === false ? 0 : 1;
+      const id = newId("grp");
+      const now = nowIso();
+      this.db.run("INSERT INTO group_sessions (id, owner_user_id, title, mode, share_context, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", id, user.id, title, mode, shareContext, now, now);
+      this.db.run("INSERT OR IGNORE INTO group_members (group_id, member_type, member_id, display_name, config_json, order_index, added_at) VALUES (?, 'user', ?, ?, '{}', 0, ?)", id, user.id, user.displayName || user.username, now);
+      const members = Array.isArray(body.members) ? body.members : [];
+      for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!isRecord(m) || typeof m.type !== "string" || typeof m.id !== "string") continue;
+        try {
+          this.addMember(user, id, m.type, m.id, m.displayName, i + 1);
+        } catch (e) {
+          if (e instanceof HttpError && e.code === "ALREADY_MEMBER") continue;
+          throw e;
+        }
+      }
+      rc.sendJson(201, { group: this.getGroupDetail(user, id) });
+    });
+
+    http.get("/api/v1/groups/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      rc.sendJson(200, this.getGroupDetail(user, rc.params.id));
+    });
+
+    http.patch("/api/v1/groups/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireOwner(user, rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      if (body.title !== undefined) this.db.run("UPDATE group_sessions SET title = ?, updated_at = ? WHERE id = ?", asString(body.title, "title", { min: 1, max: 120 }), nowIso(), group.id);
+      if (body.mode !== undefined) {
+        if (body.mode !== "sequential" && body.mode !== "parallel") throw new HttpError(400, "VALIDATION_ERROR", "mode must be sequential or parallel");
+        this.db.run("UPDATE group_sessions SET mode = ?, updated_at = ? WHERE id = ?", body.mode, nowIso(), group.id);
+      }
+      if (body.shareContext !== undefined) this.db.run("UPDATE group_sessions SET share_context = ?, updated_at = ? WHERE id = ?", body.shareContext ? 1 : 0, nowIso(), group.id);
+      rc.sendJson(200, { group: this.getGroupDetail(user, group.id) });
+    });
+
+    http.delete("/api/v1/groups/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireOwner(user, rc.params.id);
+      this.abortGroup(group.id);
+      this.db.run("DELETE FROM group_sessions WHERE id = ?", group.id);
+      rc.sendNoContent();
+    });
+
+    http.post("/api/v1/groups/:id/members", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireOwner(user, rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const member = this.addMember(user, group.id, asString(body.type, "type"), asString(body.id, "id"), body.displayName);
+      rc.sendJson(201, { member, group: this.getGroupDetail(user, group.id) });
+    });
+
+    http.delete("/api/v1/groups/:id/members/:type/:memberId", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const type = rc.params.type;
+      const memberId = rc.params.memberId;
+      const isSelfLeave = type === "user" && memberId === user.id && group.ownerUserId !== user.id;
+      if (group.ownerUserId !== user.id && !isSelfLeave) throw new HttpError(403, "FORBIDDEN", "Only group owner can remove members");
+      if (type === "user" && memberId === group.ownerUserId) throw new HttpError(400, "OWNER_CANNOT_LEAVE", "Group owner cannot be removed");
+      const res = this.db.run("DELETE FROM group_members WHERE group_id = ? AND member_type = ? AND member_id = ?", group.id, type, memberId);
+      if (res.changes === 0) throw new HttpError(404, "MEMBER_NOT_FOUND", "Member not found");
+      rc.sendJson(200, { group: this.getGroupDetail(user, group.id) });
+    });
+
+    http.post("/api/v1/groups/:id/attachments", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const name = asString(body.name, "name", { min: 1, max: 200 });
+      const safeName = name.replace(/\\/g, "/").split("/").pop()!.replace(/[\0<>:"|?*]/g, "_") || "file.bin";
+      const mime = typeof body.mime === "string" && body.mime ? body.mime.slice(0, 120) : "application/octet-stream";
+      if (typeof body.dataBase64 !== "string") throw new HttpError(400, "VALIDATION_ERROR", "dataBase64 is required");
+      const buf = Buffer.from(body.dataBase64.replace(/^data:[^,]*,/, ""), "base64");
+      if (buf.length > 32 * 1024 * 1024) throw new HttpError(413, "FILE_TOO_LARGE", "Attachment exceeds 32MB limit");
+      const ownerId = group.ownerUserId;
+      const relPath = `uploads/group-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeName}`;
+      await this.files.saveUpload(ownerId, relPath, buf);
+      const id = newId("att");
+      const now = nowIso();
+      this.db.run(
+        "INSERT INTO chat_attachments (id, user_id, session_id, message_id, name, mime, size, path, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)",
+        id, user.id, `group:${group.id}`, name, mime, buf.length, relPath, now,
+      );
+      rc.sendJson(201, { attachment: { id, name, mime, size: buf.length, path: relPath, createdAt: now } });
+    });
+
+    http.post("/api/v1/groups/:id/messages", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const text = typeof body.content === "string" ? body.content : "";
+      const attachmentIds: string[] = Array.isArray(body.attachmentIds) ? body.attachmentIds.filter((x: unknown): x is string => typeof x === "string") : [];
+      const blocks: Block[] = [];
+      if (text.trim()) blocks.push({ type: "text", text });
+      for (const attId of attachmentIds) {
+        const att = this.db.get<any>("SELECT * FROM chat_attachments WHERE id = ? AND session_id = ? AND user_id = ?", attId, `group:${group.id}`, user.id);
+        if (!att) throw new HttpError(400, "UNKNOWN_ATTACHMENT", `Attachment not found: ${attId}`);
+        blocks.push({ type: "file", id: String(att.id), name: String(att.name), mime: String(att.mime), size: Number(att.size), path: String(att.path) });
+      }
+      if (!blocks.length) throw new HttpError(400, "VALIDATION_ERROR", "content or attachmentIds is required");
+      const msgId = newId("gmsg");
+      const now = nowIso();
+      const running = this.activeRuns.has(group.id);
+      this.db.run(
+        "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'user', ?, ?, ?, ?, ?)",
+        msgId, group.id, user.id, user.displayName || user.username, JSON.stringify(blocks), running ? "queued" : "done", now,
+      );
+      this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", now, group.id);
+      const message = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
+      this.emitGroupEvent(group.id, "message", { message });
+      if (running) {
+        rc.sendJson(202, { message, queued: true });
+        return;
+      }
+      const runId = newId("grun");
+      const controller = new AbortController();
+      this.activeRuns.set(group.id, { runId, controller, ownerUserId: group.ownerUserId });
+      void this.executeGroupBatch(group, user, msgId, runId, controller);
+      rc.sendJson(201, { message, queued: false, runId });
+    });
+
+    http.post("/api/v1/groups/:id/abort", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const aborted = this.abortGroup(group.id);
+      rc.sendJson(200, { ok: true, aborted });
+    });
+
+    http.get("/api/v1/groups/:id/events", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const res = rc.res;
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
+      res.write("retry: 2000\n\n");
+      res.write(`data: ${JSON.stringify({ type: "hello", groupId: group.id, running: this.activeRuns.has(group.id) })}\n\n`);
+      let set = this.subscribers.get(group.id);
+      if (!set) { set = new Set(); this.subscribers.set(group.id, set); }
+      set.add(res);
+      const hb = setInterval(() => { try { res.write(`: ping ${Date.now()}\n\n`); } catch { /* ignore */ } }, 15000);
+      if (hb.unref) hb.unref();
+      const cleanup = () => {
+        clearInterval(hb);
+        const s = this.subscribers.get(group.id);
+        if (s) { s.delete(res); if (!s.size) this.subscribers.delete(group.id); }
+      };
+      rc.req.on("close", cleanup);
+      res.on("close", cleanup);
+      res.on("error", cleanup);
+    });
+  }
+
+  private get db(): SqliteDatabase {
+    return this.ctx.db as SqliteDatabase;
+  }
+  private get files(): FilesService {
+    return (this.ctx as any).files as FilesService;
+  }
+  private get agents(): AgentsService {
+    return (this.ctx as any).agents as AgentsService;
+  }
+  private get rbac(): RbacLike {
+    return (this.ctx as any).rbac as RbacLike;
+  }
+  private requireUser(rc: RouteContext): Promise<UserPublic> {
+    return (this.ctx as any).auth.requireUser(rc);
+  }
+
+  requireGroupAccess(user: UserPublic, groupId: string): any {
+    const row = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", groupId);
+    if (!row) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
+    const group = rowToGroup(row);
+    if (group.ownerUserId === user.id) return group;
+    const member = this.db.get<any>("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND member_type = 'user' AND member_id = ?", groupId, user.id);
+    if (!member) throw new HttpError(403, "GROUP_FORBIDDEN", "You are not a member of this group");
+    return group;
+  }
+  requireOwner(user: UserPublic, groupId: string): any {
+    const row = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", groupId);
+    if (!row) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
+    if (row.owner_user_id !== user.id) throw new HttpError(403, "FORBIDDEN", "Only group owner can manage this group");
+    return rowToGroup(row);
+  }
+
+  getGroupDetail(user: UserPublic, groupId: string) {
+    const group = this.requireGroupAccess(user, groupId);
+    const members = this.db.all<any>("SELECT * FROM group_members WHERE group_id = ? ORDER BY order_index ASC, added_at ASC", groupId).map(rowToMember);
+    const messages = this.db.all<any>("SELECT * FROM group_messages WHERE group_id = ? AND active = 1 ORDER BY created_at ASC, rowid ASC", groupId).map(rowToGroupMessage);
+    return { group, members, messages, running: this.activeRuns.has(groupId) };
+  }
+
+  addMember(user: UserPublic, groupId: string, type: string, id: string, displayNameRaw?: unknown) {
+    if (type !== "agent" && type !== "user" && type !== "channel_contact") throw new HttpError(400, "VALIDATION_ERROR", "type must be agent, user or channel_contact");
+    const existing = this.db.get<any>("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND member_type = ? AND member_id = ?", groupId, type, id);
+    if (existing) throw new HttpError(409, "ALREADY_MEMBER", "Already a member");
+    let displayName = typeof displayNameRaw === "string" && displayNameRaw.trim() ? displayNameRaw.trim() : "";
+    if (type === "agent") {
+      const agent = this.agents.getAgent(id);
+      if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, id)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+      if (!displayName) displayName = agent.name;
+    } else if (type === "user") {
+      const target = this.db.get<any>("SELECT * FROM users WHERE id = ? AND status = 'active'", id);
+      if (!target) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
+      if (id !== user.id && user.role !== "superadmin") {
+        const friend = this.db.get<any>("SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_user_id = ?", user.id, id);
+        if (!friend) throw new HttpError(403, "NOT_FRIEND", "You can only add friends to a group");
+      }
+      if (!displayName) displayName = target.display_name || target.username;
+    } else {
+      const contact = this.db.get<any>("SELECT * FROM channel_contacts WHERE id = ?", id);
+      if (!contact) throw new HttpError(404, "CONTACT_NOT_FOUND", "Channel contact not found");
+      if (contact.owner_user_id !== user.id && user.role !== "superadmin") throw new HttpError(403, "FORBIDDEN", "Contact belongs to another user");
+      if (!displayName) displayName = contact.display_name;
+    }
+    const order = Number(this.db.get<any>("SELECT COALESCE(MAX(order_index), 0) AS m FROM group_members WHERE group_id = ?", groupId)?.m || 0) + 1;
+    const now = nowIso();
+    this.db.run(
+      "INSERT INTO group_members (group_id, member_type, member_id, display_name, config_json, order_index, added_at) VALUES (?, ?, ?, ?, '{}', ?, ?)",
+      groupId, type, id, displayName, order, now,
+    );
+    return rowToMember(this.db.get<any>("SELECT * FROM group_members WHERE group_id = ? AND member_type = ? AND member_id = ?", groupId, type, id));
+  }
+
+  private emitGroupEvent(groupId: string, type: string, payload: Record<string, unknown>): void {
+    if (type === "message" && payload.message) {
+      for (const listener of this.messageListeners) {
+        try { listener(groupId, payload.message); } catch { /* ignore */ }
+      }
+    }
+    const set = this.subscribers.get(groupId);
+    if (!set || !set.size) return;
+    const frame = `data: ${JSON.stringify({ type, ...payload })}\n\n`;
+    for (const res of set) {
+      try { res.write(frame); } catch { /* ignore */ }
+    }
+  }
+
+  abortGroup(groupId: string): boolean {
+    const run = this.activeRuns.get(groupId);
+    if (!run) return false;
+    try { run.controller.abort(); } catch { /* ignore */ }
+    return true;
+  }
+
+  private async executeGroupBatch(group: any, actor: UserPublic, triggerMessageId: string, runId: string, controller: AbortController): Promise<void> {
+    try {
+      const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", group.id);
+      if (!groupRow) return;
+      const owner = this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
+      if (!owner) throw new Error("Group owner not found");
+      const members = this.db.all<any>("SELECT * FROM group_members WHERE group_id = ? ORDER BY order_index ASC, added_at ASC", group.id).map(rowToMember);
+      const agentMembers = members.filter((m: any) => m.type === "agent");
+      const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
+      const trigger = this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", triggerMessageId);
+      const promptTrigger = trigger ? blocksText(parseBlocks(trigger.content_json)) : "";
+      this.emitGroupEvent(group.id, "run_start", { runId, groupId: group.id, triggerMessageId, agentIds: agentMembers.map((m: any) => m.id) });
+      if (!agentMembers.length) {
+        this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
+        return;
+      }
+      const prior = this.db.all<any>("SELECT * FROM group_messages WHERE group_id = ? AND active = 1 AND id != ? ORDER BY created_at ASC, rowid ASC LIMIT 50", group.id, triggerMessageId);
+      const share = Number(groupRow.share_context) !== 0;
+      const runOne = async (member: any) => {
+        if (controller.signal.aborted) return;
+        const agent = this.agents.getAgent(member.id);
+        if (!agent || !agent.enabled) {
+          this.emitGroupEvent(group.id, "member_error", { groupId: group.id, agentId: member.id, error: "Agent not found or disabled" });
+          return;
+        }
+        const msgId = newId("gmsg");
+        const now = nowIso();
+        this.db.run(
+          "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, agent_id, run_id, created_at) VALUES (?, ?, 'agent', ?, ?, '[]', 'streaming', ?, ?, ?)",
+          msgId, group.id, agent.id, agent.name, agent.id, runId, now,
+        );
+        this.emitGroupEvent(group.id, "member_start", { groupId: group.id, agentId: agent.id, agentName: agent.name, messageId: msgId });
+        let snapshotId: string | null = null;
+        try {
+          const snap = await this.files.createSnapshot(groupRow.owner_user_id, `before group ${msgId}`);
+          snapshotId = snap.id;
+          this.db.run("UPDATE group_messages SET snapshot_id = ? WHERE id = ?", snapshotId, msgId);
+        } catch { /* ignore snapshot errors */ }
+        let prompt = promptTrigger;
+        if (share) {
+          const contextLines = prior.map((m: any) => {
+            const who = m.sender_type === "user" ? m.sender_name || "用户" : (m.sender_name || m.agent_id || "成员");
+            const text = blocksText(parseBlocks(m.content_json)).slice(0, 2000);
+            return text ? `${who}：${text}` : "";
+          }).filter(Boolean).join("\n\n");
+          prompt = `你正在参与多智能体群聊「${groupRow.title}」，群成员有：${memberNames}。\n\n以下是之前的群聊记录（越靠后越新）：\n${contextLines}\n\n当前最新用户消息：\n${promptTrigger}\n\n请以「${agent.name}」的身份回复用户，不要冒充其他成员。`;
+        }
+        const thinkingTools: { thinking: string; text: string; tools: Map<string, any> } = { thinking: "", text: "", tools: new Map() };
+        const onEvent = (ev: AgentStreamEvent) => {
+          if (ev.type === "thinking_delta") {
+            thinkingTools.thinking += ev.delta;
+            this.emitGroupEvent(group.id, "thinking_delta", { groupId: group.id, messageId: msgId, agentId: agent.id, delta: ev.delta });
+          } else if (ev.type === "text_delta") {
+            thinkingTools.text += ev.delta;
+            this.emitGroupEvent(group.id, "text_delta", { groupId: group.id, messageId: msgId, agentId: agent.id, delta: ev.delta });
+          } else if (ev.type === "tool_start") {
+            thinkingTools.tools.set(ev.id, { id: ev.id, name: ev.name, args: ev.args });
+            this.emitGroupEvent(group.id, "tool_start", { groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: ev.name, args: ev.args });
+          } else if (ev.type === "tool_end") {
+            const t = thinkingTools.tools.get(ev.id) || { id: ev.id, name: ev.name, args: {} };
+            t.output = ev.output; t.isError = ev.isError;
+            thinkingTools.tools.set(ev.id, t);
+            this.emitGroupEvent(group.id, "tool_end", { groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: t.name, output: ev.output, isError: ev.isError });
+          }
+        };
+        let cfgNa: Record<string, unknown> = {};
+        try { cfgNa = JSON.parse(member.config?.nativeSessionId ? member.config_json || "{}" : "{}"); } catch { cfgNa = {}; }
+        const nativeSessionId = member.config && typeof member.config.nativeSessionId === "string" ? member.config.nativeSessionId : null;
+        const result = await this.agents.run(agent, {
+          prompt,
+          cwd: this.files.workspaceRoot(groupRow.owner_user_id),
+          nativeSessionId,
+          history: [],
+          signal: controller.signal,
+          onEvent,
+        });
+        if (result.nativeSessionId) {
+          const newCfg = { ...(member.config || {}), nativeSessionId: result.nativeSessionId };
+          this.db.run("UPDATE group_members SET config_json = ? WHERE group_id = ? AND member_type = 'agent' AND member_id = ?", JSON.stringify(newCfg), group.id, agent.id);
+        }
+        const content: Block[] = [];
+        if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });
+        if (result.text) content.push({ type: "text", text: result.text });
+        for (const t of thinkingTools.tools.values()) content.push({ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError });
+        if (!content.length && result.error) content.push({ type: "text", text: "" });
+        const status = result.stopReason === "stop" ? "done" : result.stopReason === "aborted" ? "aborted" : "error";
+        const error = result.stopReason === "error" ? result.error || "智能体执行失败" : null;
+        this.db.run(
+          "UPDATE group_messages SET content_json = ?, status = ?, error = ?, snapshot_id = COALESCE(snapshot_id, ?) WHERE id = ?",
+          JSON.stringify(content), status, error, snapshotId, msgId,
+        );
+        const finalMsg = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
+        this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", nowIso(), group.id);
+        this.emitGroupEvent(group.id, "message", { message: finalMsg });
+        this.emitGroupEvent(group.id, "member_end", { groupId: group.id, agentId: agent.id, messageId: msgId, status });
+      };
+      if (groupRow.mode === "parallel") {
+        await Promise.all(agentMembers.map((m: any) => runOne(m)));
+      } else {
+        for (const m of agentMembers) {
+          if (controller.signal.aborted) break;
+          await runOne(m);
+        }
+      }
+      this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
+    } catch (err) {
+      this.emitGroupEvent(group.id, "error", { groupId: group.id, error: String((err as Error)?.message || err) });
+      this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
+    } finally {
+      const active = this.activeRuns.get(group.id);
+      if (active && active.runId === runId) this.activeRuns.delete(group.id);
+      // Trigger the next queued user message, if any.
+      const next = this.db.get<any>("SELECT * FROM group_messages WHERE group_id = ? AND sender_type = 'user' AND status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1", group.id);
+      if (next) {
+        this.db.run("UPDATE group_messages SET status = 'done' WHERE id = ?", next.id);
+        const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", group.id);
+        if (groupRow) {
+          const nextRunId = newId("grun");
+          const nextCtrl = new AbortController();
+          this.activeRuns.set(group.id, { runId: nextRunId, controller: nextCtrl, ownerUserId: groupRow.owner_user_id });
+          const actorRow = this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
+          if (actorRow) void this.executeGroupBatch(rowToGroup(groupRow), actorRow as any, String(next.id), nextRunId, nextCtrl);
+        }
+      }
+    }
+  }
+}
+
+export default GroupChatService;

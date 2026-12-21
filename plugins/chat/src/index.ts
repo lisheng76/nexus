@@ -13,6 +13,7 @@ import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 import type { FilesService } from "@nexus/plugin-files";
 import type { AgentsService } from "@nexus/plugin-agents";
 import type { AgentHistoryMessage, AgentStreamEvent } from "@nexus/plugin-agents/adapters";
+import { adapterSupportsSteer } from "@nexus/plugin-agents/adapters";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -39,6 +40,7 @@ interface ActiveRun {
   messageId: string;
   agentId: string;
   seq: number;
+  steerMessageId?: string | null;
 }
 
 const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
@@ -213,7 +215,9 @@ export class ChatService extends Service {
 
       const msgId = newId("msg");
       const now = nowIso();
-      const queued = this.activeRuns.has(session.id);
+      const activeRun = this.activeRuns.get(session.id) || null;
+      const queued = !!activeRun && !adapterSupportsSteer(agent);
+      const steered = !!activeRun && adapterSupportsSteer(agent);
       this.db.transaction(() => {
         this.db.run(
           "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?, ?)",
@@ -233,8 +237,15 @@ export class ChatService extends Service {
       });
       const message = rowToMessage(this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", msgId));
       if (queued) {
-        this.emitEvent(session.id, this.activeRuns.get(session.id)?.runId || "queue", "queued", { message });
-        rc.sendJson(202, { message, queued: true });
+        this.emitEvent(session.id, activeRun?.runId || "queue", "queued", { message });
+        rc.sendJson(202, { message, queued: true, steered: false });
+        return;
+      }
+      if (steered && activeRun) {
+        activeRun.steerMessageId = msgId;
+        this.emitEvent(session.id, activeRun.runId, "steer", { message });
+        try { activeRun.controller.abort(); } catch { /* ignore */ }
+        rc.sendJson(202, { message, queued: false, steered: true });
         return;
       }
       const runId = newId("run");
@@ -323,7 +334,7 @@ export class ChatService extends Service {
 
   listMessages(sessionId: string, userId: string): any[] {
     this.getSessionForUser(sessionId, userId);
-    return this.db.all<any>("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC", sessionId).map(rowToMessage);
+    return this.db.all<any>("SELECT * FROM chat_messages WHERE session_id = ? AND active = 1 ORDER BY created_at ASC, rowid ASC", sessionId).map(rowToMessage);
   }
 
   private emitEvent(sessionId: string, runId: string, type: string, payload: Record<string, unknown>): void {
@@ -373,7 +384,7 @@ export class ChatService extends Service {
 
   private buildHistory(sessionId: string, excludeMessageId: string): AgentHistoryMessage[] {
     const rows = this.db.all<any>(
-      "SELECT * FROM chat_messages WHERE session_id = ? AND id != ? AND status IN ('done','error') ORDER BY created_at ASC, rowid ASC",
+      "SELECT * FROM chat_messages WHERE session_id = ? AND id != ? AND active = 1 AND status IN ('done','error','aborted') ORDER BY created_at ASC, rowid ASC",
       sessionId, excludeMessageId,
     );
     const out: AgentHistoryMessage[] = [];
@@ -494,7 +505,22 @@ export class ChatService extends Service {
       this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status: "error", error: message });
     } finally {
       const active = this.activeRuns.get(sessionId);
-      if (active && active.runId === runId) this.activeRuns.delete(sessionId);
+      let steerMessageId: string | null = null;
+      if (active && active.runId === runId) {
+        steerMessageId = active.steerMessageId || null;
+        this.activeRuns.delete(sessionId);
+      }
+      if (steerMessageId) {
+        const steerRow = this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", steerMessageId);
+        const sessionRow = this.db.get<any>("SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?", sessionId, user.id);
+        if (steerRow && sessionRow) {
+          const nextRunId = newId("run");
+          const nextCtrl = new AbortController();
+          this.activeRuns.set(sessionId, { runId: nextRunId, controller: nextCtrl, messageId: "", agentId: String(sessionRow.agent_id), seq: 0 });
+          void this.executeRun(sessionId, user, String(sessionRow.agent_id), steerMessageId, nextRunId, nextCtrl);
+          return;
+        }
+      }
       this.maybeStartNextQueued(sessionId, user);
     }
   }

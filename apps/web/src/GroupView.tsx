@@ -1,0 +1,343 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api } from "./api";
+import { blocksPlainText, speakText } from "./media";
+
+type Block =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string }
+  | { type: "file"; id: string; name: string; mime: string; size: number; path: string }
+  | { type: "toolCall"; id: string; name: string; args: unknown; output?: string; isError?: boolean };
+type GroupMessage = { id: string; groupId: string; senderType: string; senderId: string; senderName: string; content: Block[]; status: string; error?: string | null; agentId?: string | null; createdAt: string };
+type GroupMember = { groupId: string; type: "agent" | "user" | "channel_contact"; id: string; displayName: string };
+type Group = { id: string; ownerUserId: string; title: string; mode: "sequential" | "parallel"; shareContext: boolean; running?: boolean; memberCount?: number };
+type Detail = { group: Group; members: GroupMember[]; messages: GroupMessage[]; running: boolean };
+type Attachment = { id: string; name: string; mime: string; size: number; path: string };
+type Live = Record<string, { messageId: string; agentId: string; agentName: string; text: string; thinking: string; tools: Array<{ id: string; name: string; args: unknown; output?: string; isError?: boolean }> }>;
+
+function errMessage(e: unknown): string {
+  if (e instanceof ApiError) return `${e.message} (${e.code})`;
+  return e instanceof Error ? e.message : String(e);
+}
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => { const s = String(r.result || ""); resolve(s.includes(",") ? s.slice(s.indexOf(",") + 1) : s); };
+    r.onerror = () => reject(r.error || new Error("read failed"));
+    r.readAsDataURL(file);
+  });
+}
+function BlockView({ b }: { b: Block }) {
+  if (b.type === "text") return <div className="chat-text">{b.text}</div>;
+  if (b.type === "thinking") return <details className="thinking"><summary>思考过程</summary><div className="thinking-body">{b.thinking}</div></details>;
+  if (b.type === "file") return <div className="file-chip">📎 {b.name}</div>;
+  if (b.type === "toolCall") return <details className="tool-call"><summary>工具调用：{b.name}</summary><pre>{JSON.stringify(b.args, null, 2)}</pre>{b.output !== undefined && <pre>{b.output}</pre>}</details>;
+  return null;
+}
+
+export default function GroupView({ agents, currentUserId, isAdmin }: { agents: any[]; currentUserId: string; isAdmin: boolean }) {
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [friends, setFriends] = useState<any[]>([]);
+  const [contacts, setContacts] = useState<any[]>([]);
+  const [live, setLive] = useState<Live>({});
+  const [running, setRunning] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [error, setError] = useState("");
+  const [msg, setMsg] = useState("");
+  const [showCreate, setShowCreate] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newMode, setNewMode] = useState<"sequential" | "parallel">("sequential");
+  const [pickAgents, setPickAgents] = useState<string[]>([]);
+  const [pickUsers, setPickUsers] = useState<string[]>([]);
+  const [pickContacts, setPickContacts] = useState<string[]>([]);
+  const [rollbacks, setRollbacks] = useState<any[]>([]);
+  const [addMember, setAddMember] = useState({ type: "agent", id: "" });
+  const esRef = useRef<EventSource | null>(null);
+  const selectedRef = useRef("");
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const loadGroups = useCallback(async () => {
+    try {
+      const r = await api<{ groups: Group[] }>("/api/v1/groups");
+      setGroups(r.groups);
+      if (!selectedRef.current && r.groups.length) setSelectedId(r.groups[0].id);
+    } catch (e) { setError(errMessage(e)); }
+  }, []);
+  const loadDetail = useCallback(async (gid: string) => {
+    if (!gid) return;
+    try {
+      const d = await api<Detail>(`/api/v1/groups/${gid}`);
+      if (selectedRef.current === gid) { setDetail(d); setRunning(d.running); }
+      const rb = await api<{ rollbacks: any[] }>(`/api/v1/groups/${gid}/rollbacks`).catch(() => ({ rollbacks: [] }));
+      if (selectedRef.current === gid) setRollbacks(rb.rollbacks);
+    } catch (e) { setError(errMessage(e)); }
+  }, []);
+  const loadSocial = useCallback(async () => {
+    try {
+      const [f, c] = await Promise.all([api<any>("/api/v1/friends"), api<any>("/api/v1/channel-contacts")]);
+      setFriends(f.friends || []); setContacts(c.contacts || []);
+    } catch { /* ignore */ }
+  }, []);
+
+  useEffect(() => { void loadGroups(); void loadSocial(); }, [loadGroups, loadSocial]);
+  useEffect(() => {
+    selectedRef.current = selectedId;
+    setDetail(null); setLive({}); setRunning(false); setAttachments([]); setRollbacks([]);
+    if (esRef.current) { esRef.current.close(); esRef.current = null; }
+    if (!selectedId) return;
+    void loadDetail(selectedId);
+    const es = new EventSource(`/api/v1/groups/${selectedId}/events`);
+    esRef.current = es;
+    es.onmessage = (ev) => {
+      if (selectedRef.current !== selectedId) return;
+      let data: any;
+      try { data = JSON.parse(ev.data); } catch { return; }
+      if (data.groupId && data.groupId !== selectedId) return;
+      const t = String(data.type || "");
+      if (t === "hello") { if (typeof data.running === "boolean") setRunning(data.running); }
+      else if (t === "run_start") { setRunning(true); }
+      else if (t === "member_start") {
+        setLive((cur) => ({ ...cur, [data.agentId]: { messageId: data.messageId, agentId: data.agentId, agentName: data.agentName, text: "", thinking: "", tools: [] } }));
+      } else if (t === "thinking_delta") {
+        setLive((cur) => { const l = cur[data.agentId]; if (!l || l.messageId !== data.messageId) return cur; return { ...cur, [data.agentId]: { ...l, thinking: l.thinking + data.delta } }; });
+      } else if (t === "text_delta") {
+        setLive((cur) => { const l = cur[data.agentId]; if (!l || l.messageId !== data.messageId) return cur; return { ...cur, [data.agentId]: { ...l, text: l.text + data.delta } }; });
+      } else if (t === "tool_start" || t === "tool_end") {
+        setLive((cur) => {
+          const l = cur[data.agentId]; if (!l) return cur;
+          const tools = [...l.tools];
+          if (t === "tool_start") tools.push({ id: data.id, name: data.name, args: data.args });
+          else { const i = tools.findIndex((x) => x.id === data.id); if (i >= 0) tools[i] = { ...tools[i], output: data.output, isError: !!data.isError }; }
+          return { ...cur, [data.agentId]: { ...l, tools } };
+        });
+      } else if (t === "message" && data.message) {
+        setDetail((cur) => {
+          if (!cur) return cur;
+          if (cur.messages.some((m) => m.id === data.message.id)) return { ...cur, messages: cur.messages.map((m) => m.id === data.message.id ? data.message : m) };
+          return { ...cur, messages: [...cur.messages, data.message] };
+        });
+        if (data.message.senderType === "agent") {
+          setLive((cur) => { const next = { ...cur }; delete next[data.message.agentId || data.message.senderId]; return next; });
+        }
+      } else if (t === "member_end") {
+        setLive((cur) => { const next = { ...cur }; delete next[data.agentId]; return next; });
+      } else if (t === "error") {
+        setError(String(data.error || "群聊执行失败"));
+      } else if (t === "run_end") {
+        setRunning(false); setLive({}); void loadGroups(); void loadDetail(selectedId);
+      }
+    };
+    return () => {
+      es.close();
+      if (esRef.current === es) esRef.current = null;
+    };
+  }, [selectedId, loadDetail, loadGroups]);
+
+  useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [detail?.messages, live]);
+
+  const isOwner = !!detail && (detail.group.ownerUserId === currentUserId || isAdmin);
+
+  async function createGroup(e: React.FormEvent) {
+    e.preventDefault(); setError(""); setMsg("");
+    try {
+      const members: any[] = [];
+      for (const id of pickAgents) members.push({ type: "agent", id });
+      for (const id of pickUsers) members.push({ type: "user", id });
+      for (const id of pickContacts) members.push({ type: "channel_contact", id });
+      const res = await api<{ group: Detail }>("/api/v1/groups", { method: "POST", body: JSON.stringify({ title: newTitle || "新群聊", mode: newMode, shareContext: true, members }) });
+      setShowCreate(false); setNewTitle(""); setPickAgents([]); setPickUsers([]); setPickContacts([]);
+      await loadGroups();
+      setSelectedId(res.group.group.id);
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function deleteGroup(id: string) {
+    if (!confirm("删除该群聊？")) return;
+    try { await api(`/api/v1/groups/${id}`, { method: "DELETE" }); if (selectedId === id) setSelectedId(""); await loadGroups(); }
+    catch (e) { setError(errMessage(e)); }
+  }
+
+  async function addMemberToGroup() {
+    if (!detail || !addMember.id) return;
+    try {
+      await api(`/api/v1/groups/${detail.group.id}/members`, { method: "POST", body: JSON.stringify({ type: addMember.type, id: addMember.id }) });
+      setAddMember({ type: addMember.type, id: "" }); setMsg("成员已添加"); await loadDetail(detail.group.id);
+    } catch (e) { setError(errMessage(e)); }
+  }
+  async function removeMember(type: string, id: string) {
+    if (!detail) return;
+    try { await api(`/api/v1/groups/${detail.group.id}/members/${type}/${encodeURIComponent(id)}`, { method: "DELETE" }); await loadDetail(detail.group.id); }
+    catch (e) { setError(errMessage(e)); }
+  }
+
+  async function onPickFiles(files: FileList | null) {
+    if (!files || !selectedId) return;
+    setError("");
+    try {
+      for (const file of Array.from(files)) {
+        const dataBase64 = await fileToBase64(file);
+        const res = await api<{ attachment: Attachment }>(`/api/v1/groups/${selectedId}/attachments`, { method: "POST", body: JSON.stringify({ name: file.name, mime: file.type || "application/octet-stream", dataBase64 }) });
+        setAttachments((cur) => [...cur, res.attachment]);
+      }
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function send() {
+    if (!selectedId || (!draft.trim() && !attachments.length)) return;
+    setError("");
+    try {
+      const res = await api<{ message: GroupMessage; queued: boolean }>(`/api/v1/groups/${selectedId}/messages`, { method: "POST", body: JSON.stringify({ content: draft.trim(), attachmentIds: attachments.map((a) => a.id) }) });
+      setDraft(""); setAttachments([]);
+      setDetail((cur) => cur && !cur.messages.some((m) => m.id === res.message.id) ? { ...cur, messages: [...cur.messages, res.message] } : cur);
+      if (!res.queued) setRunning(true);
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function abort() {
+    if (!selectedId) return;
+    try { await api(`/api/v1/groups/${selectedId}/abort`, { method: "POST" }); } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function speak(msg: GroupMessage) {
+    setError("");
+    try { await speakText(blocksPlainText(msg.content)); } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function rollback(msg: GroupMessage) {
+    if (!selectedId || !confirm("撤回该回复及其后的消息，并恢复工作区文件到该回复之前的版本？")) return;
+    setError(""); setMsg("");
+    try {
+      await api(`/api/v1/groups/${selectedId}/messages/${msg.id}/rollback`, { method: "POST" });
+      setMsg("已撤回到该节点（保留原分支）"); await loadDetail(selectedId); await loadGroups();
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function restoreRollback(id: string) {
+    if (!selectedId) return;
+    setError(""); setMsg("");
+    try {
+      await api(`/api/v1/groups/${selectedId}/rollbacks/${id}/restore`, { method: "POST" });
+      setMsg("已恢复撤回前的分支和文件版本"); await loadDetail(selectedId);
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  const latestRollback = rollbacks.find((r) => !r.revertedAt);
+  const memberKeys = new Set((detail?.members || []).map((m) => `${m.type}:${m.id}`));
+  const addOptions = addMember.type === "agent"
+    ? agents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: a.name }))
+    : addMember.type === "user"
+      ? friends.filter((u) => !memberKeys.has(`user:${u.id}`)).map((u) => ({ id: u.id, label: `${u.displayName} (@${u.username})` }))
+      : contacts.filter((c) => !memberKeys.has(`channel_contact:${c.id}`)).map((c) => ({ id: c.id, label: `${c.displayName} (${c.channel})` }));
+
+  return (
+    <div className="chat-layout">
+      <aside className="chat-sessions">
+        <div className="chat-sessions-head">
+          <button className="primary" type="button" onClick={() => setShowCreate((v) => !v)}>新建群聊</button>
+        </div>
+        <div className="chat-session-list">
+          {groups.map((g) => (
+            <div key={g.id} className={`chat-session-item ${g.id === selectedId ? "active" : ""}`}>
+              <button className="chat-session-open" type="button" onClick={() => setSelectedId(g.id)}>
+                <span className="title">{g.title}</span>
+                <span className="muted small">{g.mode === "parallel" ? "并行" : "顺序"} · {g.memberCount ?? 0} 人{g.running ? " · 运行中" : ""}</span>
+              </button>
+              {g.ownerUserId === currentUserId && <button className="chat-session-del" type="button" title="删除群聊" onClick={() => deleteGroup(g.id)}>×</button>}
+            </div>
+          ))}
+          {!groups.length && <p className="muted small pad">暂无群聊。点击「新建群聊」添加智能体、好友或渠道联系人。</p>}
+        </div>
+      </aside>
+      <section className="chat-main">
+        {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
+        {msg && <div className="banner ok">{msg}</div>}
+        {showCreate && (
+          <div className="pad">
+            <form className="stack" onSubmit={createGroup}>
+              <div className="inline-form wrap">
+                <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="群聊名称" />
+                <select value={newMode} onChange={(e) => setNewMode(e.target.value as any)}><option value="sequential">顺序发言</option><option value="parallel">并行回答</option></select>
+              </div>
+              <div className="member-pick-grid">
+                <div><b>智能体</b>{agents.map((a) => <label key={a.id} className="check-row"><input type="checkbox" checked={pickAgents.includes(a.id)} onChange={(e) => setPickAgents(e.target.checked ? [...pickAgents, a.id] : pickAgents.filter((x) => x !== a.id))} />{a.name}</label>)}</div>
+                <div><b>好友用户</b>{friends.map((u) => <label key={u.id} className="check-row"><input type="checkbox" checked={pickUsers.includes(u.id)} onChange={(e) => setPickUsers(e.target.checked ? [...pickUsers, u.id] : pickUsers.filter((x) => x !== u.id))} />{u.displayName} <span className="muted small">@{u.username}</span></label>)}{!friends.length && <span className="muted small">暂无好友</span>}</div>
+                <div><b>渠道联系人</b>{contacts.map((c) => <label key={c.id} className="check-row"><input type="checkbox" checked={pickContacts.includes(c.id)} onChange={(e) => setPickContacts(e.target.checked ? [...pickContacts, c.id] : pickContacts.filter((x) => x !== c.id))} />{c.displayName} <span className="muted small">{c.channel}</span></label>)}{!contacts.length && <span className="muted small">暂无</span>}</div>
+              </div>
+              <div className="actions"><button className="primary" type="submit">创建群聊</button><button type="button" onClick={() => setShowCreate(false)}>取消</button></div>
+            </form>
+          </div>
+        )}
+        {!detail && !showCreate && <div className="chat-placeholder"><h2>群聊</h2><p className="muted">选择或创建一个群聊，与智能体、好友用户以及微信/QQ 等渠道联系人一起对话。</p></div>}
+        {detail && !showCreate && (
+          <>
+            <div className="group-head">
+              <div><b>{detail.group.title}</b> <span className="muted small">{detail.group.mode === "parallel" ? "并行" : "顺序"} · {detail.group.shareContext ? "共享上下文" : "独立上下文"}</span></div>
+              <div className="group-members-row">
+                {detail.members.map((m) => (
+                  <span key={`${m.type}:${m.id}`} className={`member-chip ${m.type}`} title={`${m.type} · ${m.id}`}>
+                    {m.type === "agent" ? "🤖" : m.type === "user" ? "👤" : "📨"} {m.displayName}
+                    {isOwner && m.type !== "user" && <button type="button" className="chip-x" onClick={() => removeMember(m.type, m.id)}>×</button>}
+                  </span>
+                ))}
+              </div>
+              {isOwner && (
+                <div className="inline-form wrap" style={{ marginTop: 6 }}>
+                  <select value={addMember.type} onChange={(e) => setAddMember({ type: e.target.value, id: "" })}><option value="agent">智能体</option><option value="user">好友用户</option><option value="channel_contact">渠道联系人</option></select>
+                  <select value={addMember.id} onChange={(e) => setAddMember({ ...addMember, id: e.target.value })}>
+                    <option value="">选择成员</option>
+                    {addOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                  </select>
+                  <button type="button" onClick={() => void addMemberToGroup()} disabled={!addMember.id}>添加成员</button>
+                </div>
+              )}
+            </div>
+            {latestRollback && (
+              <div className="banner warn">已撤回到历史节点（原分支已保留）<button className="small-btn" type="button" onClick={() => restoreRollback(latestRollback.id)}>恢复撤回前分支</button></div>
+            )}
+            <div className="chat-thread">
+              {detail.messages.map((m) => (
+                <div key={m.id} className={`chat-msg ${m.senderType === "user" ? "user" : "assistant"}`}>
+                  {m.senderType !== "user" && <div className="chat-msg-head">{m.senderType === "agent" ? "🤖" : "📨"} {m.senderName}{m.status === "streaming" && <span className="badge">生成中…</span>}</div>}
+                  <div className={`chat-bubble ${m.senderType === "user" ? "user-bubble" : "ai-bubble"}`}>
+                    {m.content.map((b, i) => <BlockView key={i} b={b} />)}
+                    {!m.content.length && m.status === "streaming" && <div className="muted">等待智能体响应…</div>}
+                    {m.error && <div className="chat-error">{m.error}</div>}
+                    {m.senderType === "agent" && (
+                      <div className="reply-actions">
+                        <button type="button" className="act-btn" title="朗读回复" onClick={() => void speak(m)}>🔊</button>
+                        {isOwner && <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => void rollback(m)}>↩</button>}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {Object.values(live).map((l) => (
+                <div key={l.messageId} className="chat-msg assistant">
+                  <div className="chat-msg-head">🤖 {l.agentName}{running && <span className="badge">生成中…</span>}</div>
+                  <div className="chat-bubble ai-bubble">
+                    {l.thinking && <details className="thinking" open><summary>思考过程</summary><div className="thinking-body">{l.thinking}</div></details>}
+                    {l.tools.map((t) => <BlockView key={t.id} b={{ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError }} />)}
+                    {l.text && <div className="chat-text">{l.text}</div>}
+                    {!l.text && !l.thinking && !l.tools.length && <div className="muted">等待响应…</div>}
+                  </div>
+                </div>
+              ))}
+              <div ref={bottomRef} />
+            </div>
+            <div className="chat-composer">
+              {attachments.length > 0 && <div className="attachments-row">{attachments.map((a) => <span key={a.id} className="file-chip">📎 {a.name}<button type="button" className="chip-x" onClick={() => setAttachments((cur) => cur.filter((x) => x.id !== a.id))}>×</button></span>)}</div>}
+              <div className="composer-row">
+                <label className="attach-btn" title="上传文件或图片">📎<input type="file" multiple hidden onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ""; }} /></label>
+                <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={1} placeholder="输入群聊消息…" onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+                {running && <button className="danger" type="button" onClick={() => void abort()}>停止</button>}
+                <button className="primary" type="button" onClick={() => void send()} disabled={!draft.trim() && !attachments.length}>发送</button>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

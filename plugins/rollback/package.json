@@ -5,13 +5,12 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
-  "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
-    }
-  },
+  "exports": { ".": { "types": "./src/index.ts", "default": "./src/index.ts" } },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.2.1"
+    "@deepseek-ai/cordis": "4.2.1",
+    "@nexus/contracts": "workspace:*",
+    "@nexus/core": "workspace:*",
+    "@nexus/plugin-storage-sqlite": "workspace:*",
+    "@nexus/plugin-files": "workspace:*"
   }
 }

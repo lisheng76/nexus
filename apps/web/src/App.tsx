@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
 import ChatView from "./ChatView";
 import FilesView from "./FilesView";
+import GroupView from "./GroupView";
+import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsPhase2";
 
 type Role = "superadmin" | "user";
 type User = {
@@ -128,7 +130,7 @@ function LoginPage({ setup, onAuthed }: { setup: SetupInfo; onAuthed: () => Prom
           {notice && <div className="banner ok">{notice}</div>}
           <button className="primary" type="submit" disabled={busy}>{busy ? "请稍候…" : mode === "login" ? "登录" : "注册"}</button>
         </form>
-        <p className="muted small">Phase 1 · Cordis Gateway · SQLite WAL</p>
+        <p className="muted small">Phase 2 · Cordis Gateway · SQLite WAL</p>
       </div>
     </div>
   );
@@ -557,9 +559,13 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
   useEffect(() => { void loadAdmin(); }, [loadAdmin]);
   const tabs = [
     { id: "general", label: "常规与个人" },
+    { id: "friends", label: "好友与联系人" },
+    { id: "providers", label: "大模型供应商" },
     ...(isAdmin ? [
       { id: "users", label: "用户与权限" },
       { id: "agents", label: "智能体" },
+      { id: "tts", label: "语音模型" },
+      { id: "channels", label: "渠道（微信/QQ）" },
       { id: "plugins", label: "插件" },
       { id: "system", label: "系统设置" },
       { id: "audit", label: "审计日志" },
@@ -573,8 +579,12 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
       </nav>
       <div className="settings-content">
         {tab === "general" && <GeneralTab user={user} system={system} preferences={preferences} isAdmin={isAdmin} onUserUpdated={onUserUpdated} onPreferences={onPreferences} />}
+        {tab === "friends" && <FriendsTab />}
+        {tab === "providers" && <ProvidersTab isAdmin={isAdmin} />}
         {tab === "users" && isAdmin && <UsersTab currentUser={user} agents={agents} onChanged={async () => { await loadAdmin(); await onUserUpdated(); }} />}
         {tab === "agents" && isAdmin && <AgentsTab users={users} onChanged={async () => { await loadAdmin(); }} />}
+        {tab === "tts" && isAdmin && <TtsAdminTab />}
+        {tab === "channels" && isAdmin && <ChannelsTab />}
         {tab === "plugins" && isAdmin && <PluginsTab />}
         {tab === "system" && isAdmin && <SystemTab system={system} onSaved={onSystemUpdated} />}
         {tab === "audit" && isAdmin && <AuditTab />}
@@ -639,7 +649,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand-row small">
           <div className="logo">N</div>
-          <div><b>{title}</b><div className="muted small">Cordis Gateway · Phase 1</div></div>
+          <div><b>{title}</b><div className="muted small">Cordis Gateway · Phase 2</div></div>
         </div>
         <div className="topbar-actions">
           <button className={view === "settings" ? "active" : ""} type="button" onClick={() => setView("settings")}>设置</button>
@@ -653,7 +663,7 @@ export default function App() {
             { id: "chat", label: "聊天", phase: "Phase 1" },
             { id: "files", label: "文件", phase: "Phase 1" },
             { id: "group", label: "群聊", phase: "Phase 2" },
-            { id: "settings", label: "设置", phase: "Phase 1" },
+            { id: "settings", label: "设置", phase: "Phase 2" },
           ].map((item) => (
             <button key={item.id} type="button" className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>
               <span>{item.label}</span><span className="muted small">{item.phase}</span>
@@ -671,12 +681,7 @@ export default function App() {
               onSystemUpdated={setSystem}
             />
           )}
-          {view === "group" && (
-            <div className="card placeholder">
-              <h2>群聊</h2>
-              <p className="muted">群聊将在 Phase 2 作为内置 Cordis 插件实现（多智能体/好友用户/外部渠道/steer/TTS/回滚）。</p>
-            </div>
-          )}
+          {view === "group" && <GroupView agents={availableAgents} currentUserId={user.id} isAdmin={!!isAdmin} />}
         </main>
       </div>
     </div>

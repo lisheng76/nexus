@@ -11,7 +11,18 @@ Cordis-based multi-agent, multi-user workspace and chat platform.
 - `plugins/*` — built-in Cordis plugins
 - `packages/cli` — `nexus` launcher
 
-## Phase 1 (current)
+## Phase 2 (current)
+
+- **Friends plugin** (`plugins/friends`): friend search/requests/accept/reject/remove, invite codes, channel contact list.
+- **Group chat plugin** (`plugins/group-chat`): groups with `agent` / `user` / `channel_contact` members, sequential/parallel agent replies, shared context, SSE streaming, attachments, queued messages, owner/member permissions, snapshot per agent reply.
+- **Channels plugin** (`plugins/channels`): admin-managed webhook channels (`generic`, `qq`, `wecom`), token verification, external group bindings, inbound messages to groups, best-effort outbound callback URL.
+- **TTS plugin** (`plugins/tts`): `edge-tts` + OpenAI-compatible `/audio/speech`, voice list, MP3 cache, system config (`/api/v1/admin/tts`) and `/api/v1/tts/synthesize`; chat/group assistant replies have a 🔊 button that reads the whole reply.
+- **Rollback plugin** (`plugins/rollback`): non-destructive rollback for chat and group agent replies: saves a backup snapshot, hides later messages, restores the workspace snapshot taken before the reply, and lets the owner restore the original branch/file state via rollback points.
+- **Providers plugin** (`plugins/providers`): system/user LLM provider management with AES-256-GCM encrypted API keys, masked responses, model list and connection test.
+- **Chat steer**: stateless adapters (`echo`, `openai`, `generic`) steer by aborting the current run and restarting with the new message; stateful CLI adapters queue the new message and run it automatically after the current reply finishes.
+- **Web UI**: new Group chat view (friends + agents + channel contacts, streaming, speaker/undo, restore branch), Chat speaker/undo/restore buttons, Settings tabs for Friends/Contacts, LLM Providers, TTS and Channels.
+
+## Phase 1 (completed)
 
 - **Chat plugin** (`plugins/chat`):
   - `GET/POST /api/v1/chat/sessions`, `GET/PATCH/DELETE /api/v1/chat/sessions/:id`

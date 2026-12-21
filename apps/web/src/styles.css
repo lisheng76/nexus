@@ -156,6 +156,20 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .snapshot-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; padding: 8px; background: var(--panel2); border-radius: 8px; }
 .pad { padding: 12px; }
 
+.reply-actions { display: flex; gap: 6px; margin-top: 6px; justify-content: flex-end; }
+.act-btn { background: transparent; border: 1px solid transparent; padding: 2px 6px; font-size: 0.95rem; line-height: 1.2; border-radius: 6px; color: var(--muted); }
+.act-btn:hover { border-color: var(--accent); color: var(--text); background: var(--panel); }
+.group-head { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.group-members-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.member-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 0.74rem; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel2); }
+.member-chip.agent { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.member-chip.channel_contact { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.member-pick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.member-pick-grid > div { display: flex; flex-direction: column; gap: 4px; background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 8px; max-height: 200px; overflow: auto; }
+@media (max-width: 760px) {
+  .member-pick-grid { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 760px) {
   .form.grid2 { grid-template-columns: 1fr; }
   .sidebar { width: 72px; }

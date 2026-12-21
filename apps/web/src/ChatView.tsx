@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api";
+import { blocksPlainText, speakText } from "./media";
 
 type ContentBlock =
   | { type: "text"; text: string }
@@ -54,7 +55,7 @@ function BlockView({ b }: { b: ContentBlock }) {
   return null;
 }
 
-function MessageRow({ msg, agentName }: { msg: ChatMessage; agentName: (id: string) => string }) {
+function MessageRow({ msg, agentName, onSpeak, onUndo }: { msg: ChatMessage; agentName: (id: string) => string; onSpeak: (text: string) => void; onUndo: (msg: ChatMessage) => void }) {
   if (msg.role === "user") {
     return (
       <div className="chat-msg user">
@@ -73,6 +74,12 @@ function MessageRow({ msg, agentName }: { msg: ChatMessage; agentName: (id: stri
         {!msg.content.length && msg.status === "streaming" && <div className="muted">等待智能体响应…</div>}
         {!msg.content.length && msg.status === "error" && <div className="muted">无回复内容</div>}
         {msg.error && <div className="chat-error">{msg.error}</div>}
+        {(msg.status === "done" || msg.status === "error" || msg.status === "aborted") && (
+          <div className="reply-actions">
+            <button type="button" className="act-btn" title="朗读整条回复" onClick={() => onSpeak(blocksPlainText(msg.content))}>🔊</button>
+            <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => onUndo(msg)}>↩</button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -88,8 +95,10 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [agentId, setAgentId] = useState<string>(agents[0]?.id || "echo");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [rollbacks, setRollbacks] = useState<any[]>([]);
   const esRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -112,6 +121,8 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
         if (cancelled) return;
         setMessages(res.messages);
         setRunning(res.running);
+        const rb = await api<{ rollbacks: any[] }>(`/api/v1/chat/sessions/${selectedId}/rollbacks`).catch(() => ({ rollbacks: [] }));
+        if (!cancelled) setRollbacks(rb.rollbacks);
       } catch (e) {
         setError(errMessage(e));
       }
@@ -160,6 +171,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
             setRunning(r.running);
           }
         }).catch(() => {});
+        api<{ rollbacks: any[] }>(`/api/v1/chat/sessions/${selectedId}/rollbacks`).then((r) => { if (selectedRef.current === selectedId) setRollbacks(r.rollbacks); }).catch(() => {});
       }
     };
     es.onerror = () => {
@@ -253,6 +265,39 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     try { await api(`/api/v1/chat/sessions/${selectedId}/abort`, { method: "POST" }); } catch (e) { setError(errMessage(e)); }
   }
 
+  async function speak(text: string) {
+    setError("");
+    try { await speakText(text); } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function rollback(msg: ChatMessage) {
+    if (!selectedId || !confirm("撤回该回复及其后的消息，并恢复工作区文件到该回复之前的版本？")) return;
+    setError(""); setNotice("");
+    try {
+      await api(`/api/v1/chat/sessions/${selectedId}/messages/${msg.id}/rollback`, { method: "POST" });
+      setNotice("已撤回到该节点（原分支已保留）");
+      const res = await api<{ messages: ChatMessage[]; running: boolean }>(`/api/v1/chat/sessions/${selectedId}`);
+      setMessages(res.messages); setRunning(res.running);
+      const rb = await api<{ rollbacks: any[] }>(`/api/v1/chat/sessions/${selectedId}/rollbacks`).catch(() => ({ rollbacks: [] }));
+      setRollbacks(rb.rollbacks);
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function restoreRollback(id: string) {
+    if (!selectedId) return;
+    setError(""); setNotice("");
+    try {
+      await api(`/api/v1/chat/sessions/${selectedId}/rollbacks/${id}/restore`, { method: "POST" });
+      setNotice("已恢复撤回前的分支和文件版本");
+      const res = await api<{ messages: ChatMessage[]; running: boolean }>(`/api/v1/chat/sessions/${selectedId}`);
+      setMessages(res.messages); setRunning(res.running);
+      const rb = await api<{ rollbacks: any[] }>(`/api/v1/chat/sessions/${selectedId}/rollbacks`).catch(() => ({ rollbacks: [] }));
+      setRollbacks(rb.rollbacks);
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  const latestRollback = rollbacks.find((r) => !r.revertedAt);
+
   return (
     <div className="chat-layout">
       <aside className="chat-sessions">
@@ -278,6 +323,10 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       </aside>
       <section className="chat-main">
         {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
+        {notice && <div className="banner ok">{notice}<button className="small-btn" type="button" onClick={() => setNotice("")}>关闭</button></div>}
+        {latestRollback && (
+          <div className="banner warn">已撤回到历史节点（原分支已保留）<button className="small-btn" type="button" onClick={() => void restoreRollback(latestRollback.id)}>恢复撤回前分支</button></div>
+        )}
         {!selectedId && (
           <div className="chat-placeholder">
             <h2>聊天</h2>
@@ -287,7 +336,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
         {selectedId && (
           <>
             <div className="chat-thread">
-              {messages.map((m) => <MessageRow key={m.id} msg={m} agentName={(id) => agents.find((a) => a.id === id)?.name || id || "智能体"} />)}
+              {messages.map((m) => <MessageRow key={m.id} msg={m} agentName={(id) => agents.find((a) => a.id === id)?.name || id || "智能体"} onSpeak={(t) => void speak(t)} onUndo={(msg) => void rollback(msg)} />)}
               {live && (
                 <div className="chat-msg assistant">
                   <div className="chat-msg-head">{agents.find((a) => a.id === sessions.find((s) => s.id === selectedId)?.agentId)?.name || "智能体"}{running && <span className="badge">生成中…</span>}</div>
