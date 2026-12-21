@@ -97,53 +97,190 @@ export function FriendsTab() {
   );
 }
 
+const EMPTY_PROVIDER_FORM = { name: "", baseUrl: "", apiKey: "", models: "", defaultModel: "", scope: "user" };
+
+function parseModelText(text: string): string[] {
+  return Array.from(new Set(String(text || "").split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)));
+}
+
 export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
   const [providers, setProviders] = useState<any[]>([]);
-  const [form, setForm] = useState({ name: "", baseUrl: "", apiKey: "", models: "", scope: "user" });
+  const [form, setForm] = useState({ ...EMPTY_PROVIDER_FORM });
+  const [editingId, setEditingId] = useState("");
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetching, setFetching] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const load = useCallback(async () => {
     try { setProviders((await api<any>("/api/v1/providers")).providers || []); } catch (e) { setErr(errMessage(e)); }
   }, []);
   useEffect(() => { void load(); }, [load]);
-  async function create(e: React.FormEvent) {
-    e.preventDefault(); setErr(""); setMsg("");
+
+  const manualModels = parseModelText(form.models);
+  const modelOptions = Array.from(new Set([
+    ...fetchedModels,
+    ...manualModels,
+    ...(form.defaultModel ? [form.defaultModel] : []),
+  ]));
+  const canManage = (p: any) => isAdmin || p.scope === "user";
+
+  function resetForm() {
+    setEditingId("");
+    setForm({ ...EMPTY_PROVIDER_FORM, scope: isAdmin ? "user" : "user" });
+    setFetchedModels([]);
+  }
+
+  function startEdit(p: any) {
+    setErr(""); setMsg("");
+    setEditingId(p.id);
+    setForm({
+      name: p.name || "",
+      baseUrl: p.baseUrl || "",
+      apiKey: "",
+      models: (p.models || []).join(", "),
+      defaultModel: p.defaultModel || "",
+      scope: p.scope || "user",
+    });
+    setFetchedModels(p.models || []);
+  }
+
+  async function fetchModels() {
+    setErr(""); setMsg(""); setFetching(true);
     try {
-      await api("/api/v1/providers", { method: "POST", body: JSON.stringify({ ...form, scope: isAdmin ? form.scope : "user" }) });
-      setForm({ name: "", baseUrl: "", apiKey: "", models: "", scope: "user" }); setMsg("供应商已保存"); await load();
+      const body: Record<string, unknown> = { baseUrl: form.baseUrl };
+      if (form.apiKey.trim()) body.apiKey = form.apiKey.trim();
+      if (editingId) body.providerId = editingId;
+      const r = await api<any>("/api/v1/providers/models", { method: "POST", body: JSON.stringify(body) });
+      if (!r.ok) {
+        setErr(`获取模型列表失败：${r.error || "未知错误"}`);
+        return;
+      }
+      const models: string[] = r.models || [];
+      setFetchedModels(models);
+      setForm((f) => ({
+        ...f,
+        models: models.join(", "),
+        defaultModel: f.defaultModel && models.includes(f.defaultModel) ? f.defaultModel : (models[0] || ""),
+      }));
+      setMsg(`已从供应商获取 ${models.length} 个模型，可在下拉列表中选择默认模型`);
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setFetching(false); }
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault(); setErr(""); setMsg(""); setBusy(true);
+    try {
+      const models = Array.from(new Set([...parseModelText(form.models), ...fetchedModels, ...(form.defaultModel ? [form.defaultModel] : [])]));
+      const body: Record<string, unknown> = {
+        name: form.name,
+        baseUrl: form.baseUrl,
+        models,
+        defaultModel: form.defaultModel,
+      };
+      if (form.apiKey.trim()) body.apiKey = form.apiKey.trim();
+      if (isAdmin) body.scope = form.scope;
+      if (editingId) {
+        await api(`/api/v1/providers/${editingId}`, { method: "PATCH", body: JSON.stringify(body) });
+        setMsg("供应商已更新");
+      } else {
+        await api("/api/v1/providers", { method: "POST", body: JSON.stringify({ ...body, scope: isAdmin ? form.scope : "user" }) });
+        setMsg("供应商已保存");
+      }
+      resetForm(); await load();
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function saveDefaultModel(p: any, defaultModel: string) {
+    setErr(""); setMsg("");
+    try {
+      await api(`/api/v1/providers/${p.id}`, { method: "PATCH", body: JSON.stringify({ defaultModel }) });
+      setMsg(defaultModel ? "默认模型已更新" : "已清除默认模型");
+      await load();
     } catch (e) { setErr(errMessage(e)); }
   }
+
+  async function refreshProviderModels(p: any) {
+    setErr(""); setMsg("");
+    try {
+      const r = await api<any>("/api/v1/providers/models", { method: "POST", body: JSON.stringify({ providerId: p.id }) });
+      if (!r.ok) { setErr(`获取模型列表失败：${r.error || "未知错误"}`); return; }
+      const models: string[] = r.models || [];
+      const defaultModel = p.defaultModel && models.includes(p.defaultModel) ? p.defaultModel : (models[0] || "");
+      await api(`/api/v1/providers/${p.id}`, { method: "PATCH", body: JSON.stringify({ models, defaultModel }) });
+      setMsg(`已同步 ${models.length} 个模型${defaultModel ? `，默认模型：${defaultModel}` : ""}`);
+      await load();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+
   async function remove(id: string, name: string) {
     if (!confirm(`删除供应商 ${name}？`)) return;
-    try { await api(`/api/v1/providers/${id}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMessage(e)); }
+    setErr(""); setMsg("");
+    try { await api(`/api/v1/providers/${id}`, { method: "DELETE" }); if (editingId === id) resetForm(); await load(); } catch (e) { setErr(errMessage(e)); }
   }
+
   async function test(id: string) {
+    setErr(""); setMsg("");
     try { const r = await api<any>(`/api/v1/providers/${id}/test`, { method: "POST" }); setMsg(r.ok ? `连接成功，模型数 ${r.modelCount}` : `测试失败：${r.error}`); }
     catch (e) { setErr(errMessage(e)); }
   }
+
   return (
     <div className="stack">
-      {err && <div className="banner error">{err}</div>}
+      {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
       {msg && <div className="banner ok">{msg}</div>}
       <section className="card">
-        <h3>添加 LLM 供应商</h3>
-        <form className="form grid2" onSubmit={create}>
+        <h3>{editingId ? "编辑 LLM 供应商" : "添加 LLM 供应商"}</h3>
+        <form className="form grid2" onSubmit={save}>
           <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required placeholder="my-llm" /></label>
           <label>Base URL<input value={form.baseUrl} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} required placeholder="https://api.example.com/v1" /></label>
-          <label>API Key<input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder="sk-..." autoComplete="off" /></label>
-          <label>模型（逗号或换行分隔）<input value={form.models} onChange={(e) => setForm({ ...form, models: e.target.value })} placeholder="model-a, model-b" /></label>
+          <label>API Key{editingId ? "（留空保持不变）" : ""}<input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder={editingId ? "留空则继续使用已保存的 Key" : "sk-..."} autoComplete="off" /></label>
           {isAdmin && <label>范围<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}><option value="user">个人（仅自己）</option><option value="system">系统（全局共享）</option></select></label>}
-          <div className="form-actions"><button className="primary" type="submit">保存</button></div>
+          <label>模型列表（逗号或换行分隔）<input value={form.models} onChange={(e) => setForm({ ...form, models: e.target.value })} placeholder="model-a, model-b" /></label>
+          <label>默认模型
+            <select value={form.defaultModel} onChange={(e) => setForm({ ...form, defaultModel: e.target.value })} disabled={!modelOptions.length}>
+              <option value="">{modelOptions.length ? "未选择（使用第一个模型）" : "请先获取模型列表"}</option>
+              {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </label>
+          <div className="form-actions">
+            <button type="button" onClick={() => void fetchModels()} disabled={fetching || !form.baseUrl.trim()}>{fetching ? "获取中…" : "获取模型列表"}</button>
+            {editingId && <button type="button" onClick={resetForm}>取消编辑</button>}
+            <button className="primary" type="submit" disabled={busy}>{busy ? "保存中…" : editingId ? "保存修改" : "保存供应商"}</button>
+          </div>
         </form>
+        <p className="muted small">填写 Base URL 与 API Key 后点击「获取模型列表」，即可在「默认模型」下拉列表中选择该供应商默认使用的模型；Agent 列表中也可以为每个 Agent 单独选择大模型。</p>
       </section>
       <section className="card">
-        <h3>供应商列表</h3>
+        <h3>供应商列表（{providers.length}）</h3>
         <table className="table">
-          <thead><tr><th>名称</th><th>Base URL</th><th>模型</th><th>范围</th><th>Key</th><th></th></tr></thead>
+          <thead><tr><th>名称</th><th>Base URL</th><th>默认模型</th><th>模型</th><th>范围 / Key</th><th></th></tr></thead>
           <tbody>
-            {providers.map((p) => (
-              <tr key={p.id}><td>{p.name}</td><td><code>{p.baseUrl}</code></td><td className="muted small">{p.models.join(", ") || "-"}</td><td>{p.scope}</td><td>{p.apiKeySet ? "已设置" : "未设置"}</td>
-                <td className="actions"><button className="small-btn" type="button" onClick={() => test(p.id)}>测试</button><button className="danger small-btn" type="button" onClick={() => remove(p.id, p.name)}>删除</button></td></tr>
-            ))}
+            {providers.map((p) => {
+              const models: string[] = Array.from(new Set([...(p.models || []), ...(p.defaultModel ? [p.defaultModel] : [])]));
+              return (
+                <tr key={p.id}>
+                  <td><b>{p.name}</b>{!p.enabled && <span className="badge error">已禁用</span>}</td>
+                  <td><code>{p.baseUrl}</code></td>
+                  <td>
+                    {canManage(p) ? (
+                      <select value={p.defaultModel || ""} onChange={(e) => void saveDefaultModel(p, e.target.value)}>
+                        <option value="">未设置</option>
+                        {models.map((m) => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                    ) : <span>{p.defaultModel || "-"}</span>}
+                  </td>
+                  <td className="muted small">{models.length ? `${models.length} 个` : "未获取"}</td>
+                  <td className="muted small">{p.scope === "system" ? "系统" : "个人"} · {p.apiKeySet ? "Key 已设置" : "Key 未设置"}</td>
+                  <td className="actions">
+                    {canManage(p) && <button className="small-btn" type="button" onClick={() => void refreshProviderModels(p)}>刷新模型</button>}
+                    {canManage(p) && <button className="small-btn" type="button" onClick={() => startEdit(p)}>编辑</button>}
+                    {canManage(p) && <button className="small-btn" type="button" onClick={() => void test(p.id)}>测试</button>}
+                    {canManage(p) && <button className="danger small-btn" type="button" onClick={() => void remove(p.id, p.name)}>删除</button>}
+                  </td>
+                </tr>
+              );
+            })}
             {!providers.length && <tr><td colSpan={6} className="muted">暂无供应商</td></tr>}
           </tbody>
         </table>

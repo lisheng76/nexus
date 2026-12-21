@@ -21,6 +21,11 @@ Cordis-based multi-agent, multi-user workspace and chat platform.
   - Admin UI: Plugins tab has install form (upload/local/url/npm), plugin type column and uninstall button.
 - Gateway version `1.0.0` (Phase 3); default port remains **8091** (8090 agent-web is untouched).
 - **Responsive web UI**: app shell uses `100dvh` with safe-area insets; on phones the sidebar becomes a bottom tab bar, the top bar compacts, chat/group sessions turn into a horizontal strip, Settings uses a horizontal scrollable tab strip, tables scroll horizontally, and form inputs use 16px text to avoid iOS focus zoom. Desktop layout is unchanged.
+- **Default LLM model for providers & agents**:
+  - Providers form: after entering Base URL + API Key, `获取模型列表` calls `POST /api/v1/providers/models` (uses the entered or stored key) and fills the `默认模型` dropdown; providers store `defaultModel`, can be edited and can refresh models inline.
+  - Agents list: each agent has a `默认大模型` dropdown grouping system/personal providers and their models (stored as `config.llmProviderId` + `config.llmModel`); the create form supports it too.
+  - At runtime (`AgentsService.run`) the selected provider's Base URL, decrypted API key and model are injected for the OpenAI-compatible adapter, and model + `NEXUS_LLM_*` / `OPENAI_*` env vars + `{{model}}` placeholder for CLI/generic adapters. Both single chat and group chat use the same resolved model.
+  - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
 
 ## Phase 2 (completed)
 

@@ -201,6 +201,20 @@ function setSession(input: AgentRunInput, col: ProcCollector, sid: string): void
   input.onEvent({ type: "session", nativeSessionId: sid });
 }
 
+function llmEnv(cfg: Record<string, unknown>): Record<string, string> {
+  const llm = (cfg as any)._llm;
+  if (!llm || typeof llm !== "object") return {};
+  const out: Record<string, string> = {};
+  if (llm.providerId) out.NEXUS_LLM_PROVIDER_ID = String(llm.providerId);
+  if (llm.baseUrl) out.NEXUS_LLM_BASE_URL = String(llm.baseUrl);
+  if (llm.apiKey) out.NEXUS_LLM_API_KEY = String(llm.apiKey);
+  if (llm.model) out.NEXUS_LLM_MODEL = String(llm.model);
+  // Common OpenAI-compatible CLI conventions; only set when a provider was explicitly selected for the agent.
+  if (llm.baseUrl) out.OPENAI_BASE_URL = String(llm.baseUrl);
+  if (llm.apiKey) out.OPENAI_API_KEY = String(llm.apiKey);
+  return out;
+}
+
 async function runStreamingProcess(
   input: AgentRunInput,
   col: ProcCollector,
@@ -211,6 +225,7 @@ async function runStreamingProcess(
     parseLine?: (line: string, ev: (e: AgentStreamEvent) => void) => void;
     textMode?: boolean;
     timeoutMs?: number;
+    extraEnv?: Record<string, string>;
   },
 ): Promise<AgentRunResult> {
   const bin = resolveBin(opts.command);
@@ -219,7 +234,7 @@ async function runStreamingProcess(
   }
   const args = [...opts.args];
   if (opts.promptVia === "arg") args.push(input.prompt);
-  const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", CI: "1" };
+  const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", CI: "1", ...(opts.extraEnv || {}) };
   const proc = spawnProcess(bin, args, { cwd: input.cwd, env });
   let stderr = "";
   let finished = false;
@@ -404,6 +419,7 @@ async function runPrimeAgent(input: AgentRunInput, col: ProcCollector, cfg: Reco
     promptVia: "stdin",
     parseLine: (line) => parser(line),
     timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    extraEnv: llmEnv(cfg),
   });
 }
 
@@ -418,6 +434,7 @@ async function runDsh(input: AgentRunInput, col: ProcCollector, cfg: Record<stri
     promptVia: "stdin",
     parseLine: (line) => parser(line),
     timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    extraEnv: llmEnv(cfg),
   });
 }
 
@@ -474,6 +491,7 @@ async function runClaudeLike(input: AgentRunInput, col: ProcCollector, cfg: Reco
     promptVia: "stdin",
     parseLine,
     timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    extraEnv: llmEnv(cfg),
   });
 }
 
@@ -489,6 +507,7 @@ async function runGemini(input: AgentRunInput, col: ProcCollector, cfg: Record<s
     promptVia: "stdin",
     textMode: true,
     timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    extraEnv: llmEnv(cfg),
   });
 }
 
@@ -517,12 +536,14 @@ async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record
     promptVia: "stdin",
     parseLine,
     timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    extraEnv: llmEnv(cfg),
   });
 }
 
 async function runCodex(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
   const command = String(cfg.command || "codex");
   const base = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"];
+  if (typeof cfg.model === "string" && cfg.model && cfg.model !== "default") base.push("--model", cfg.model);
   const args = col.sessionId
     ? ["exec", "resume", ...base, col.sessionId, "-"]
     : ["exec", ...base, "-"];
@@ -551,15 +572,17 @@ async function runCodex(input: AgentRunInput, col: ProcCollector, cfg: Record<st
     promptVia: "stdin",
     parseLine,
     timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    extraEnv: llmEnv(cfg),
   });
 }
 
 async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
-  const baseUrl = String(cfg.baseUrl || cfg.url || "").replace(/\/+$/, "");
-  const model = String(cfg.model || "");
-  const apiKey = String(cfg.apiKey || "");
+  const llm = (cfg._llm && typeof cfg._llm === "object") ? cfg._llm as Record<string, unknown> : null;
+  const baseUrl = String(cfg.baseUrl || cfg.url || llm?.baseUrl || "").replace(/\/+$/, "");
+  const model = String(cfg.model || llm?.model || "");
+  const apiKey = String(cfg.apiKey ?? llm?.apiKey ?? "");
   if (!baseUrl || !model) {
-    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: "OpenAI 适配器需要 config.baseUrl 与 config.model" };
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: "缺少 LLM 配置：请在智能体列表中为该 Agent 选择默认大模型（或提供 config.baseUrl 与 config.model）" };
   }
   const messages: Array<{ role: string; content: string }> = [];
   if (typeof cfg.systemPrompt === "string" && cfg.systemPrompt) messages.push({ role: "system", content: cfg.systemPrompt });
@@ -622,7 +645,10 @@ async function runGeneric(input: AgentRunInput, col: ProcCollector, cfg: Record<
   const rawArgs = Array.isArray(cfg.args) ? cfg.args.map(String) : [];
   const rawContinue = Array.isArray(cfg.continueArgs) ? cfg.continueArgs.map(String) : rawArgs;
   const template = col.sessionId && Array.isArray(cfg.continueArgs) ? rawContinue : rawArgs;
-  const args = template.map((a) => a.replace(/\{\{\s*session_id\s*\}\}/g, () => col.sessionId || ""));
+  const model = typeof cfg.model === "string" ? cfg.model : "";
+  const args = template.map((a) => a
+    .replace(/\{\{\s*session_id\s*\}\}/g, () => col.sessionId || "")
+    .replace(/\{\{\s*model\s*\}\}/g, () => model));
   const promptVia = cfg.promptVia === "arg" ? "arg" : "stdin";
   const inputFormat = String(cfg.inputFormat || cfg.format || "text").toLowerCase();
   const textMode = !(inputFormat === "stream-json" || inputFormat === "jsonl" || inputFormat === "ndjson");
@@ -634,6 +660,7 @@ async function runGeneric(input: AgentRunInput, col: ProcCollector, cfg: Record<
     textMode,
     parseLine: (line) => parser(line),
     timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    extraEnv: llmEnv(cfg),
   });
 }
 

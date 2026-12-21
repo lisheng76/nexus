@@ -64,7 +64,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .form.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .form label { display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; color: var(--muted); }
 .form label.check-row { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
-.form-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
+.form-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 
 .app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
@@ -87,7 +87,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .placeholder { max-width: 680px; }
 .table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
 .table th, .table td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
-.table th { color: var(--muted); font-weight: 600; font-size: 0.78rem; }
+.table th { color: var(--muted); font-weight: 600; font-size: 0.78rem; white-space: nowrap; }
+.table td button, .table td .button-link { white-space: nowrap; }
 .table select, .table input:not([type="checkbox"]) { padding: 4px 6px; font-size: 0.8rem; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .inline-form { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }

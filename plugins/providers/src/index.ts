@@ -29,20 +29,27 @@ interface AuditLike {
   log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
 }
 
-function publicProvider(r: any) {
+function parseModels(modelsJson: string | null | undefined): string[] {
   let models: string[] = [];
   try {
-    const parsed = JSON.parse(r.models_json || "[]");
-    if (Array.isArray(parsed)) models = parsed.map(String);
+    const parsed = JSON.parse(modelsJson || "[]");
+    if (Array.isArray(parsed)) models = parsed.map(String).map((s) => s.trim()).filter(Boolean);
   } catch {
     models = [];
   }
+  return models;
+}
+
+function publicProvider(r: any) {
+  const models = parseModels(r.models_json);
+  const defaultModel = String(r.default_model || "").trim();
   return {
     id: String(r.id),
     name: String(r.name),
     kind: String(r.kind || "openai-compatible"),
     baseUrl: String(r.base_url || ""),
     models,
+    defaultModel: defaultModel || models[0] || "",
     scope: r.scope === "system" ? "system" : "user",
     ownerUserId: r.owner_user_id ?? null,
     enabled: Number(r.enabled) !== 0,
@@ -50,6 +57,14 @@ function publicProvider(r: any) {
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
+}
+
+export interface ProviderRunConfig {
+  providerId: string;
+  providerName: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
 }
 
 export class ProvidersService extends Service {
@@ -91,6 +106,50 @@ export class ProvidersService extends Service {
       this.deleteProvider(user, rc.params.id);
       this.audit?.log(user, "provider.delete", "llm_provider", rc.params.id);
       rc.sendNoContent();
+    });
+    http.post("/api/v1/providers/models", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const providerId = typeof body.providerId === "string" ? body.providerId.trim() : "";
+      let baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/+$/, "") : "";
+      let apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+      if (providerId) {
+        const row = this.db.get<any>("SELECT * FROM llm_providers WHERE id = ?", providerId);
+        if (!row) throw new HttpError(404, "PROVIDER_NOT_FOUND", "Provider not found");
+        this.assertCanManage(user, row);
+        if (!baseUrl) baseUrl = String(row.base_url || "").replace(/\/+$/, "");
+        if (!apiKey) apiKey = this.decryptKey(row.api_key_encrypted);
+      }
+      if (!baseUrl) { rc.sendJson(200, { ok: false, error: "请先填写 Base URL", models: [] }); return; }
+      let parsed: URL;
+      try { parsed = new URL(baseUrl); } catch { rc.sendJson(200, { ok: false, error: "Base URL 格式无效", models: [] }); return; }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") { rc.sendJson(200, { ok: false, error: "仅支持 http/https Base URL", models: [] }); return; }
+      try {
+        const res = await fetch(`${baseUrl}/models`, {
+          headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
+          signal: AbortSignal.timeout(12000),
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          rc.sendJson(200, { ok: false, status: res.status, error: (text || `HTTP ${res.status}`).slice(0, 300), models: [] });
+          return;
+        }
+        let rawList: unknown[] = [];
+        try {
+          const j: any = JSON.parse(text);
+          if (Array.isArray(j?.data)) rawList = j.data;
+          else if (Array.isArray(j?.models)) rawList = j.models;
+          else if (Array.isArray(j)) rawList = j;
+        } catch { /* ignore parse errors, return empty list */ }
+        const models = Array.from(new Set(
+          rawList.map((x: any) => (typeof x === "string" ? x : (typeof x?.id === "string" ? x.id : (typeof x?.name === "string" ? x.name : ""))))
+            .map((s) => String(s).trim()).filter(Boolean),
+        )).sort();
+        rc.sendJson(200, { ok: true, status: res.status, models, count: models.length });
+      } catch (e) {
+        rc.sendJson(200, { ok: false, error: String((e as Error)?.message || e), models: [] });
+      }
     });
     http.post("/api/v1/providers/:id/test", async (rc) => {
       const user = await this.requireUser(rc);
@@ -138,9 +197,30 @@ export class ProvidersService extends Service {
     }
   }
   private normalizeModels(value: unknown): string[] {
-    if (Array.isArray(value)) return value.map((x) => String(x).trim()).filter(Boolean);
-    if (typeof value === "string") return value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+    if (Array.isArray(value)) return Array.from(new Set(value.map((x) => String(x).trim()).filter(Boolean)));
+    if (typeof value === "string") return Array.from(new Set(value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)));
     return [];
+  }
+
+  /** Load a provider row as public data (no API key), or null when missing. */
+  getProviderById(id: string): ReturnType<typeof publicProvider> | null {
+    const row = this.db.get<any>("SELECT * FROM llm_providers WHERE id = ?", id);
+    return row ? publicProvider(row) : null;
+  }
+
+  /** Resolve provider connection + model for an agent run. Returns null if missing/disabled. */
+  resolveRunConfig(providerId: string, modelOverride?: string): ProviderRunConfig | null {
+    const row = this.db.get<any>("SELECT * FROM llm_providers WHERE id = ?", providerId);
+    if (!row || Number(row.enabled) === 0) return null;
+    const p = publicProvider(row);
+    const model = String(modelOverride || "").trim() || p.defaultModel || p.models[0] || "";
+    return {
+      providerId: p.id,
+      providerName: p.name,
+      baseUrl: p.baseUrl,
+      apiKey: this.decryptKey(row.api_key_encrypted),
+      model,
+    };
   }
 
   createProvider(user: UserPublic, body: Record<string, unknown>) {
@@ -148,6 +228,9 @@ export class ProvidersService extends Service {
     const kind = body.kind === undefined ? "openai-compatible" : asString(body.kind, "kind", { min: 1, max: 40 });
     const baseUrl = asString(body.baseUrl, "baseUrl", { min: 1, max: 500 }).replace(/\/+$/, "");
     const models = this.normalizeModels(body.models);
+    let defaultModel = typeof body.defaultModel === "string" ? body.defaultModel.trim() : "";
+    if (defaultModel && !models.includes(defaultModel)) models.push(defaultModel);
+    if (!defaultModel && models.length) defaultModel = models[0];
     const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
     const encrypted = apiKey ? encryptSecret(apiKey, this.masterKey) : "";
     const scope = body.scope === "system" ? "system" : "user";
@@ -156,8 +239,8 @@ export class ProvidersService extends Service {
     const id = newId("prv");
     const now = nowIso();
     this.db.run(
-      "INSERT INTO llm_providers (id, name, kind, base_url, api_key_encrypted, models_json, scope, owner_user_id, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      id, name, kind, baseUrl, encrypted, JSON.stringify(models), scope, ownerUserId, enabled ? 1 : 0, now, now,
+      "INSERT INTO llm_providers (id, name, kind, base_url, api_key_encrypted, models_json, default_model, scope, owner_user_id, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      id, name, kind, baseUrl, encrypted, JSON.stringify(models), defaultModel, scope, ownerUserId, enabled ? 1 : 0, now, now,
     );
     return publicProvider(this.db.get<any>("SELECT * FROM llm_providers WHERE id = ?", id));
   }
@@ -173,6 +256,16 @@ export class ProvidersService extends Service {
     if (patch.baseUrl !== undefined) { sets.push("base_url = ?"); params.push(asString(patch.baseUrl, "baseUrl", { min: 1, max: 500 }).replace(/\/+$/, "")); }
     if (patch.models !== undefined) { sets.push("models_json = ?"); params.push(JSON.stringify(this.normalizeModels(patch.models))); }
     if (patch.enabled !== undefined) { sets.push("enabled = ?"); params.push(patch.enabled ? 1 : 0); }
+    if (patch.models !== undefined || patch.defaultModel !== undefined) {
+      const models = this.normalizeModels(patch.models !== undefined ? patch.models : parseModels(row.models_json));
+      let defaultModel = patch.defaultModel !== undefined
+        ? (typeof patch.defaultModel === "string" ? patch.defaultModel.trim() : "")
+        : String(row.default_model || "").trim();
+      if (defaultModel && !models.includes(defaultModel)) models.push(defaultModel);
+      if (!defaultModel && (patch.defaultModel !== undefined) && models.length) defaultModel = models[0];
+      sets.push("models_json = ?", "default_model = ?");
+      params.push(JSON.stringify(models), defaultModel);
+    }
     if (patch.apiKey !== undefined) {
       if (typeof patch.apiKey !== "string") throw new HttpError(400, "VALIDATION_ERROR", "apiKey must be a string");
       sets.push("api_key_encrypted = ?");

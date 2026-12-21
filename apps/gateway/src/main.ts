@@ -42,7 +42,7 @@ export const CATALOG: CatalogEntry[] = [
   { id: "providers", name: "LLM Providers", version: "0.1.0", description: "LLM provider and API key management", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-providers", core: false },
 ];
 
-const PLACEHOLDER_IDS = ["files", "chat", "group-chat", "friends", "channels", "tts", "rollback", "memory", "mcp", "skills", "tools", "providers"];
+const PLACEHOLDER_IDS = ["files", "chat", "group-chat", "friends", "channels", "tts", "rollback", "memory", "mcp", "skills", "tools"];
 
 function openApiDocument(port: number): Record<string, unknown> {
   const json = (schema: Record<string, unknown>) => ({ "application/json": { schema } });
@@ -131,6 +131,7 @@ async function main(): Promise<void> {
     { id: "settings", name: "@nexus/plugin-settings", config: {} },
     { id: "audit", name: "@nexus/plugin-audit", config: {} },
     { id: "rbac", name: "@nexus/plugin-rbac", config: {} },
+    { id: "providers", name: "@nexus/plugin-providers", config: {} },
     { id: "agents", name: "@nexus/plugin-agents", config: {} },
     { id: "plugin-manager", name: "@nexus/plugin-manager", config: { catalog: CATALOG } },
     ...PLACEHOLDER_IDS.map((id) => ({ id, name: `@nexus/plugin-${id}`, config: {} })),

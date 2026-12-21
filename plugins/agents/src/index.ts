@@ -12,7 +12,7 @@ import {
 } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
-import { runAgentAdapter, resolveBin, type AgentRunInput, type AgentRunResult } from "./adapters";
+import { adapterFor, runAgentAdapter, resolveBin, type AgentRunInput, type AgentRunResult } from "./adapters";
 
 interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
@@ -23,6 +23,18 @@ interface RbacLike {
 }
 interface AuditLike {
   log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
+}
+interface ProviderInfo {
+  id: string;
+  name: string;
+  baseUrl: string;
+  models: string[];
+  defaultModel: string;
+  enabled: boolean;
+}
+interface ProvidersLike {
+  getProviderById(id: string): ProviderInfo | null;
+  resolveRunConfig(providerId: string, modelOverride?: string): { providerId: string; providerName: string; baseUrl: string; apiKey: string; model: string } | null;
 }
 
 function rowToAgent(r: any): AgentDefinition {
@@ -47,6 +59,7 @@ function rowToAgent(r: any): AgentDefinition {
 }
 
 const BUILTIN_AGENTS: Array<{ id: string; name: string; description: string; kind: "local" | "remote"; config: Record<string, unknown>; command?: string }> = [
+  { id: "llm", name: "通用大模型", description: "调用已添加的 LLM 供应商（OpenAI 兼容 API），请在智能体列表中为它选择默认大模型", kind: "remote", config: { adapter: "openai" } },
   { id: "echo", name: "Echo（内置测试）", description: "回显用户输入，用于测试聊天/群聊链路", kind: "local", config: { adapter: "echo" } },
   { id: "prime-agent", name: "Prime Agent", description: "Prime Agent CLI（RLM Harness，流式 JSON）", kind: "local", command: "prime-agent", config: { adapter: "prime-agent", command: "prime-agent" } },
   { id: "dsh", name: "DeepSeek Harness", description: "DeepSeek Harness CLI（dsh headless JSON）", kind: "local", command: "dsh", config: { adapter: "dsh", command: "dsh" } },
@@ -58,7 +71,7 @@ const BUILTIN_AGENTS: Array<{ id: string; name: string; description: string; kin
 ];
 
 export class AgentsService extends Service {
-  static inject = ["db", "http", "auth", "rbac", "audit"] as string[];
+  static inject = ["db", "http", "auth", "rbac", "audit", "providers"] as string[];
 
   constructor(ctx: Context) {
     super(ctx, "agents");
@@ -102,6 +115,9 @@ export class AgentsService extends Service {
     const a = (this.ctx as any).audit;
     return a && typeof a.log === "function" ? a : null;
   }
+  private get providers(): ProvidersLike {
+    return (this.ctx as any).providers as ProvidersLike;
+  }
   private requireAdmin(rc: RouteContext): Promise<UserPublic> {
     return this.auth.requireAdmin(rc);
   }
@@ -128,7 +144,46 @@ export class AgentsService extends Service {
     }
   }
 
+  private validateLlmConfig(config: Record<string, unknown>): void {
+    const pid = typeof config.llmProviderId === "string" ? config.llmProviderId.trim() : "";
+    const model = typeof config.llmModel === "string" ? config.llmModel.trim() : "";
+    if (!pid && !model) return;
+    if (!pid) throw new HttpError(400, "LLM_PROVIDER_REQUIRED", "请选择 LLM 供应商");
+    if (!model) throw new HttpError(400, "LLM_MODEL_REQUIRED", "请选择默认大模型");
+    const provider = this.providers.getProviderById(pid);
+    if (!provider) throw new HttpError(400, "UNKNOWN_PROVIDER", "LLM 供应商不存在");
+    if (provider.models.length && !provider.models.includes(model) && provider.defaultModel !== model) {
+      throw new HttpError(400, "UNKNOWN_MODEL", "所选模型不在该供应商的模型列表中");
+    }
+  }
+
   async run(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult> {
+    const cfg = { ...(agent.config || {}) } as Record<string, unknown>;
+    const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
+    if (providerId) {
+      const modelOverride = typeof cfg.llmModel === "string" ? cfg.llmModel.trim() : "";
+      const resolved = this.providers.resolveRunConfig(providerId, modelOverride);
+      if (!resolved) {
+        return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: `LLM 供应商不存在或已禁用：${providerId}` };
+      }
+      if (!resolved.model) {
+        return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: "该 Agent 未选择默认大模型，且 LLM 供应商未设置默认模型" };
+      }
+      const adapter = adapterFor(agent);
+      cfg.model = resolved.model;
+      cfg._llm = {
+        providerId: resolved.providerId,
+        providerName: resolved.providerName,
+        baseUrl: resolved.baseUrl,
+        apiKey: resolved.apiKey,
+        model: resolved.model,
+      };
+      if (adapter === "openai") {
+        cfg.baseUrl = resolved.baseUrl;
+        cfg.apiKey = resolved.apiKey;
+      }
+      return await runAgentAdapter({ ...agent, config: cfg }, input);
+    }
     return await runAgentAdapter(agent, input);
   }
 
@@ -151,6 +206,7 @@ export class AgentsService extends Service {
     const enabled = body.enabled === undefined ? true : asBoolean(body.enabled, "enabled");
     const config = body.config === undefined ? {} : body.config;
     if (!isRecord(config)) throw new HttpError(400, "VALIDATION_ERROR", "config must be an object");
+    this.validateLlmConfig(config);
     const id = typeof body.id === "string" && body.id.trim()
       ? asString(body.id, "id", { min: 2, max: 64, pattern: /^[a-zA-Z0-9_.-]+$/ })
       : newId("agt");
@@ -205,6 +261,7 @@ export class AgentsService extends Service {
     }
     if (patch.config !== undefined) {
       if (!isRecord(patch.config)) throw new HttpError(400, "VALIDATION_ERROR", "config must be an object");
+      this.validateLlmConfig(patch.config);
       sets.push("config_json = ?");
       params.push(JSON.stringify(patch.config));
     }

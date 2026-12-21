@@ -303,6 +303,9 @@ const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+  `,
+  `
+  ALTER TABLE llm_providers ADD COLUMN default_model TEXT NOT NULL DEFAULT '';
   `
 ];
 

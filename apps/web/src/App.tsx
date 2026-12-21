@@ -382,12 +382,51 @@ function UsersTab({ currentUser, agents, onChanged }: { currentUser: User; agent
   );
 }
 
+function LlmModelSelect({ value, onChange, providers, placeholder }: {
+  value: string; onChange: (value: string) => void; providers: any[]; placeholder?: string;
+}) {
+  const groups = providers
+    .map((p) => ({
+      p,
+      models: Array.from(new Set([...(p.models || []), ...(p.defaultModel ? [p.defaultModel] : [])])) as string[],
+    }))
+    .filter((g) => g.models.length > 0);
+  const known = new Set(groups.flatMap((g) => g.models.map((m) => `${g.p.id}::${m}`)));
+  const hasFallback = !!value && !known.has(value);
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{placeholder || "未指定（使用自带配置）"}</option>
+      {hasFallback && <option value={value}>{value.replace("::", " / ")}（不可用）</option>}
+      {groups.map(({ p, models }) => (
+        <optgroup key={p.id} label={`${p.name}${p.scope === "system" ? "（系统）" : ""}${p.enabled === false ? "（已禁用）" : ""}`}>
+          {models.map((m) => <option key={m} value={`${p.id}::${m}`}>{m}{m === p.defaultModel ? " · 供应商默认" : ""}</option>)}
+        </optgroup>
+      ))}
+    </select>
+  );
+}
+
+function splitLlmValue(value: string): { llmProviderId: string; llmModel: string } | null {
+  if (!value) return null;
+  const idx = value.indexOf("::");
+  if (idx <= 0) return null;
+  return { llmProviderId: value.slice(0, idx), llmModel: value.slice(idx + 2) };
+}
+
 function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promise<void> }) {
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [form, setForm] = useState({ name: "", description: "", kind: "local", scope: "system", ownerUserId: "", config: "{}" });
+  const [providers, setProviders] = useState<any[]>([]);
+  const [form, setForm] = useState({ name: "", description: "", kind: "local", scope: "system", ownerUserId: "", config: "{}", llm: "" });
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const load = useCallback(async () => {
-    try { setAgents((await api<{ agents: Agent[] }>("/api/v1/admin/agents")).agents); } catch (e) { setErr(errMessage(e)); }
+    try {
+      const [a, p] = await Promise.all([
+        api<{ agents: Agent[] }>("/api/v1/admin/agents"),
+        api<{ providers: any[] }>("/api/v1/providers"),
+      ]);
+      setAgents(a.agents);
+      setProviders(p.providers || []);
+    } catch (e) { setErr(errMessage(e)); }
   }, []);
   useEffect(() => { void load(); }, [load]);
   async function createAgent(e: React.FormEvent) {
@@ -395,8 +434,12 @@ function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promi
     try {
       let config: unknown = {};
       try { config = JSON.parse(form.config || "{}"); } catch { throw new Error("config 不是有效 JSON"); }
-      await api("/api/v1/admin/agents", { method: "POST", body: JSON.stringify({ name: form.name, description: form.description, kind: form.kind, scope: form.scope, ownerUserId: form.scope === "user" ? form.ownerUserId : undefined, config }) });
-      setForm({ name: "", description: "", kind: "local", scope: "system", ownerUserId: "", config: "{}" });
+      if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("config 必须是 JSON 对象");
+      const nextConfig: Record<string, unknown> = { ...(config as Record<string, unknown>) };
+      const llm = splitLlmValue(form.llm);
+      if (llm) { nextConfig.llmProviderId = llm.llmProviderId; nextConfig.llmModel = llm.llmModel; }
+      await api("/api/v1/admin/agents", { method: "POST", body: JSON.stringify({ name: form.name, description: form.description, kind: form.kind, scope: form.scope, ownerUserId: form.scope === "user" ? form.ownerUserId : undefined, config: nextConfig }) });
+      setForm({ name: "", description: "", kind: "local", scope: "system", ownerUserId: "", config: "{}", llm: "" });
       setMsg("Agent 已创建"); await load(); await onChanged();
     } catch (e) { setErr(errMessage(e)); }
   }
@@ -407,9 +450,22 @@ function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promi
     if (!confirm(`删除 Agent ${a.name}？`)) return;
     try { await api(`/api/v1/admin/agents/${a.id}`, { method: "DELETE" }); await load(); await onChanged(); } catch (e) { setErr(errMessage(e)); }
   }
+  async function setAgentLlm(a: Agent, value: string) {
+    setErr(""); setMsg("");
+    const nextConfig: Record<string, unknown> = { ...(a.config || {}) };
+    const llm = splitLlmValue(value);
+    if (llm) { nextConfig.llmProviderId = llm.llmProviderId; nextConfig.llmModel = llm.llmModel; }
+    else { delete nextConfig.llmProviderId; delete nextConfig.llmModel; }
+    try {
+      await api(`/api/v1/admin/agents/${a.id}`, { method: "PATCH", body: JSON.stringify({ config: nextConfig }) });
+      setMsg(value ? `已为 ${a.name} 设置默认大模型` : `已清除 ${a.name} 的默认大模型设置`);
+      await load(); await onChanged();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  const llmValue = (a: Agent) => (a.config?.llmProviderId && a.config?.llmModel ? `${a.config.llmProviderId}::${a.config.llmModel}` : "");
   return (
     <div className="stack">
-      {err && <div className="banner error">{err}</div>}
+      {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
       {msg && <div className="banner ok">{msg}</div>}
       <section className="card">
         <h3>新增 Agent（本地 / 远程）</h3>
@@ -423,25 +479,33 @@ function AgentsTab({ users, onChanged }: { users: User[]; onChanged: () => Promi
               <option value="">选择用户</option>{users.map((u) => <option key={u.id} value={u.id}>{u.username} ({u.displayName})</option>)}
             </select></label>
           )}
+          <label>默认大模型
+            <LlmModelSelect value={form.llm} onChange={(llm) => setForm({ ...form, llm })} providers={providers} />
+          </label>
           <label>配置 JSON<textarea rows={2} value={form.config} onChange={(e) => setForm({ ...form, config: e.target.value })} /></label>
           <div className="form-actions"><button className="primary" type="submit">创建 Agent</button></div>
         </form>
+        {!providers.some((p) => (p.models || []).length > 0) && (
+          <p className="muted small">暂无可用模型：请先在「设置 › 大模型供应商」添加供应商，填写 Base URL 与 API Key 并获取模型列表。</p>
+        )}
       </section>
       <section className="card">
         <h3>Agent 列表</h3>
+        <p className="muted small">「默认大模型」可为每个 Agent 选择系统或个人的 LLM 供应商及模型，单聊和群聊都会使用该设置。</p>
         <table className="table">
-          <thead><tr><th>ID</th><th>名称</th><th>类型</th><th>范围</th><th>启用</th><th>配置</th><th></th></tr></thead>
+          <thead><tr><th>ID</th><th>名称</th><th>类型</th><th>范围</th><th>默认大模型</th><th>启用</th><th>配置</th><th></th></tr></thead>
           <tbody>
             {agents.map((a) => (
               <tr key={a.id}>
                 <td><code>{a.id}</code></td><td>{a.name}<div className="muted small">{a.description}</div></td><td>{a.kind}</td>
                 <td>{a.scope}{a.ownerUserId ? ` · ${a.ownerUserId}` : ""}</td>
+                <td><LlmModelSelect value={llmValue(a)} onChange={(v) => void setAgentLlm(a, v)} providers={providers} /></td>
                 <td><input type="checkbox" checked={a.enabled} onChange={() => toggle(a)} /></td>
                 <td><code className="ellipsis">{JSON.stringify(a.config)}</code></td>
                 <td><button className="danger small-btn" onClick={() => remove(a)} type="button">删除</button></td>
               </tr>
             ))}
-            {!agents.length && <tr><td colSpan={7} className="muted">暂无 Agent</td></tr>}
+            {!agents.length && <tr><td colSpan={8} className="muted">暂无 Agent</td></tr>}
           </tbody>
         </table>
       </section>
