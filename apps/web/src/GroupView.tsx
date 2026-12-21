@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
-import { blocksPlainText, speakText } from "./media";
+import { blocksPlainText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
+import RichText from "./RichText";
+import FilePreview, { fmtFileSize } from "./FilePreview";
+import CopyButton from "./CopyButton";
+import { formatMessageTime } from "./time";
 
 type Block =
   | { type: "text"; text: string }
@@ -12,7 +16,9 @@ type GroupMember = { groupId: string; type: "agent" | "user" | "channel_contact"
 type Group = { id: string; ownerUserId: string; title: string; mode: "sequential" | "parallel"; shareContext: boolean; running?: boolean; memberCount?: number };
 type Detail = { group: Group; members: GroupMember[]; messages: GroupMessage[]; running: boolean };
 type Attachment = { id: string; name: string; mime: string; size: number; path: string };
+type WorkspaceFile = { name: string; path: string; size: number; mtimeMs?: number };
 type Live = Record<string, { messageId: string; agentId: string; agentName: string; text: string; thinking: string; tools: Array<{ id: string; name: string; args: unknown; output?: string; isError?: boolean }> }>;
+type Suggest = { kind: "mention" | "file"; query: string; start: number; end: number; index: number };
 
 function errMessage(e: unknown): string {
   if (e instanceof ApiError) return `${e.message} (${e.code})`;
@@ -26,13 +32,19 @@ function fileToBase64(file: File): Promise<string> {
     r.readAsDataURL(file);
   });
 }
-function BlockView({ b }: { b: Block }) {
-  if (b.type === "text") return <div className="chat-text">{b.text}</div>;
+function BlockView({ b, groupId }: { b: Block; groupId: string }) {
+  if (b.type === "text") return <RichText text={b.text} />;
   if (b.type === "thinking") return <details className="thinking"><summary>思考过程</summary><div className="thinking-body">{b.thinking}</div></details>;
-  if (b.type === "file") return <div className="file-chip">📎 {b.name}</div>;
+  if (b.type === "file") {
+    const url = `/api/v1/groups/${groupId}/files/raw?path=${encodeURIComponent(b.path)}`;
+    return <FilePreview block={b} url={url} />;
+  }
   if (b.type === "toolCall") return <details className="tool-call"><summary>工具调用：{b.name}</summary><pre>{JSON.stringify(b.args, null, 2)}</pre>{b.output !== undefined && <pre>{b.output}</pre>}</details>;
   return null;
 }
+
+const MEMBER_ICON: Record<string, string> = { agent: "🤖", user: "👤", channel_contact: "📨" };
+const MEMBER_TYPE: Record<string, string> = { agent: "智能体", user: "好友用户", channel_contact: "渠道联系人" };
 
 export default function GroupView({ agents, currentUserId, isAdmin }: { agents: any[]; currentUserId: string; isAdmin: boolean }) {
   const [groups, setGroups] = useState<Group[]>([]);
@@ -44,6 +56,9 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const [running, setRunning] = useState(false);
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [contextFiles, setContextFiles] = useState<string[]>([]);
+  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
+  const [suggest, setSuggest] = useState<Suggest | null>(null);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
   const [showCreate, setShowCreate] = useState(false);
@@ -57,6 +72,8 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const esRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const speech = useSpeechState();
 
   const loadGroups = useCallback(async () => {
     try {
@@ -74,6 +91,14 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       if (selectedRef.current === gid) setRollbacks(rb.rollbacks);
     } catch (e) { setError(errMessage(e)); }
   }, []);
+  const refreshGroupFiles = useCallback(async () => {
+    const gid = selectedRef.current;
+    if (!gid) { setWorkspaceFiles([]); return; }
+    try {
+      const r = await api<{ files: WorkspaceFile[] }>(`/api/v1/groups/${gid}/files`);
+      if (selectedRef.current === gid) setWorkspaceFiles(r.files || []);
+    } catch { /* picker stays empty */ }
+  }, []);
   const loadSocial = useCallback(async () => {
     try {
       const [f, c] = await Promise.all([api<any>("/api/v1/friends"), api<any>("/api/v1/channel-contacts")]);
@@ -84,10 +109,11 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   useEffect(() => { void loadGroups(); void loadSocial(); }, [loadGroups, loadSocial]);
   useEffect(() => {
     selectedRef.current = selectedId;
-    setDetail(null); setLive({}); setRunning(false); setAttachments([]); setRollbacks([]);
+    setDetail(null); setLive({}); setRunning(false); setAttachments([]); setContextFiles([]); setSuggest(null); setRollbacks([]); setWorkspaceFiles([]);
     if (esRef.current) { esRef.current.close(); esRef.current = null; }
     if (!selectedId) return;
     void loadDetail(selectedId);
+    void refreshGroupFiles();
     const es = new EventSource(`/api/v1/groups/${selectedId}/events`);
     esRef.current = es;
     es.onmessage = (ev) => {
@@ -128,19 +154,73 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       } else if (t === "files_synced") {
         const files: string[] = Array.isArray(data.files) ? data.files.map(String) : [];
         if (files.length) setMsg(`文件已生成并同步到所有群成员工作区（已纳入版本管理）：${files.join("、")}`);
+        void refreshGroupFiles();
       } else if (t === "run_end") {
-        setRunning(false); setLive({}); void loadGroups(); void loadDetail(selectedId);
+        setRunning(false); setLive({}); void loadGroups(); void loadDetail(selectedId); void refreshGroupFiles();
       }
     };
     return () => {
       es.close();
       if (esRef.current === es) esRef.current = null;
+      stopSpeech();
     };
-  }, [selectedId, loadDetail, loadGroups]);
+  }, [selectedId, loadDetail, loadGroups, refreshGroupFiles]);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [detail?.messages, live]);
 
   const isOwner = !!detail && (detail.group.ownerUserId === currentUserId || isAdmin);
+  const memberKeys = new Set((detail?.members || []).map((m) => `${m.type}:${m.id}`));
+  const addOptions = addMember.type === "agent"
+    ? agents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: a.name }))
+    : addMember.type === "user"
+      ? friends.filter((u) => !memberKeys.has(`user:${u.id}`)).map((u) => ({ id: u.id, label: `${u.displayName} (@${u.username})` }))
+      : contacts.filter((c) => !memberKeys.has(`channel_contact:${c.id}`)).map((c) => ({ id: c.id, label: `${c.displayName} (${c.channel})` }));
+
+  const suggestionItems = useMemo(() => {
+    if (!suggest) return [];
+    const q = suggest.query.trim().toLowerCase();
+    if (suggest.kind === "mention") {
+      return (detail?.members || []).filter((m) => !q || m.displayName.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || MEMBER_TYPE[m.type]?.includes(q)).slice(0, 20);
+    }
+    return workspaceFiles.filter((f) => !q || f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q)).slice(0, 20);
+  }, [suggest, detail, workspaceFiles]);
+
+  const detectSuggest = useCallback((value: string, caret: number) => {
+    const before = value.slice(0, caret);
+    const m = /(?:^|\s)([@#][^\s]*)$/.exec(before);
+    if (!m) { setSuggest(null); return; }
+    const token = m[1];
+    const start = caret - token.length;
+    const kind: "mention" | "file" = token[0] === "@" ? "mention" : "file";
+    setSuggest({ kind, query: token.slice(1), start, end: caret, index: 0 });
+    if (kind === "file") void refreshGroupFiles();
+  }, [refreshGroupFiles]);
+
+  function focusCaret(pos: number) {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+    });
+  }
+
+  function applySuggestion(item: any) {
+    if (!suggest) return;
+    const { start, end, kind } = suggest;
+    if (kind === "file") {
+      const path = String(item.path || "");
+      if (!path) return;
+      const insertion = `#${path} `;
+      setDraft((cur) => cur.slice(0, start) + insertion + cur.slice(end));
+      setContextFiles((cur) => cur.includes(path) ? cur : [...cur, path]);
+      setSuggest(null);
+      focusCaret(start + insertion.length);
+    } else {
+      const insertion = `@${String(item.displayName || "").replace(/\s+/g, "")} `;
+      setDraft((cur) => cur.slice(0, start) + insertion + cur.slice(end));
+      setSuggest(null);
+      focusCaret(start + insertion.length);
+    }
+  }
 
   async function createGroup(e: React.FormEvent) {
     e.preventDefault(); setError(""); setMsg("");
@@ -184,15 +264,16 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
         const res = await api<{ attachment: Attachment }>(`/api/v1/groups/${selectedId}/attachments`, { method: "POST", body: JSON.stringify({ name: file.name, mime: file.type || "application/octet-stream", dataBase64 }) });
         setAttachments((cur) => [...cur, res.attachment]);
       }
+      void refreshGroupFiles();
     } catch (e) { setError(errMessage(e)); }
   }
 
   async function send() {
-    if (!selectedId || (!draft.trim() && !attachments.length)) return;
+    if (!selectedId || (!draft.trim() && !attachments.length && !contextFiles.length)) return;
     setError("");
     try {
-      const res = await api<{ message: GroupMessage; queued: boolean }>(`/api/v1/groups/${selectedId}/messages`, { method: "POST", body: JSON.stringify({ content: draft.trim(), attachmentIds: attachments.map((a) => a.id) }) });
-      setDraft(""); setAttachments([]);
+      const res = await api<{ message: GroupMessage; queued: boolean }>(`/api/v1/groups/${selectedId}/messages`, { method: "POST", body: JSON.stringify({ content: draft.trim(), attachmentIds: attachments.map((a) => a.id), contextFiles }) });
+      setDraft(""); setAttachments([]); setContextFiles([]); setSuggest(null);
       setDetail((cur) => cur && !cur.messages.some((m) => m.id === res.message.id) ? { ...cur, messages: [...cur.messages, res.message] } : cur);
       if (!res.queued) setRunning(true);
     } catch (e) { setError(errMessage(e)); }
@@ -203,9 +284,38 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
     try { await api(`/api/v1/groups/${selectedId}/abort`, { method: "POST" }); } catch (e) { setError(errMessage(e)); }
   }
 
-  async function speak(msg: GroupMessage) {
+  async function changeMode(mode: "sequential" | "parallel") {
+    if (!detail) return;
+    const gid = detail.group.id;
+    setError(""); setMsg("");
+    setDetail((cur) => cur ? { ...cur, group: { ...cur.group, mode } } : cur);
+    setGroups((cur) => cur.map((g) => g.id === gid ? { ...g, mode } : g));
+    try {
+      const res = await api<{ group: Detail }>(`/api/v1/groups/${gid}`, { method: "PATCH", body: JSON.stringify({ mode }) });
+      setDetail(res.group);
+      setRunning(res.group.running);
+      setMsg(`发言方式已切换为：${mode === "parallel" ? "并行回答" : "顺序发言"}`);
+      void loadGroups();
+    } catch (e) {
+      setError(errMessage(e));
+      void loadDetail(gid);
+    }
+  }
+
+  async function speak(key: string, text: string) {
     setError("");
-    try { await speakText(blocksPlainText(msg.content)); } catch (e) { setError(errMessage(e)); }
+    try { await toggleSpeech(key, text); } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function forkFromMessage(msg: GroupMessage) {
+    if (!selectedId) return;
+    setError(""); setMsg("");
+    try {
+      const res = await api<{ group: Detail; messageCount: number }>(`/api/v1/groups/${selectedId}/fork`, { method: "POST", body: JSON.stringify({ messageId: msg.id }) });
+      await loadGroups();
+      setSelectedId(res.group.group.id);
+      setMsg(`已从此消息创建新群聊（含 ${res.messageCount} 条历史消息）`);
+    } catch (e) { setError(errMessage(e)); }
   }
 
   async function rollback(msg: GroupMessage) {
@@ -213,7 +323,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
     setError(""); setMsg("");
     try {
       await api(`/api/v1/groups/${selectedId}/messages/${msg.id}/rollback`, { method: "POST" });
-      setMsg("已撤回到该节点（保留原分支）"); await loadDetail(selectedId); await loadGroups();
+      setMsg("已撤回到该节点（保留原分支）"); await loadDetail(selectedId); await loadGroups(); void refreshGroupFiles();
     } catch (e) { setError(errMessage(e)); }
   }
 
@@ -222,17 +332,11 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
     setError(""); setMsg("");
     try {
       await api(`/api/v1/groups/${selectedId}/rollbacks/${id}/restore`, { method: "POST" });
-      setMsg("已恢复撤回前的分支和文件版本"); await loadDetail(selectedId);
+      setMsg("已恢复撤回前的分支和文件版本"); await loadDetail(selectedId); void refreshGroupFiles();
     } catch (e) { setError(errMessage(e)); }
   }
 
   const latestRollback = rollbacks.find((r) => !r.revertedAt);
-  const memberKeys = new Set((detail?.members || []).map((m) => `${m.type}:${m.id}`));
-  const addOptions = addMember.type === "agent"
-    ? agents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: a.name }))
-    : addMember.type === "user"
-      ? friends.filter((u) => !memberKeys.has(`user:${u.id}`)).map((u) => ({ id: u.id, label: `${u.displayName} (@${u.username})` }))
-      : contacts.filter((c) => !memberKeys.has(`channel_contact:${c.id}`)).map((c) => ({ id: c.id, label: `${c.displayName} (${c.channel})` }));
 
   return (
     <div className="chat-layout">
@@ -255,7 +359,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       </aside>
       <section className="chat-main">
         {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
-        {msg && <div className="banner ok">{msg}</div>}
+        {msg && <div className="banner ok">{msg}<button className="small-btn" type="button" onClick={() => setMsg("")}>关闭</button></div>}
         {showCreate && (
           <div className="pad">
             <form className="stack" onSubmit={createGroup}>
@@ -272,15 +376,25 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
             </form>
           </div>
         )}
-        {!detail && !showCreate && <div className="chat-placeholder"><h2>群聊</h2><p className="muted">选择或创建一个群聊，与智能体、好友用户以及微信/QQ 等渠道联系人一起对话。</p></div>}
+        {!detail && !showCreate && <div className="chat-placeholder"><h2>群聊</h2><p className="muted">选择或创建一个群聊，与智能体、好友用户以及微信/QQ 等渠道联系人一起对话。输入 <code>@</code> 选择群成员，输入 <code>#</code> 选择工作区文件作为上下文。</p></div>}
         {detail && !showCreate && (
           <>
             <div className="group-head">
-              <div><b>{detail.group.title}</b> <span className="muted small">{detail.group.mode === "parallel" ? "并行" : "顺序"} · {detail.group.shareContext ? "共享上下文" : "独立上下文"}</span></div>
+              <div className="group-title-row">
+                <div><b>{detail.group.title}</b> <span className="muted small">{detail.group.shareContext ? "共享上下文" : "独立上下文"}</span></div>
+                {detail.group.ownerUserId === currentUserId ? (
+                  <select className="group-mode-select" value={detail.group.mode} onChange={(e) => void changeMode(e.target.value as "sequential" | "parallel")} title="切换群聊发言方式">
+                    <option value="sequential">顺序发言</option>
+                    <option value="parallel">并行回答</option>
+                  </select>
+                ) : (
+                  <span className="muted small">{detail.group.mode === "parallel" ? "并行回答" : "顺序发言"}</span>
+                )}
+              </div>
               <div className="group-members-row">
                 {detail.members.map((m) => (
                   <span key={`${m.type}:${m.id}`} className={`member-chip ${m.type}`} title={`${m.type} · ${m.id}`}>
-                    {m.type === "agent" ? "🤖" : m.type === "user" ? "👤" : "📨"} {m.displayName}
+                    {MEMBER_ICON[m.type] || "👤"} {m.displayName}
                     {isOwner && m.type !== "user" && <button type="button" className="chip-x" onClick={() => removeMember(m.type, m.id)}>×</button>}
                   </span>
                 ))}
@@ -300,29 +414,37 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
               <div className="banner warn">已撤回到历史节点（原分支已保留）<button className="small-btn" type="button" onClick={() => restoreRollback(latestRollback.id)}>恢复撤回前分支</button></div>
             )}
             <div className="chat-thread">
-              {detail.messages.map((m) => (
-                <div key={m.id} className={`chat-msg ${m.senderType === "user" ? "user" : "assistant"}`}>
-                  {m.senderType !== "user" && <div className="chat-msg-head">{m.senderType === "agent" ? "🤖" : "📨"} {m.senderName}{m.status === "streaming" && <span className="badge">生成中…</span>}</div>}
-                  <div className={`chat-bubble ${m.senderType === "user" ? "user-bubble" : "ai-bubble"}`}>
-                    {m.content.map((b, i) => <BlockView key={i} b={b} />)}
-                    {!m.content.length && m.status === "streaming" && <div className="muted">等待智能体响应…</div>}
-                    {m.error && <div className="chat-error">{m.error}</div>}
-                    {m.senderType === "agent" && (
-                      <div className="reply-actions">
-                        <button type="button" className="act-btn" title="朗读回复" onClick={() => void speak(m)}>🔊</button>
-                        {isOwner && <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => void rollback(m)}>↩</button>}
-                      </div>
-                    )}
+              {detail.messages.map((m) => {
+                const mine = speech.key === m.id;
+                const paused = mine && speech.status === "paused";
+                const active = mine && (speech.status === "playing" || speech.status === "loading");
+                return (
+                  <div key={m.id} className={`chat-msg ${m.senderType === "user" ? "user" : "assistant"}`}>
+                    {m.senderType !== "user" && <div className="chat-msg-head">{m.senderType === "agent" ? "🤖" : "📨"} {m.senderName}{m.status === "streaming" && <span className="badge">生成中…</span>}</div>}
+                    <div className={`chat-bubble ${m.senderType === "user" ? "user-bubble" : "ai-bubble"}`}>
+                      {m.content.map((b, i) => <BlockView key={i} b={b} groupId={detail.group.id} />)}
+                      {!m.content.length && m.status === "streaming" && <div className="muted">等待智能体响应…</div>}
+                      {m.error && <div className="chat-error">{m.error}</div>}
+                      {m.senderType === "agent" && (
+                        <div className="reply-actions">
+                          <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读回复"} onClick={() => void speak(m.id, blocksPlainText(m.content))}>{paused ? "🔇" : "🔊"}</button>
+                          <CopyButton text={blocksPlainText(m.content)} />
+                          <button type="button" className="act-btn" title="从此消息创建新群聊会话" onClick={() => void forkFromMessage(m)}>⑂</button>
+                          {isOwner && <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => void rollback(m)}>↩</button>}
+                          <span className="msg-time" title={new Date(m.createdAt).toLocaleString()}>{formatMessageTime(m.createdAt)}</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
               {Object.values(live).map((l) => (
                 <div key={l.messageId} className="chat-msg assistant">
                   <div className="chat-msg-head">🤖 {l.agentName}{running && <span className="badge">生成中…</span>}</div>
                   <div className="chat-bubble ai-bubble">
                     {l.thinking && <details className="thinking" open><summary>思考过程</summary><div className="thinking-body">{l.thinking}</div></details>}
-                    {l.tools.map((t) => <BlockView key={t.id} b={{ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError }} />)}
-                    {l.text && <div className="chat-text">{l.text}</div>}
+                    {l.tools.map((t) => <BlockView key={t.id} b={{ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError }} groupId={detail.group.id} />)}
+                    {l.text && <RichText text={l.text} />}
                     {!l.text && !l.thinking && !l.tools.length && <div className="muted">等待响应…</div>}
                   </div>
                 </div>
@@ -330,12 +452,56 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
               <div ref={bottomRef} />
             </div>
             <div className="chat-composer">
-              {attachments.length > 0 && <div className="attachments-row">{attachments.map((a) => <span key={a.id} className="file-chip">📎 {a.name}<button type="button" className="chip-x" onClick={() => setAttachments((cur) => cur.filter((x) => x.id !== a.id))}>×</button></span>)}</div>}
+              {suggest && suggestionItems.length > 0 && (
+                <div className="suggest-menu" role="listbox">
+                  <div className="suggest-title">{suggest.kind === "mention" ? "@ 选择本群对话对象" : "# 选择工作区文件（作为上下文）"}</div>
+                  {suggestionItems.map((item: any, idx: number) => (
+                    suggest.kind === "mention" ? (
+                      <button key={`${item.type}:${item.id}`} type="button" className={`suggest-item${idx === suggest.index ? " active" : ""}`} onMouseDown={(e) => { e.preventDefault(); applySuggestion(item); }}>
+                        <span className="suggest-label">{MEMBER_ICON[item.type] || "👤"} @{item.displayName}</span>
+                        <span className="muted small">{MEMBER_TYPE[item.type] || item.type} · {item.id}</span>
+                      </button>
+                    ) : (
+                      <button key={item.path} type="button" className={`suggest-item${idx === suggest.index ? " active" : ""}`} onMouseDown={(e) => { e.preventDefault(); applySuggestion(item); }}>
+                        <span className="suggest-label"># {item.path}</span>
+                        <span className="muted small">{fmtFileSize(item.size)}</span>
+                      </button>
+                    )
+                  ))}
+                </div>
+              )}
+              {(attachments.length > 0 || contextFiles.length > 0) && (
+                <div className="attachments-row">
+                  {attachments.map((a) => (
+                    <span key={a.id} className="file-chip">📎 {a.name}<button type="button" className="chip-x" onClick={() => setAttachments((cur) => cur.filter((x) => x.id !== a.id))}>×</button></span>
+                  ))}
+                  {contextFiles.map((p) => (
+                    <span key={p} className="file-chip context-chip"># {p}<button type="button" className="chip-x" onClick={() => setContextFiles((cur) => cur.filter((x) => x !== p))}>×</button></span>
+                  ))}
+                </div>
+              )}
               <div className="composer-row">
                 <label className="attach-btn" title="上传文件或图片">📎<input type="file" multiple hidden onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ""; }} /></label>
-                <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={1} placeholder="输入群聊消息…" onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+                <textarea
+                  ref={textareaRef}
+                  value={draft}
+                  onChange={(e) => { setDraft(e.target.value); detectSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
+                  onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
+                  onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
+                  rows={1}
+                  placeholder="输入群聊消息…（@ 群成员，# 工作区文件）"
+                  onKeyDown={(e) => {
+                    if (suggest && suggestionItems.length > 0) {
+                      if (e.key === "ArrowDown") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index + 1) % suggestionItems.length } : s); return; }
+                      if (e.key === "ArrowUp") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index - 1 + suggestionItems.length) % suggestionItems.length } : s); return; }
+                      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); applySuggestion(suggestionItems[Math.min(suggest.index, suggestionItems.length - 1)]); return; }
+                      if (e.key === "Escape") { e.preventDefault(); setSuggest(null); return; }
+                    }
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); }
+                  }}
+                />
                 {running && <button className="danger" type="button" onClick={() => void abort()}>停止</button>}
-                <button className="primary" type="button" onClick={() => void send()} disabled={!draft.trim() && !attachments.length}>发送</button>
+                <button className="primary" type="button" onClick={() => void send()} disabled={!draft.trim() && !attachments.length && !contextFiles.length}>发送</button>
               </div>
             </div>
           </>

@@ -169,6 +169,12 @@ export class FilesService extends Service {
       const user = await this.requireUser(rc);
       rc.sendJson(200, { snapshots: this.listSnapshots(user.id) });
     });
+    http.get("/api/v1/files/all", async (rc) => {
+      const user = await this.requireUser(rc);
+      const q = String(rc.query.get("q") || "").trim();
+      const files = await this.listWorkspaceFiles(user.id, q);
+      rc.sendJson(200, { files });
+    });
   }
 
   private get db(): SqliteDatabase {
@@ -296,6 +302,58 @@ export class FilesService extends Service {
       }
     });
     return { id, fileCount: files.length, totalBytes, createdAt: now };
+  }
+
+  /** Resolve a workspace file's public info (name/mime/size) for message context blocks. */
+  async workspaceFileInfo(userId: string, rel: string): Promise<{ path: string; name: string; mime: string; size: number }> {
+    const relNorm = normalizeRelPath(rel, { allowEmpty: false });
+    const abs = await this.resolveSafe(userId, relNorm);
+    const st = await stat(abs).catch(() => null);
+    if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", `Workspace file not found: ${relNorm}`);
+    return { path: relNorm, name: basename(relNorm), mime: mimeFor(relNorm), size: st.size };
+  }
+
+  /** Read textual workspace file content to use as # file context (empty string for binary/too large files). */
+  async readContextText(userId: string, rel: string, maxChars = 20000): Promise<string> {
+    const relNorm = normalizeRelPath(rel, { allowEmpty: false });
+    const abs = await this.resolveSafe(userId, relNorm);
+    const st = await stat(abs).catch(() => null);
+    if (!st || !st.isFile() || st.size > MAX_TEXT_BYTES) return "";
+    const mime = mimeFor(relNorm);
+    const textual = mime.startsWith("text/") || /\.(json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|md|markdown|css|xml|yml|yaml|toml|ini|log|sh|ps1|sql|csv|svg)$/i.test(relNorm) || mime.includes("json") || mime.includes("xml");
+    if (!textual) return "";
+    try {
+      let text = await readFile(abs, "utf8");
+      if (text.length > maxChars) text = `${text.slice(0, maxChars)}\n…（已截断，共 ${st.size} 字节）`;
+      return text;
+    } catch {
+      return "";
+    }
+  }
+
+  /** Flat recursive list of files in a user's workspace for # context pickers. */
+  async listWorkspaceFiles(userId: string, q = "", limit = 300): Promise<Array<{ name: string; path: string; size: number; mtimeMs: number }>> {
+    const root = resolve(this.workspaceRoot(userId));
+    const needle = String(q || "").trim().toLowerCase();
+    const out: Array<{ name: string; path: string; size: number; mtimeMs: number }> = [];
+    const walk = async (dirAbs: string, relDir: string): Promise<void> => {
+      const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          if (ent.name === ".nexus" || SNAPSHOT_SKIP_DIRS.has(ent.name)) continue;
+          await walk(join(dirAbs, ent.name), relDir ? `${relDir}/${ent.name}` : ent.name);
+        } else if (ent.isFile()) {
+          const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+          if (needle && !rel.toLowerCase().includes(needle)) continue;
+          const st = await stat(join(dirAbs, ent.name)).catch(() => null);
+          if (!st) continue;
+          out.push({ name: ent.name, path: rel, size: st.size, mtimeMs: st.mtimeMs });
+        }
+      }
+    };
+    await walk(root, "");
+    out.sort((a, b) => a.path.localeCompare(b.path));
+    return out.slice(0, limit);
   }
 
   /** Scan all version-tracked files in a user's workspace (same rules as snapshots). */

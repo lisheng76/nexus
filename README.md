@@ -37,6 +37,14 @@ Cordis-based multi-agent, multi-user workspace and chat platform.
   - A version snapshot is created in every member workspace (label `群聊「…」生成 N 个文件（同步）`) so the generated files are tracked in Files › 快照 version management.
   - Group chat SSE emits `files_synced` and the UI shows a notice listing synced files.
   - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
+- **Rich message rendering & composer helpers**:
+  - Markdown (GFM tables/lists/blockquotes), syntax-highlighted code blocks with copy button, KaTeX math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`) and mhchem chemistry (`\ce{...}` / `\pu{...}`, bare or inside math), Mermaid diagrams (` ```mermaid `).
+  - File blocks render inline: images, audio, video, HTML web pages (sandboxed iframe), PDF, and text previews (Markdown, code, JSON pretty-print, CSV/TSV table) with download link. Agent-generated/changed files are attached to replies automatically.
+  - Chat/group reply actions: speaker toggle ( 🔊 playing → click stops and shows 🔇 → click resumes and restores 🔊), copy, fork (`⑂` creates a new chat session / new group chat up to that message, or "从此消息创建新会话"), rollback and message timestamp at the far right.
+  - Group header mode dropdown (`顺序发言` / `并行回答`) updates immediately via `PATCH /api/v1/groups/:id`.
+  - Group composer `@` picks any group member from a list; chat/group composer `#` picks workspace files as context (`contextFiles`; content is inlined into the prompt, listed in message blocks and removable chips).
+  - Chat composer `/` lists available agents (switch the current conversation via `PATCH /api/v1/chat/sessions/:id { agentId }`) and commands (`/new`, `/stop`, `/clear`, `/help`).
+  - New endpoints: `POST /api/v1/chat/sessions/:id/fork`, `POST /api/v1/groups/:id/fork`, `GET /api/v1/files/all`, `GET /api/v1/groups/:id/files`, `GET /api/v1/groups/:id/files/raw`.
   - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
 
 ## Phase 2 (completed)

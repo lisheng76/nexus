@@ -159,7 +159,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .snapshot-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; padding: 8px; background: var(--panel2); border-radius: 8px; }
 .pad { padding: 12px; }
 
-.reply-actions { display: flex; gap: 6px; margin-top: 6px; justify-content: flex-end; }
+.reply-actions { display: flex; align-items: center; gap: 6px; margin-top: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.msg-time { margin-left: 2px; font-size: 0.7rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; align-self: center; }
 .act-btn { background: transparent; border: 1px solid transparent; padding: 2px 6px; font-size: 0.95rem; line-height: 1.2; border-radius: 6px; color: var(--muted); }
 .act-btn:hover { border-color: var(--accent); color: var(--text); background: var(--panel); }
 .group-head { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
@@ -264,6 +265,93 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .member-pick-grid > div { max-height: 140px; }
   .reply-actions { margin-top: 4px; }
   .act-btn { padding: 4px 8px; }
+}
+
+.context-chip { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.act-btn.speaking { color: var(--accent); animation: speaker-pulse 1s ease-in-out infinite; }
+@keyframes speaker-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+.chat-composer { position: relative; }
+.suggest-menu { position: absolute; left: 10px; right: 10px; bottom: 100%; margin-bottom: 4px; z-index: 40; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18); max-height: 260px; overflow: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
+.suggest-title { font-size: 0.72rem; color: var(--muted); padding: 4px 8px; }
+.suggest-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 7px; padding: 6px 8px; font-size: 0.84rem; color: var(--text); }
+.suggest-item:hover, .suggest-item.active { background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); }
+.suggest-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.suggest-item .small { flex-shrink: 0; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Markdown / code / math / chemistry */
+.md-body { font-size: inherit; line-height: 1.65; overflow-wrap: anywhere; min-width: 0; }
+.md-body > :first-child { margin-top: 0; }
+.md-body > :last-child { margin-bottom: 0; }
+.md-body p { margin: 0.45em 0; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 0.6em 0 0.35em; line-height: 1.3; }
+.md-body h1 { font-size: 1.3em; }
+.md-body h2 { font-size: 1.18em; }
+.md-body h3 { font-size: 1.06em; }
+.md-body h4 { font-size: 1em; }
+.md-body ul, .md-body ol { margin: 0.4em 0; padding-left: 1.5em; }
+.md-body li { margin: 0.15em 0; }
+.md-body blockquote { border-left: 3px solid var(--accent); margin: 0.5em 0; padding: 2px 10px; color: var(--muted); }
+.md-body a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.user-bubble .md-body a { color: #fff; }
+.md-body code { font-family: ui-monospace, Consolas, "Cascadia Code", monospace; font-size: 0.86em; background: var(--panel2); color: var(--text); padding: 1px 5px; border-radius: 5px; }
+.md-body pre { margin: 0.55em 0; padding: 10px 12px; border-radius: 9px; background: #0f172a; color: #e2e8f0; overflow: auto; max-width: 100%; font-size: 0.8rem; line-height: 1.55; border: 1px solid color-mix(in srgb, #0f172a 70%, var(--border)); }
+.md-body pre code { background: transparent; color: inherit; padding: 0; font-size: inherit; border-radius: 0; white-space: pre; }
+.md-body table { border-collapse: collapse; margin: 0.55em 0; font-size: 0.86em; display: block; overflow-x: auto; max-width: 100%; }
+.md-body th, .md-body td { border: 1px solid var(--border); padding: 5px 9px; text-align: left; }
+.md-body th { background: var(--panel2); font-weight: 600; }
+.md-body hr { border: 0; border-top: 1px solid var(--border); margin: 0.8em 0; }
+.md-body img { max-width: 100%; height: auto; border-radius: 8px; }
+.md-body input[type="checkbox"] { margin: 0 5px 0 0; vertical-align: middle; }
+.hljs-comment, .hljs-quote { color: #94a3b8; font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-section, .hljs-doctag, .hljs-name { color: #c792ea; }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-attribute, .hljs-meta .hljs-string { color: #a5d6a7; }
+.hljs-number, .hljs-variable, .hljs-template-variable, .hljs-type, .hljs-built_in { color: #f78c6c; }
+.hljs-title, .hljs-title.class_, .hljs-title.function_, .hljs-function .hljs-title { color: #82aaff; }
+.hljs-attr, .hljs-property, .hljs-params { color: #ffcb6b; }
+.hljs-tag, .hljs-symbol, .hljs-bullet, .hljs-link { color: #f07178; }
+.hljs-meta, .hljs-deletion { color: #ef5350; }
+.katex-display { margin: 0.55em 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.katex { font-size: 1.04em; }
+.user-bubble .katex { color: #fff; }
+
+/* File previews (web / image / audio / video) in messages */
+.file-preview { margin: 6px 0; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--panel); max-width: 100%; color: var(--text); }
+.file-preview-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 8px; font-size: 0.78rem; background: color-mix(in srgb, var(--panel2) 75%, transparent); }
+.file-preview-head a { color: var(--text); text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
+.file-preview-head a:hover { color: var(--accent); }
+.file-preview-head .file-preview-download { margin-left: auto; font-weight: 500; font-size: 0.74rem; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 6px; padding: 1px 7px; }
+.file-preview-img { display: block; max-width: 100%; max-height: 360px; object-fit: contain; background: var(--bg); }
+.file-preview-audio { display: block; width: 100%; padding: 6px; }
+.file-preview-video { display: block; max-width: 100%; max-height: 380px; background: #000; }
+.file-preview-html { display: block; width: 100%; height: 320px; border: 0; background: #fff; }
+.file-preview-pdf { display: block; width: 100%; height: 420px; border: 0; background: #fff; }
+.file-text-preview { padding: 8px 10px; max-height: 360px; overflow: auto; background: var(--panel); }
+.file-text-preview .md-body pre { margin: 0; }
+.file-text-md { white-space: normal; }
+.csv-table-wrap { overflow: auto; max-width: 100%; }
+.csv-table { border-collapse: collapse; font-size: 0.8rem; width: 100%; }
+.csv-table th, .csv-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; white-space: nowrap; }
+.csv-table th { background: var(--panel2); font-weight: 600; }
+
+.group-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.group-mode-select { padding: 4px 8px; font-size: 0.8rem; background: var(--panel2); border: 1px solid var(--border); border-radius: 7px; }
+
+/* Code blocks (header + copy) and Mermaid diagrams */
+.code-block { margin: 0.55em 0; border-radius: 9px; overflow: hidden; background: #0f172a; border: 1px solid color-mix(in srgb, #0f172a 70%, var(--border)); color: #e2e8f0; }
+.code-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 10px; background: #1e293b; color: #94a3b8; font-size: 0.72rem; }
+.code-lang { text-transform: lowercase; letter-spacing: 0.02em; }
+.code-copy-btn { background: transparent; border: 1px solid #334155; color: #cbd5e1; border-radius: 5px; padding: 1px 7px; font-size: 0.7rem; }
+.code-copy-btn:hover { border-color: #64748b; color: #fff; }
+.md-body .code-block pre { margin: 0; border: 0; border-radius: 0; background: transparent; }
+.mermaid-block { margin: 0.55em 0; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); overflow-x: auto; text-align: center; }
+.mermaid-block svg { max-width: 100%; height: auto; }
+.mermaid-error { margin: 0.55em 0; }
+.mermaid-loading { opacity: 0.85; }
+
+@media (max-width: 760px) {
+  .file-preview-html { height: 220px; }
+  .file-preview-pdf { height: 300px; }
+  .suggest-menu { left: 8px; right: 8px; max-height: 220px; }
 }
 
 @media (max-width: 420px) {

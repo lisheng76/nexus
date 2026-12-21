@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
-import { blocksPlainText, speakText } from "./media";
+import { blocksPlainText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
+import RichText from "./RichText";
+import FilePreview, { fmtFileSize } from "./FilePreview";
+import CopyButton from "./CopyButton";
+import { formatMessageTime } from "./time";
 
 type ContentBlock =
   | { type: "text"; text: string }
@@ -21,6 +25,9 @@ type ChatMessage = {
 type ChatSession = { id: string; title: string; agentId: string; agentName?: string; createdAt: string; updatedAt: string; running?: boolean };
 type Agent = { id: string; name: string; description: string; kind: string; enabled: boolean };
 type Attachment = { id: string; name: string; mime: string; size: number; path: string };
+type WorkspaceFile = { name: string; path: string; size: number; mtimeMs?: number };
+type SlashItem = { id: string; kind: "agent" | "command"; label: string; hint: string; agentId?: string; command?: string };
+type Suggest = { kind: "slash" | "file"; query: string; start: number; end: number; index: number };
 
 type LiveState = { messageId: string; text: string; thinking: string; tools: Array<{ id: string; name: string; args: unknown; output?: string; isError?: boolean }> };
 
@@ -42,9 +49,12 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 function BlockView({ b }: { b: ContentBlock }) {
-  if (b.type === "text") return <div className="chat-text">{b.text}</div>;
+  if (b.type === "text") return <RichText text={b.text} />;
   if (b.type === "thinking") return <details className="thinking"><summary>思考过程</summary><div className="thinking-body">{b.thinking}</div></details>;
-  if (b.type === "file") return <div className="file-chip">📎 {b.name} <span className="muted small">{b.mime} · {b.size} B</span></div>;
+  if (b.type === "file") {
+    const url = `/api/v1/files/raw?path=${encodeURIComponent(b.path)}`;
+    return <FilePreview block={b} url={url} />;
+  }
   if (b.type === "toolCall") return (
     <details className="tool-call">
       <summary>工具调用：{b.name} <span className={b.isError ? "badge error" : "badge"}>{(b.isError ? "失败" : b.output !== undefined ? "完成" : "执行中")}</span></summary>
@@ -55,7 +65,8 @@ function BlockView({ b }: { b: ContentBlock }) {
   return null;
 }
 
-function MessageRow({ msg, agentName, onSpeak, onUndo }: { msg: ChatMessage; agentName: (id: string) => string; onSpeak: (text: string) => void; onUndo: (msg: ChatMessage) => void }) {
+function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMessage; agentName: (id: string) => string; onSpeak: (key: string, text: string) => void; onUndo: (msg: ChatMessage) => void; onFork: (msg: ChatMessage) => void }) {
+  const speech = useSpeechState();
   if (msg.role === "user") {
     return (
       <div className="chat-msg user">
@@ -66,6 +77,9 @@ function MessageRow({ msg, agentName, onSpeak, onUndo }: { msg: ChatMessage; age
       </div>
     );
   }
+  const mine = speech.key === msg.id;
+  const paused = mine && speech.status === "paused";
+  const active = mine && (speech.status === "playing" || speech.status === "loading");
   return (
     <div className="chat-msg assistant">
       <div className="chat-msg-head">{agentName(msg.agentId || "")}{msg.status === "streaming" && <span className="badge">生成中…</span>}</div>
@@ -76,8 +90,11 @@ function MessageRow({ msg, agentName, onSpeak, onUndo }: { msg: ChatMessage; age
         {msg.error && <div className="chat-error">{msg.error}</div>}
         {(msg.status === "done" || msg.status === "error" || msg.status === "aborted") && (
           <div className="reply-actions">
-            <button type="button" className="act-btn" title="朗读整条回复" onClick={() => onSpeak(blocksPlainText(msg.content))}>🔊</button>
+            <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读整条回复"} onClick={() => onSpeak(msg.id, blocksPlainText(msg.content))}>{paused ? "🔇" : "🔊"}</button>
+            <CopyButton text={blocksPlainText(msg.content)} />
+            <button type="button" className="act-btn" title="从此消息创建新会话" onClick={() => onFork(msg)}>⑂</button>
             <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => onUndo(msg)}>↩</button>
+            <span className="msg-time" title={new Date(msg.createdAt).toLocaleString()}>{formatMessageTime(msg.createdAt)}</span>
           </div>
         )}
       </div>
@@ -93,6 +110,9 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   const [live, setLive] = useState<LiveState | null>(null);
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [contextFiles, setContextFiles] = useState<string[]>([]);
+  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
+  const [suggest, setSuggest] = useState<Suggest | null>(null);
   const [agentId, setAgentId] = useState<string>(agents[0]?.id || "echo");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -102,6 +122,24 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   const esRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const refreshWorkspaceFiles = useCallback(async () => {
+    try {
+      const res = await api<{ files: WorkspaceFile[] }>("/api/v1/files/all");
+      setWorkspaceFiles(res.files || []);
+    } catch { /* picker will stay empty */ }
+  }, []);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const res = await api<{ sessions: ChatSession[] }>("/api/v1/chat/sessions");
+      setSessions(res.sessions);
+      if (!selectedRef.current && res.sessions.length) setSelectedId(res.sessions[0].id);
+    } catch (e) {
+      setError(errMessage(e));
+    }
+  }, []);
 
   useEffect(() => {
     selectedRef.current = selectedId;
@@ -109,6 +147,8 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     setMessages([]);
     setRunning(false);
     setAttachments([]);
+    setContextFiles([]);
+    setSuggest(null);
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
@@ -165,6 +205,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
         setRunning(false);
         setLive(null);
         refreshSessions();
+        void refreshWorkspaceFiles();
         api<{ messages: ChatMessage[]; running: boolean }>(`/api/v1/chat/sessions/${selectedId}`).then((r) => {
           if (selectedRef.current === selectedId) {
             setMessages(r.messages);
@@ -180,24 +221,55 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     return () => {
       cancelled = true;
       es.close();
+      stopSpeech();
       if (esRef.current === es) esRef.current = null;
     };
-  }, [selectedId]);
+  }, [selectedId, refreshSessions, refreshWorkspaceFiles]);
 
-  const refreshSessions = useCallback(async () => {
-    try {
-      const res = await api<{ sessions: ChatSession[] }>("/api/v1/chat/sessions");
-      setSessions(res.sessions);
-      if (!selectedRef.current && res.sessions.length) setSelectedId(res.sessions[0].id);
-    } catch (e) {
-      setError(errMessage(e));
-    }
-  }, []);
-  useEffect(() => { void refreshSessions(); }, [refreshSessions]);
+  useEffect(() => { void refreshSessions(); void refreshWorkspaceFiles(); }, [refreshSessions, refreshWorkspaceFiles]);
   useEffect(() => {
     if (!agents.some((a) => a.id === agentId) && agents.length) setAgentId(agents[0].id);
   }, [agents, agentId]);
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [messages, live]);
+
+  const activeSession = sessions.find((s) => s.id === selectedId);
+  const activeAgentId = activeSession?.agentId || agentId;
+
+  const slashItems: SlashItem[] = useMemo(() => {
+    const items: SlashItem[] = [];
+    for (const a of agents) {
+      items.push({
+        id: `agent:${a.id}`, kind: "agent", agentId: a.id,
+        label: `/agent ${a.name}`,
+        hint: `${a.id === activeAgentId ? "当前对话智能体" : "切换对话智能体"} · ${a.description || a.kind}`,
+      });
+    }
+    items.push({ id: "cmd:new", kind: "command", command: "new", label: "/new", hint: "新建会话" });
+    items.push({ id: "cmd:stop", kind: "command", command: "stop", label: "/stop", hint: "停止当前生成" });
+    items.push({ id: "cmd:clear", kind: "command", command: "clear", label: "/clear", hint: "清空输入、附件和上下文文件" });
+    items.push({ id: "cmd:help", kind: "command", command: "help", label: "/help", hint: "查看斜杠命令与智能体切换帮助" });
+    return items;
+  }, [agents, activeAgentId]);
+
+  const suggestionItems = useMemo(() => {
+    if (!suggest) return [];
+    const q = suggest.query.trim().toLowerCase();
+    if (suggest.kind === "slash") {
+      return slashItems.filter((i) => !q || i.label.slice(1).toLowerCase().includes(q) || i.hint.toLowerCase().includes(q) || i.label.toLowerCase().includes(q)).slice(0, 20);
+    }
+    return workspaceFiles.filter((f) => !q || f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q)).slice(0, 20);
+  }, [suggest, slashItems, workspaceFiles]);
+
+  const detectSuggest = useCallback((value: string, caret: number) => {
+    const before = value.slice(0, caret);
+    const m = /(?:^|\s)([\/#][^\s]*)$/.exec(before);
+    if (!m) { setSuggest(null); return; }
+    const token = m[1];
+    const start = caret - token.length;
+    const kind: "slash" | "file" = token[0] === "/" ? "slash" : "file";
+    setSuggest({ kind, query: token.slice(1), start, end: caret, index: 0 });
+    if (kind === "file") void refreshWorkspaceFiles();
+  }, [refreshWorkspaceFiles]);
 
   async function newSession() {
     setError("");
@@ -206,6 +278,24 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       const res = await api<{ session: ChatSession }>("/api/v1/chat/sessions", { method: "POST", body: JSON.stringify({ agentId }) });
       await refreshSessions();
       setSelectedId(res.session.id);
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function switchAgent(nextAgentId: string) {
+    setError(""); setNotice("");
+    const a = agents.find((x) => x.id === nextAgentId);
+    if (!selectedId) {
+      setAgentId(nextAgentId);
+      setNotice(`已选择智能体：${a?.name || nextAgentId}`);
+      return;
+    }
+    try {
+      await api(`/api/v1/chat/sessions/${selectedId}`, { method: "PATCH", body: JSON.stringify({ agentId: nextAgentId }) });
+      setAgentId(nextAgentId);
+      setRunning(false);
+      setLive(null);
+      setNotice(`当前对话已切换智能体：${a?.name || nextAgentId}`);
+      await refreshSessions();
     } catch (e) { setError(errMessage(e)); }
   }
 
@@ -231,6 +321,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
         });
         setAttachments((cur) => [...cur, res.attachment]);
       }
+      void refreshWorkspaceFiles();
     } catch (e) { setError(errMessage(e)); }
     finally { setUploading(false); }
   }
@@ -238,16 +329,18 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   async function send() {
     if (!selectedId || sending) return;
     const text = draft.trim();
-    if (!text && !attachments.length) return;
+    if (!text && !attachments.length && !contextFiles.length) return;
     setError("");
     setSending(true);
     try {
       const res = await api<{ message: ChatMessage; queued: boolean; runId?: string }>(`/api/v1/chat/sessions/${selectedId}/messages`, {
         method: "POST",
-        body: JSON.stringify({ content: text, attachmentIds: attachments.map((a) => a.id) }),
+        body: JSON.stringify({ content: text, attachmentIds: attachments.map((a) => a.id), contextFiles }),
       });
       setDraft("");
       setAttachments([]);
+      setContextFiles([]);
+      setSuggest(null);
       setMessages((cur) => cur.some((m) => m.id === res.message.id) ? cur : [...cur, res.message]);
       if (res.queued) {
         // remains queued; live run will pick it up after current run finishes
@@ -265,9 +358,9 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     try { await api(`/api/v1/chat/sessions/${selectedId}/abort`, { method: "POST" }); } catch (e) { setError(errMessage(e)); }
   }
 
-  async function speak(text: string) {
+  async function speak(key: string, text: string) {
     setError("");
-    try { await speakText(text); } catch (e) { setError(errMessage(e)); }
+    try { await toggleSpeech(key, text); } catch (e) { setError(errMessage(e)); }
   }
 
   async function rollback(msg: ChatMessage) {
@@ -280,6 +373,18 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       setMessages(res.messages); setRunning(res.running);
       const rb = await api<{ rollbacks: any[] }>(`/api/v1/chat/sessions/${selectedId}/rollbacks`).catch(() => ({ rollbacks: [] }));
       setRollbacks(rb.rollbacks);
+      void refreshWorkspaceFiles();
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function forkFromMessage(msg: ChatMessage) {
+    if (!selectedId) return;
+    setError(""); setNotice("");
+    try {
+      const res = await api<{ session: ChatSession; messageCount: number }>(`/api/v1/chat/sessions/${selectedId}/fork`, { method: "POST", body: JSON.stringify({ messageId: msg.id }) });
+      await refreshSessions();
+      setSelectedId(res.session.id);
+      setNotice(`已从此消息创建新会话（含 ${res.messageCount} 条历史消息）`);
     } catch (e) { setError(errMessage(e)); }
   }
 
@@ -293,7 +398,41 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       setMessages(res.messages); setRunning(res.running);
       const rb = await api<{ rollbacks: any[] }>(`/api/v1/chat/sessions/${selectedId}/rollbacks`).catch(() => ({ rollbacks: [] }));
       setRollbacks(rb.rollbacks);
+      void refreshWorkspaceFiles();
     } catch (e) { setError(errMessage(e)); }
+  }
+
+  function focusCaret(pos: number) {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+    });
+  }
+
+  function applySuggestion(item: any) {
+    if (!suggest) return;
+    const { start, end } = suggest;
+    const kind = suggest.kind;
+    if (kind === "file") {
+      const path = String(item.path || "");
+      if (!path) return;
+      const insertion = `#${path} `;
+      setDraft((cur) => cur.slice(0, start) + insertion + cur.slice(end));
+      setContextFiles((cur) => cur.includes(path) ? cur : [...cur, path]);
+      setSuggest(null);
+      focusCaret(start + insertion.length);
+      return;
+    }
+    setDraft((cur) => cur.slice(0, start) + cur.slice(end));
+    setSuggest(null);
+    focusCaret(start);
+    if (item.kind === "agent" && item.agentId) { void switchAgent(item.agentId); return; }
+    if (item.command === "new") { void newSession(); return; }
+    if (item.command === "stop") { void abort(); return; }
+    if (item.command === "clear") { setDraft(""); setAttachments([]); setContextFiles([]); return; }
+    if (item.command === "help") {
+      setNotice("斜杠命令：/new 新建会话；/stop 停止生成；/clear 清空输入与上下文；/help 帮助。输入 / 后可在列表中选择智能体并切换当前对话。");
+    }
   }
 
   const latestRollback = rollbacks.find((r) => !r.revertedAt);
@@ -330,20 +469,20 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
         {!selectedId && (
           <div className="chat-placeholder">
             <h2>聊天</h2>
-            <p className="muted">选择智能体并创建新会话开始对话。智能体只会出现在管理员授权给您的列表中。</p>
+            <p className="muted">选择智能体并创建新会话开始对话。输入 <code>/</code> 可选择智能体或命令，输入 <code>#</code> 可选择工作区文件作为上下文。</p>
           </div>
         )}
         {selectedId && (
           <>
             <div className="chat-thread">
-              {messages.map((m) => <MessageRow key={m.id} msg={m} agentName={(id) => agents.find((a) => a.id === id)?.name || id || "智能体"} onSpeak={(t) => void speak(t)} onUndo={(msg) => void rollback(msg)} />)}
+              {messages.map((m) => <MessageRow key={m.id} msg={m} agentName={(id) => agents.find((a) => a.id === id)?.name || id || "智能体"} onSpeak={(key, t) => void speak(key, t)} onUndo={(msg) => void rollback(msg)} onFork={(msg) => void forkFromMessage(msg)} />)}
               {live && (
                 <div className="chat-msg assistant">
-                  <div className="chat-msg-head">{agents.find((a) => a.id === sessions.find((s) => s.id === selectedId)?.agentId)?.name || "智能体"}{running && <span className="badge">生成中…</span>}</div>
+                  <div className="chat-msg-head">{agents.find((a) => a.id === activeAgentId)?.name || "智能体"}{running && <span className="badge">生成中…</span>}</div>
                   <div className="chat-bubble ai-bubble">
                     {live.thinking && <details className="thinking" open><summary>思考过程</summary><div className="thinking-body">{live.thinking}</div></details>}
                     {live.tools.map((t) => <BlockView key={t.id} b={{ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError }} />)}
-                    {live.text && <div className="chat-text">{live.text}</div>}
+                    {live.text && <RichText text={live.text} />}
                     {!live.text && !live.thinking && !live.tools.length && <div className="muted">等待智能体响应…</div>}
                   </div>
                 </div>
@@ -351,10 +490,29 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
               <div ref={bottomRef} />
             </div>
             <div className="chat-composer">
-              {attachments.length > 0 && (
+              {suggest && suggestionItems.length > 0 && (
+                <div className="suggest-menu" role="listbox">
+                  <div className="suggest-title">{suggest.kind === "slash" ? "智能体与命令" : "工作区文件（作为上下文）"}</div>
+                  {suggestionItems.map((item: any, idx: number) => (
+                    <button
+                      key={item.id || item.path}
+                      type="button"
+                      className={`suggest-item${idx === suggest.index ? " active" : ""}`}
+                      onMouseDown={(e) => { e.preventDefault(); applySuggestion(item); }}
+                    >
+                      <span className="suggest-label">{suggest.kind === "slash" ? item.label : `# ${item.path}`}</span>
+                      <span className="muted small">{suggest.kind === "slash" ? item.hint : fmtFileSize(item.size)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(attachments.length > 0 || contextFiles.length > 0) && (
                 <div className="attachments-row">
                   {attachments.map((a) => (
                     <span className="file-chip" key={a.id}>📎 {a.name}<button type="button" className="chip-x" onClick={() => setAttachments((cur) => cur.filter((x) => x.id !== a.id))}>×</button></span>
+                  ))}
+                  {contextFiles.map((p) => (
+                    <span className="file-chip context-chip" key={p}># {p}<button type="button" className="chip-x" onClick={() => setContextFiles((cur) => cur.filter((x) => x !== p))}>×</button></span>
                   ))}
                 </div>
               )}
@@ -363,12 +521,21 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   📎<input type="file" multiple hidden onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ""; }} disabled={uploading} />
                 </label>
                 <textarea
+                  ref={textareaRef}
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="输入消息…"
+                  onChange={(e) => { setDraft(e.target.value); detectSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
+                  onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
+                  onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
+                  placeholder="输入消息…（/ 智能体或命令，# 工作区文件）"
                   title="运行中继续发送将进入队列，回复完成后自动发送"
                   rows={1}
                   onKeyDown={(e) => {
+                    if (suggest && suggestionItems.length > 0) {
+                      if (e.key === "ArrowDown") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index + 1) % suggestionItems.length } : s); return; }
+                      if (e.key === "ArrowUp") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index - 1 + suggestionItems.length) % suggestionItems.length } : s); return; }
+                      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); applySuggestion(suggestionItems[Math.min(suggest.index, suggestionItems.length - 1)]); return; }
+                      if (e.key === "Escape") { e.preventDefault(); setSuggest(null); return; }
+                    }
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       void send();
@@ -376,7 +543,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   }}
                 />
                 {running ? <button className="danger" type="button" onClick={abort}>停止</button> : null}
-                <button className="primary" type="button" onClick={() => void send()} disabled={sending || uploading || (!draft.trim() && !attachments.length)}>{sending || uploading ? "发送中…" : "发送"}</button>
+                <button className="primary" type="button" onClick={() => void send()} disabled={sending || uploading || (!draft.trim() && !attachments.length && !contextFiles.length)}>{sending || uploading ? "发送中…" : "发送"}</button>
               </div>
             </div>
           </>

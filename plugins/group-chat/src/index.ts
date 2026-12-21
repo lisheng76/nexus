@@ -1,9 +1,12 @@
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { basename } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { AgentDefinition, UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 import type { AgentsService } from "@nexus/plugin-agents";
-import type { FilesService } from "@nexus/plugin-files";
+import { mimeFor, type FilesService } from "@nexus/plugin-files";
 import type { AgentStreamEvent } from "@nexus/plugin-agents/adapters";
 
 declare module "@deepseek-ai/cordis" {
@@ -42,7 +45,7 @@ function blocksText(blocks: Block[]): string {
   return blocks.map((b) => {
     if (!b) return "";
     if (b.type === "text") return b.text || "";
-    if (b.type === "file") return `[附件: ${b.name} (${b.path})]`;
+    if (b.type === "file") return String(b.id || "").startsWith("ws:") ? `[工作区文件: ${b.path}]` : `[附件: ${b.name} (${b.path})]`;
     return "";
   }).filter(Boolean).join("\n");
 }
@@ -182,6 +185,32 @@ export class GroupChatService extends Service {
       rc.sendJson(200, this.getGroupDetail(user, rc.params.id));
     });
 
+    // Group workspace files (owned by the group owner): used by # pickers and media previews.
+    http.get("/api/v1/groups/:id/files", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const q = String(rc.query.get("q") || "").trim();
+      const files = await this.files.listWorkspaceFiles(group.ownerUserId, q);
+      rc.sendJson(200, { files });
+    });
+
+    http.get("/api/v1/groups/:id/files/raw", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const rel = String(rc.query.get("path") || "");
+      const abs = await this.files.resolveSafe(group.ownerUserId, rel);
+      const st = await stat(abs).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      rc.res.writeHead(200, {
+        "content-type": mimeFor(rel),
+        "content-length": st.size,
+        "content-disposition": `${rc.query.get("download") === "1" ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(basename(rel))}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      createReadStream(abs).pipe(rc.res);
+    });
+
     http.patch("/api/v1/groups/:id", async (rc) => {
       const user = await this.requireUser(rc);
       const group = this.requireOwner(user, rc.params.id);
@@ -202,6 +231,55 @@ export class GroupChatService extends Service {
       this.abortGroup(group.id);
       this.db.run("DELETE FROM group_sessions WHERE id = ?", group.id);
       rc.sendNoContent();
+    });
+
+    http.post("/api/v1/groups/:id/fork", async (rc) => {
+      const user = await this.requireUser(rc);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body) || typeof body.messageId !== "string" || !body.messageId.trim()) {
+        throw new HttpError(400, "VALIDATION_ERROR", "messageId is required");
+      }
+      const target = this.db.get<any>("SELECT rowid AS _rid, * FROM group_messages WHERE id = ? AND group_id = ? AND active = 1", body.messageId.trim(), group.id);
+      if (!target) throw new HttpError(404, "MESSAGE_NOT_FOUND", "Message not found");
+      const rows = this.db.all<any>("SELECT * FROM group_messages WHERE group_id = ? AND active = 1 AND rowid <= ? ORDER BY created_at ASC, rowid ASC", group.id, target._rid);
+      const members = this.db.all<any>("SELECT * FROM group_members WHERE group_id = ? ORDER BY order_index ASC, added_at ASC", group.id);
+      const newGroupId = newId("grp");
+      const now = nowIso();
+      const title = `${String(group.title || "群聊").slice(0, 110)}（分叉）`;
+      this.db.transaction(() => {
+        this.db.run(
+          "INSERT INTO group_sessions (id, owner_user_id, title, mode, share_context, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          newGroupId, user.id, title, group.mode, group.shareContext ? 1 : 0, now, now,
+        );
+        this.db.run("INSERT OR IGNORE INTO group_members (group_id, member_type, member_id, display_name, config_json, order_index, added_at) VALUES (?, 'user', ?, ?, '{}', 0, ?)", newGroupId, user.id, user.displayName || user.username, now);
+        for (const m of members) {
+          const type = String(m.member_type);
+          const id = String(m.member_id);
+          if (type === "user") {
+            if (id === user.id) continue;
+            const ok = this.db.get<any>("SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_user_id = ?", user.id, id);
+            if (!ok) continue;
+            this.db.run("INSERT OR IGNORE INTO group_members (group_id, member_type, member_id, display_name, config_json, order_index, added_at) VALUES (?, 'user', ?, ?, '{}', ?, ?)", newGroupId, id, String(m.display_name || id), Number(m.order_index || 0), now);
+          } else if (type === "agent") {
+            const ag = this.agents.getAgent(id);
+            if (!ag || !ag.enabled || !this.rbac.canUseAgent(user, id)) continue;
+            this.db.run("INSERT OR IGNORE INTO group_members (group_id, member_type, member_id, display_name, config_json, order_index, added_at) VALUES (?, 'agent', ?, ?, '{}', ?, ?)", newGroupId, id, String(m.display_name || ag.name), Number(m.order_index || 0), now);
+          } else if (type === "channel_contact") {
+            const contact = this.db.get<any>("SELECT * FROM channel_contacts WHERE id = ?", id);
+            if (!contact || (contact.owner_user_id !== user.id && user.role !== "superadmin")) continue;
+            this.db.run("INSERT OR IGNORE INTO group_members (group_id, member_type, member_id, display_name, config_json, order_index, added_at) VALUES (?, 'channel_contact', ?, ?, '{}', ?, ?)", newGroupId, id, String(m.display_name || contact.display_name || id), Number(m.order_index || 0), now);
+          }
+        }
+        for (const r of rows) {
+          const status = r.status === "streaming" || r.status === "queued" ? "done" : r.status;
+          this.db.run(
+            "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, error, agent_id, snapshot_id, active, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, NULL, ?)",
+            newId("gmsg"), newGroupId, r.sender_type, r.sender_id, r.sender_name, r.content_json, status, r.error ?? null, r.agent_id ?? null, r.created_at,
+          );
+        }
+      });
+      rc.sendJson(201, { group: this.getGroupDetail(user, newGroupId), messageCount: rows.length });
     });
 
     http.post("/api/v1/groups/:id/members", async (rc) => {
@@ -263,7 +341,22 @@ export class GroupChatService extends Service {
         if (!att) throw new HttpError(400, "UNKNOWN_ATTACHMENT", `Attachment not found: ${attId}`);
         blocks.push({ type: "file", id: String(att.id), name: String(att.name), mime: String(att.mime), size: Number(att.size), path: String(att.path) });
       }
-      if (!blocks.length) throw new HttpError(400, "VALIDATION_ERROR", "content or attachmentIds is required");
+      const contextFiles: string[] = Array.isArray(body.contextFiles)
+        ? body.contextFiles.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 30)
+        : [];
+      for (const rel of contextFiles) {
+        let info: { path: string; name: string; mime: string; size: number };
+        try {
+          info = await this.files.workspaceFileInfo(group.ownerUserId, rel);
+        } catch {
+          throw new HttpError(400, "INVALID_CONTEXT_FILE", `工作区文件不存在或不可用：${rel}`);
+        }
+        const id = `ws:${info.path}`;
+        if (!blocks.some((b) => b.type === "file" && b.id === id)) {
+          blocks.push({ type: "file", id, name: info.name, mime: info.mime, size: info.size, path: info.path });
+        }
+      }
+      if (!blocks.length) throw new HttpError(400, "VALIDATION_ERROR", "content, attachmentIds or contextFiles is required");
       const msgId = newId("gmsg");
       const now = nowIso();
       const running = this.activeRuns.has(group.id);
@@ -423,6 +516,13 @@ export class GroupChatService extends Service {
     }
     const changed = after.filter((f) => before!.get(f.path) !== f.hash).map((f) => f.path);
     if (!changed.length) return;
+    const fileBlocks: Block[] = [];
+    for (const rel of changed) {
+      try {
+        const info = await this.files.workspaceFileInfo(ownerId, rel);
+        fileBlocks.push({ type: "file", id: `ws:${info.path}`, name: info.name, mime: info.mime, size: info.size, path: info.path });
+      } catch { /* file vanished */ }
+    }
     const memberRows = this.db.all<any>("SELECT member_id FROM group_members WHERE group_id = ? AND member_type = 'user'", groupId);
     const userIds = Array.from(new Set([ownerId, ...memberRows.map((r) => String(r.member_id))]));
     const synced: string[] = [];
@@ -441,6 +541,28 @@ export class GroupChatService extends Service {
         /* one member's workspace failure must not break the group run */
       }
     }
+    // Attach the generated files to the last agent reply of this run so every client renders them.
+    if (fileBlocks.length) {
+      const lastAgent = this.db.get<any>(
+        "SELECT * FROM group_messages WHERE group_id = ? AND sender_type = 'agent' AND run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        groupId, runId,
+      );
+      if (lastAgent) {
+        const content = parseBlocks(lastAgent.content_json);
+        let added = false;
+        for (const gb of fileBlocks) {
+          if (gb.type !== "file") continue;
+          if (!content.some((b) => b.type === "file" && b.id === gb.id)) {
+            content.push(gb);
+            added = true;
+          }
+        }
+        if (added) {
+          this.db.run("UPDATE group_messages SET content_json = ? WHERE id = ?", JSON.stringify(content), lastAgent.id);
+          this.emitGroupEvent(groupId, "message", { message: rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", lastAgent.id)) });
+        }
+      }
+    }
     this.emitGroupEvent(groupId, "files_synced", { groupId, runId, files: changed, userIds: synced, copiedTo: copied });
   }
 
@@ -455,6 +577,19 @@ export class GroupChatService extends Service {
       const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
       const trigger = this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", triggerMessageId);
       const promptTrigger = trigger ? blocksText(parseBlocks(trigger.content_json)) : "";
+      let triggerContext = "";
+      if (trigger) {
+        for (const b of parseBlocks(trigger.content_json)) {
+          if (b.type === "file" && String(b.id || "").startsWith("ws:")) {
+            try {
+              const content = await this.files.readContextText(groupRow.owner_user_id, b.path);
+              if (content) triggerContext += `\n<file path="${b.path}">\n${content}\n</file>`;
+              else triggerContext += `\n<file path="${b.path}" note="binary-or-too-large" />`;
+            } catch { /* ignore */ }
+          }
+        }
+      }
+      const contextSuffix = triggerContext ? `\n\n[工作区文件内容]${triggerContext}` : "";
       this.emitGroupEvent(group.id, "run_start", { runId, groupId: group.id, triggerMessageId, agentIds: agentMembers.map((m: any) => m.id) });
       if (!agentMembers.length) {
         this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
@@ -486,14 +621,14 @@ export class GroupChatService extends Service {
           snapshotId = snap.id;
           this.db.run("UPDATE group_messages SET snapshot_id = ? WHERE id = ?", snapshotId, msgId);
         } catch { /* ignore snapshot errors */ }
-        let prompt = promptTrigger;
+        let prompt = promptTrigger + contextSuffix;
         if (share) {
           const contextLines = prior.map((m: any) => {
             const who = m.sender_type === "user" ? m.sender_name || "用户" : (m.sender_name || m.agent_id || "成员");
             const text = blocksText(parseBlocks(m.content_json)).slice(0, 2000);
             return text ? `${who}：${text}` : "";
           }).filter(Boolean).join("\n\n");
-          prompt = `你正在参与多智能体群聊「${groupRow.title}」，群成员有：${memberNames}。\n\n以下是之前的群聊记录（越靠后越新）：\n${contextLines}\n\n当前最新用户消息：\n${promptTrigger}\n\n请以「${agent.name}」的身份回复用户，不要冒充其他成员。`;
+          prompt = `你正在参与多智能体群聊「${groupRow.title}」，群成员有：${memberNames}。\n\n以下是之前的群聊记录（越靠后越新）：\n${contextLines}\n\n当前最新用户消息：\n${promptTrigger}\n\n请以「${agent.name}」的身份回复用户，不要冒充其他成员。` + contextSuffix;
         }
         const thinkingTools: { thinking: string; text: string; tools: Map<string, any> } = { thinking: "", text: "", tools: new Map() };
         const onEvent = (ev: AgentStreamEvent) => {

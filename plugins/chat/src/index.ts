@@ -60,7 +60,7 @@ function messageText(content: ContentBlock[]): string {
       if (!b) return "";
       if (b.type === "text") return b.text || "";
       if (b.type === "thinking") return b.thinking || "";
-      if (b.type === "file") return `[附件: ${b.name} (${b.path})]`;
+      if (b.type === "file") return String(b.id || "").startsWith("ws:") ? `[工作区文件: ${b.path}]` : `[附件: ${b.name} (${b.path})]`;
       return "";
     })
     .filter(Boolean)
@@ -145,7 +145,45 @@ export class ChatService extends Service {
         const title = asString(body.title, "title", { min: 1, max: 120 });
         this.db.run("UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?", title, nowIso(), session.id, user.id);
       }
+      if (body.agentId !== undefined) {
+        const agentId = asString(body.agentId, "agentId", { min: 1, max: 100 });
+        const agent = this.agents.getAgent(agentId);
+        if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+        if (!this.rbac.canUseAgent(user, agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+        if (agentId !== session.agentId) {
+          this.abortRun(session.id);
+          this.db.run("UPDATE chat_sessions SET agent_id = ?, updated_at = ? WHERE id = ? AND user_id = ?", agentId, nowIso(), session.id, user.id);
+          this.db.run("DELETE FROM chat_agent_state WHERE session_id = ?", session.id);
+        }
+      }
       rc.sendJson(200, { session: this.getSessionForUser(session.id, user.id) });
+    });
+
+    http.post("/api/v1/chat/sessions/:id/fork", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      const body = await rc.readJson();
+      if (!isRecord(body) || typeof body.messageId !== "string" || !body.messageId.trim()) {
+        throw new HttpError(400, "VALIDATION_ERROR", "messageId is required");
+      }
+      const target = this.db.get<any>("SELECT rowid AS _rid, * FROM chat_messages WHERE id = ? AND session_id = ? AND active = 1", body.messageId.trim(), session.id);
+      if (!target) throw new HttpError(404, "MESSAGE_NOT_FOUND", "Message not found");
+      const rows = this.db.all<any>("SELECT * FROM chat_messages WHERE session_id = ? AND active = 1 AND rowid <= ? ORDER BY created_at ASC, rowid ASC", session.id, target._rid);
+      const newSessionId = newId("cht");
+      const now = nowIso();
+      const title = `${String(session.title || "新会话").slice(0, 100)}（分叉）`;
+      this.db.transaction(() => {
+        this.db.run("INSERT INTO chat_sessions (id, user_id, title, agent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", newSessionId, user.id, title, session.agentId, now, now);
+        for (const r of rows) {
+          const status = r.status === "streaming" || r.status === "queued" ? "done" : r.status;
+          this.db.run(
+            "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, error, agent_id, native_session_id, snapshot_id, run_id, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 1, ?)",
+            newId("msg"), newSessionId, user.id, r.role, r.content_json, status, r.error ?? null, r.agent_id ?? null, r.created_at,
+          );
+        }
+      });
+      this.audit?.log(user, "chat.fork", "chat_session", newSessionId, { sourceSessionId: session.id, messageId: target.id, messageCount: rows.length });
+      rc.sendJson(201, { session: this.getSessionForUser(newSessionId, user.id), messageCount: rows.length });
     });
 
     http.delete("/api/v1/chat/sessions/:id", async (rc) => {
@@ -208,7 +246,22 @@ export class ChatService extends Service {
           blocks.push({ type: "file", id: String(att.id), name: String(att.name), mime: String(att.mime), size: Number(att.size), path: String(att.path) });
         }
       }
-      if (!blocks.length) throw new HttpError(400, "VALIDATION_ERROR", "content or attachmentIds is required");
+      const contextFiles: string[] = Array.isArray(body.contextFiles)
+        ? body.contextFiles.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 30)
+        : [];
+      for (const rel of contextFiles) {
+        let info: { path: string; name: string; mime: string; size: number };
+        try {
+          info = await this.files.workspaceFileInfo(user.id, rel);
+        } catch {
+          throw new HttpError(400, "INVALID_CONTEXT_FILE", `工作区文件不存在或不可用：${rel}`);
+        }
+        const id = `ws:${info.path}`;
+        if (!blocks.some((b) => b.type === "file" && b.id === id)) {
+          blocks.push({ type: "file", id, name: info.name, mime: info.mime, size: info.size, path: info.path });
+        }
+      }
+      if (!blocks.length) throw new HttpError(400, "VALIDATION_ERROR", "content, attachmentIds or contextFiles is required");
       const agent = this.agents.getAgent(session.agentId);
       if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Session agent not found or disabled");
       if (!this.rbac.canUseAgent(user, session.agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
@@ -374,12 +427,24 @@ export class ChatService extends Service {
     return true;
   }
 
-  private buildPrompt(blocks: ContentBlock[]): string {
+  private async buildPrompt(userId: string, blocks: ContentBlock[]): Promise<string> {
     const text = blocks.filter((b) => b.type === "text").map((b) => (b as any).text).join("\n").trim();
     const files = blocks.filter((b) => b.type === "file") as Array<Extract<ContentBlock, { type: "file" }>>;
     if (!files.length) return text;
-    const lines = files.map((f) => `- ${f.path} (${f.mime}, ${f.size} bytes) 用户上传的附件：${f.name}`);
-    return `${text ? text + "\n\n" : ""}[附件]\n${lines.join("\n")}`;
+    const lines: string[] = [];
+    for (const f of files) {
+      if (String(f.id || "").startsWith("ws:")) {
+        lines.push(`- 工作区文件 ${f.path} (${f.mime}, ${f.size} bytes)：${f.name}`);
+        try {
+          const content = await this.files.readContextText(userId, f.path);
+          if (content) lines.push(`<file path="${f.path}">\n${content}\n</file>`);
+          else lines.push(`（该文件为二进制或过大，未内联内容，可读取工作区路径 ${f.path}）`);
+        } catch { /* ignore unreadable context file */ }
+      } else {
+        lines.push(`- ${f.path} (${f.mime}, ${f.size} bytes) 用户上传的附件：${f.name}`);
+      }
+    }
+    return `${text ? text + "\n\n" : ""}[附件与工作区文件]\n${lines.join("\n")}`;
   }
 
   private buildHistory(sessionId: string, excludeMessageId: string): AgentHistoryMessage[] {
@@ -408,7 +473,7 @@ export class ChatService extends Service {
       if (!this.rbac.canUseAgent(user, agentId)) throw new Error("Agent is not authorized for this user");
       const userMsg = this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", userMessageId);
       const blocks = parseBlocks(userMsg?.content_json);
-      const prompt = this.buildPrompt(blocks);
+      const prompt = await this.buildPrompt(user.id, blocks);
       const history = this.buildHistory(sessionId, userMessageId);
       const stateRow = this.db.get<any>("SELECT native_session_id FROM chat_agent_state WHERE session_id = ? AND agent_id = ?", sessionId, agentId);
       const nativeSessionId = stateRow?.native_session_id ?? null;
@@ -457,6 +522,11 @@ export class ChatService extends Service {
         }
       };
 
+      let beforeRunFiles: Map<string, string> | null = null;
+      try {
+        beforeRunFiles = new Map((await this.files.scanWorkspaceFiles(user.id)).map((f) => [f.path, f.hash]));
+      } catch { /* optional generated-file detection */ }
+
       const result = await this.agents.run(agent, {
         prompt,
         cwd: this.files.workspaceRoot(user.id),
@@ -475,6 +545,18 @@ export class ChatService extends Service {
       const content: ContentBlock[] = [];
       if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });
       if (result.text) content.push({ type: "text", text: result.text });
+      if (beforeRunFiles) {
+        try {
+          const afterRunFiles = await this.files.scanWorkspaceFiles(user.id);
+          for (const f of afterRunFiles) {
+            if (beforeRunFiles.get(f.path) === f.hash) continue;
+            try {
+              const info = await this.files.workspaceFileInfo(user.id, f.path);
+              content.push({ type: "file", id: `ws:${info.path}`, name: info.name, mime: info.mime, size: info.size, path: info.path });
+            } catch { /* file vanished */ }
+          }
+        } catch { /* ignore generated file detection errors */ }
+      }
       for (const t of tools.values()) content.push({ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError });
       const status = result.stopReason === "stop" ? "done" : result.stopReason === "aborted" ? "aborted" : "error";
       const error = result.stopReason === "error" ? result.error || "智能体执行失败" : null;
