@@ -365,7 +365,8 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                 <textarea
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="输入消息…（运行中继续发送将进入队列，回复完成后自动发送）"
+                  placeholder="输入消息…"
+                  title="运行中继续发送将进入队列，回复完成后自动发送"
                   rows={1}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

@@ -148,7 +148,7 @@ export default function FilesView() {
           </div>
         )}
         <table className="table files-table">
-          <thead><tr><th>名称</th><th>类型</th><th>大小</th><th></th></tr></thead>
+          <thead><tr><th>名称</th><th>类型 / 大小</th><th>修改时间</th><th></th></tr></thead>
           <tbody>
             {entries.map((ent) => (
               <tr key={ent.path} className={selected === ent.path ? "selected" : ""}>

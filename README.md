@@ -20,6 +20,7 @@ Cordis-based multi-agent, multi-user workspace and chat platform.
   - Example plugin: `examples/plugins/hello-nexus` (registers `GET /api/v1/hello-nexus`).
   - Admin UI: Plugins tab has install form (upload/local/url/npm), plugin type column and uninstall button.
 - Gateway version `1.0.0` (Phase 3); default port remains **8091** (8090 agent-web is untouched).
+- **Responsive web UI**: app shell uses `100dvh` with safe-area insets; on phones the sidebar becomes a bottom tab bar, the top bar compacts, chat/group sessions turn into a horizontal strip, Settings uses a horizontal scrollable tab strip, tables scroll horizontally, and form inputs use 16px text to avoid iOS focus zoom. Desktop layout is unchanged.
 
 ## Phase 2 (completed)
 

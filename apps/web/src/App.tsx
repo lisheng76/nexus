@@ -716,7 +716,7 @@ export default function App() {
           <div><b>{title}</b><div className="muted small">Cordis Gateway · Phase 3</div></div>
         </div>
         <div className="topbar-actions">
-          <button className={view === "settings" ? "active" : ""} type="button" onClick={() => setView("settings")}>设置</button>
+          <button className={`topbar-settings${view === "settings" ? " active" : ""}`} type="button" onClick={() => setView("settings")}>设置</button>
           <span className="user-pill">{user.displayName} <span className="tag">{user.role}</span></span>
           <button type="button" onClick={logout}>退出</button>
         </div>
