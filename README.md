@@ -2,8 +2,8 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.2.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
-[![Tests](https://img.shields.io/badge/tests-10%2F10%20passing-1f9d6b)](tests)
+[![Version](https://img.shields.io/badge/version-1.3.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
 [![Port](https://img.shields.io/badge/default%20port-8091-blue)](apps/gateway/src/main.ts)
@@ -70,11 +70,12 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
   - **Prime Agent**：在 `data/agent-envs/prime-agent/<providerId>/` 生成独立 `models.json` 与 `settings.json`，通过 `PRIME_AGENT_CODING_AGENT_DIR` 让任意 OpenAI 兼容供应商/模型可用；会话与运行租约隔离在该目录中，网关启动/恢复前会清理遗留的 Nexus Prime Agent 进程，租约冲突时自动清理持有者并重试一次
 - **远程 Agent**：新增 Agent 选择「远程」后从好友列表选择好友，再从该好友可用的智能体中选取；运行时委托给好友智能体的适配器/模型/供应商配置
 - 内置「通用大模型（`llm`）」Agent，使用 OpenAI 兼容适配器并跟随所选供应商/模型
-- **普通用户的个人智能体设置**（设置 › 智能体）：
-  - 普通用户可看到管理员授权给自己的智能体（不暴露 Agent 内部配置），逐个设置**默认大模型**（可选系统供应商或个人供应商的模型，留空则跟随默认配置）与**自定义指令**（最多 2000 字）
-  - 设置存放在 `user_agent_settings` 表，按 `用户 + Agent` 维度保存，**仅对当前用户生效**，不修改管理员全局配置，也不影响其他用户
-  - 单聊与群聊运行时自动应用：用户模型覆盖优先于 Agent 默认模型；自定义指令对 OpenAI 兼容适配器追加到 system prompt，对 CLI/Prime/generic 适配器追加到当次 Prompt
-  - 接口：`GET /api/v1/agents/settings`、`PUT/DELETE /api/v1/agents/settings/:agentId`；校验授权关系与供应商归属，禁止使用他人的个人供应商
+- **智能体管理（管理员与普通用户共用同一套界面/接口，权限不同）**：
+  - 统一接口 `GET/POST /api/v1/agents/manage`、`PATCH/DELETE /api/v1/agents/manage/:id`：管理员可管理全部智能体；普通用户可查看/修改自己添加的智能体以及授权给自己的共享智能体
+  - 普通用户「设置 › 智能体」与管理员界面一致：可**添加本地/远程个人智能体**（远程通过好友列表选择好友及其可用智能体）、选择默认大模型、启停、查看配置 JSON、删除；创建的个人智能体强制为 `scope=user`、`owner=self`，可在单聊与群聊使用（包括自己添加的远程智能体）
+  - 共享智能体不暴露内部配置；普通用户可通过「默认大模型」下拉框设置仅对自己生效的供应商/模型覆盖，通过「个人设置」设置自定义指令（最多 2000 字）或重置
+  - 个人设置存 `user_agent_settings` 表（迁移 v6），接口 `GET /api/v1/agents/settings`、`PUT/DELETE /api/v1/agents/settings/:agentId`，校验授权、供应商归属（禁止他人个人供应商）与模型列表
+  - 单聊与群聊运行时自动应用：个人模型覆盖优先于 Agent 默认模型；自定义指令对 OpenAI 适配器追加 system prompt，对 CLI/Prime/generic 追加 Prompt
 
 ### 工作区与版本管理
 - 每用户隔离工作区 `data/workspaces/<userId>/`，带路径穿越与符号链接逃逸防护
@@ -149,7 +150,7 @@ packages/
 plugins/            内置 Cordis 插件（20 个目录）
 examples/
   plugins/hello-nexus/  第三方插件示例
-tests/              phase0–phase9 集成测试（10 个测试文件）
+tests/              phase0–phase10 集成测试（11 个测试文件）
 scripts/            Windows 启动守护脚本示例
 ```
 
@@ -265,7 +266,7 @@ data/
 | 认证 | `POST /auth/login`、`POST /auth/register`、`POST /auth/logout`、`GET /auth/me`、`GET /auth/setup`、`GET/POST /auth/tokens`、`DELETE /auth/tokens/:id` |
 | 设置 | `GET /settings`、`GET /settings/public`、`PUT /settings/profile`、`PUT /settings/preferences`、`PUT /admin/settings` |
 | 用户/权限 | `GET/POST /users`、`PATCH/DELETE /users/:id`、`GET/PUT /users/:id/agents`、`GET /admin/audit` |
-| 智能体 | `GET /agents`、`GET /agents/settings`、`PUT/DELETE /agents/settings/:agentId`、`GET/POST /admin/agents`、`PATCH/DELETE /admin/agents/:id`、`GET /friends/:userId/agents` |
+| 智能体 | `GET /agents`、`GET/POST /agents/manage`、`PATCH/DELETE /agents/manage/:id`、`GET /agents/settings`、`PUT/DELETE /agents/settings/:agentId`、`GET/POST /admin/agents`、`PATCH/DELETE /admin/agents/:id`、`GET /friends/:userId/agents` |
 | LLM 供应商 | `GET/POST /providers`、`PATCH/DELETE /providers/:id`、`POST /providers/models`、`POST /providers/:id/test` |
 | 单聊 | `GET/POST /chat/sessions`、`GET/PATCH/DELETE /chat/sessions/:id`、`GET /chat/sessions/:id/events`、`POST /chat/sessions/:id/messages`、`POST /chat/sessions/:id/attachments`、`POST /chat/sessions/:id/abort`、`POST /chat/sessions/:id/fork` |
 | 群聊 | `GET/POST /groups`、`GET/PATCH/DELETE /groups/:id`、`POST/DELETE /groups/:id/members`、`GET/POST /groups/:id/messages`、`GET /groups/:id/events`、`POST /groups/:id/abort`、`POST /groups/:id/attachments`、`POST /groups/:id/fork`、`GET /groups/:id/files`、`GET /groups/:id/files/raw` |
@@ -307,10 +308,10 @@ export default {
 ```bash
 pnpm typecheck     # 全 workspace TypeScript 检查
 pnpm build         # 前端 Vite 构建 + 网关检查
-pnpm test          # 10 个集成测试文件（phase0–phase9）
+pnpm test          # 11 个集成测试文件（phase0–phase10）
 ```
 
-测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换、切换智能体时的上下文承接、普通用户个人智能体设置隔离。
+测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换、切换智能体时的上下文承接、普通用户个人智能体设置隔离、共用的智能体管理接口与普通用户本地/远程 Agent 创建及单聊群聊使用。
 
 ## 安全说明
 
@@ -322,6 +323,13 @@ pnpm test          # 10 个集成测试文件（phase0–phase9）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.3.0 — 2026-12-22
+- 管理员与普通用户共用同一套智能体管理界面（`AgentsTab`）与统一管理接口 `/api/v1/agents/manage`，仅权限不同
+- 普通用户可添加本地/远程个人智能体（远程选择好友及其可用智能体），可修改名称/默认大模型/启停/配置/删除自己的智能体；共享智能体仅可设置个人模型覆盖与自定义指令
+- 普通用户添加的远程智能体可在单聊与群聊中使用；补齐个人 Agent 删除时清理关联会话/群成员/状态
+- 管理员 `/api/v1/admin/agents` 保持兼容；个人设置接口仍为 `/api/v1/agents/settings`
+- 新增 `tests/phase10.integration.test.mjs`（共用管理接口、权限边界、用户本地/远程 Agent 单聊群聊），共 11 个测试文件全部通过
 
 ### v1.2.0 — 2026-12-22
 - 普通用户新增「设置 › 智能体」：可对管理员授权给自己的智能体设置个人默认大模型（系统/个人供应商）与自定义指令，仅对本人生效

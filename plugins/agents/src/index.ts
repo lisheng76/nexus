@@ -139,8 +139,7 @@ export class AgentsService extends Service {
     // the shared agent definition and only apply to this user's runs.
     http.get("/api/v1/agents/settings", async (rc) => {
       const user = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
-      const agents = this.rbac.availableAgents(user).map((a) => this.publicUserAgent(a, user.id));
-      rc.sendJson(200, { agents });
+      rc.sendJson(200, { agents: this.listManagedAgents(user) });
     });
 
     http.put("/api/v1/agents/settings/:agentId", async (rc) => {
@@ -156,7 +155,7 @@ export class AgentsService extends Service {
         llmModel: settings.llmModel || null,
         hasCustomInstruction: !!settings.customInstruction,
       });
-      rc.sendJson(200, { agent: this.publicUserAgent(agent, user.id), settings });
+      rc.sendJson(200, { agent: this.publicManagedAgent(agent, user), settings });
     });
 
     http.delete("/api/v1/agents/settings/:agentId", async (rc) => {
@@ -165,6 +164,38 @@ export class AgentsService extends Service {
       if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
       if (!this.rbac.canUseAgent(user, agent.id)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
       this.db.run("DELETE FROM user_agent_settings WHERE user_id = ? AND agent_id = ?", user.id, agent.id);
+      rc.sendNoContent();
+    });
+
+    // Unified agent management used by both the administrator and regular-user UI. The same
+    // handlers serve both roles; permission checks inside determine which agents/fields apply.
+    http.get("/api/v1/agents/manage", async (rc) => {
+      const actor = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      rc.sendJson(200, { agents: this.listManagedAgents(actor) });
+    });
+
+    http.post("/api/v1/agents/manage", async (rc) => {
+      const actor = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const agent = this.manageCreate(actor, body);
+      this.audit?.log(actor, "agent.create", "agent", agent.id, { name: agent.name, kind: agent.kind, scope: agent.scope, by: actor.role });
+      rc.sendJson(201, { agent: this.publicManagedAgent(agent, actor) });
+    });
+
+    http.patch("/api/v1/agents/manage/:id", async (rc) => {
+      const actor = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const agent = this.manageUpdate(actor, rc.params.id, body);
+      this.audit?.log(actor, "agent.update", "agent", agent.id, { fields: Object.keys(body), by: actor.role });
+      rc.sendJson(200, { agent: this.publicManagedAgent(agent, actor) });
+    });
+
+    http.delete("/api/v1/agents/manage/:id", async (rc) => {
+      const actor = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      this.manageDelete(actor, rc.params.id);
+      this.audit?.log(actor, "agent.delete", "agent", rc.params.id, { by: actor.role });
       rc.sendNoContent();
     });
   }
@@ -211,7 +242,7 @@ export class AgentsService extends Service {
     }
   }
 
-  private validateLlmConfig(config: Record<string, unknown>): void {
+  private validateLlmConfig(config: Record<string, unknown>, actor?: UserPublic | null): void {
     const pid = typeof config.llmProviderId === "string" ? config.llmProviderId.trim() : "";
     const model = typeof config.llmModel === "string" ? config.llmModel.trim() : "";
     if (!pid && !model) return;
@@ -219,6 +250,9 @@ export class AgentsService extends Service {
     if (!model) throw new HttpError(400, "LLM_MODEL_REQUIRED", "请选择默认大模型");
     const provider = this.providers.getProviderById(pid);
     if (!provider) throw new HttpError(400, "UNKNOWN_PROVIDER", "LLM 供应商不存在");
+    if (actor && actor.role !== "superadmin" && !(provider.scope === "system" || provider.ownerUserId === actor.id)) {
+      throw new HttpError(400, "PROVIDER_FORBIDDEN", "只能选择系统供应商或自己的个人供应商");
+    }
     if (provider.models.length && !provider.models.includes(model) && provider.defaultModel !== model) {
       throw new HttpError(400, "UNKNOWN_MODEL", "所选模型不在该供应商的模型列表中");
     }
@@ -239,22 +273,77 @@ export class AgentsService extends Service {
     };
   }
 
-  private publicUserAgent(agent: AgentDefinition, userId: string) {
-    const settings = this.getUserAgentSettings(userId, agent.id);
+  private publicManagedAgent(agent: AgentDefinition, actor: UserPublic) {
+    const isAdmin = actor.role === "superadmin";
+    const settings = this.getUserAgentSettings(actor.id, agent.id);
+    const own = agent.scope === "user" && agent.ownerUserId === actor.id;
     return {
       id: agent.id,
       name: agent.name,
       description: agent.description,
       kind: agent.kind,
       scope: agent.scope,
+      ownerUserId: agent.ownerUserId,
       enabled: agent.enabled,
       updatedAt: agent.updatedAt,
+      own,
+      canEdit: isAdmin || own,
+      canDelete: isAdmin || own,
+      ...(isAdmin || own ? { config: agent.config } : {}),
       settings,
       defaults: {
         llmProviderId: typeof agent.config.llmProviderId === "string" ? agent.config.llmProviderId : "",
         llmModel: typeof agent.config.llmModel === "string" ? agent.config.llmModel : "",
       },
     };
+  }
+
+  /** Agents visible in the management UI: admins see all; users see granted agents + own personal agents. */
+  listManagedAgents(actor: UserPublic): any[] {
+    const isAdmin = actor.role === "superadmin";
+    const seen = new Map<string, AgentDefinition>();
+    if (isAdmin) {
+      for (const a of this.listAll()) seen.set(a.id, a);
+    } else {
+      for (const a of this.rbac.availableAgents(actor)) seen.set(a.id, a);
+      for (const r of this.db.all<any>("SELECT * FROM agents WHERE scope = 'user' AND owner_user_id = ?", actor.id)) {
+        const a = rowToAgent(r);
+        if (!seen.has(a.id)) seen.set(a.id, a);
+      }
+    }
+    return Array.from(seen.values()).map((a) => this.publicManagedAgent(a, actor));
+  }
+
+  private manageCreate(actor: UserPublic, body: Record<string, unknown>): AgentDefinition {
+    const input = actor.role === "superadmin"
+      ? body
+      : { ...body, scope: "user", ownerUserId: actor.id };
+    return this.create(input, actor);
+  }
+
+  private manageUpdate(actor: UserPublic, id: string, body: Record<string, unknown>): AgentDefinition {
+    const existing = this.getAgent(id);
+    if (!existing) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
+    const isAdmin = actor.role === "superadmin";
+    const own = existing.scope === "user" && existing.ownerUserId === actor.id;
+    if (!isAdmin && !own) {
+      throw new HttpError(403, "AGENT_FORBIDDEN", "普通用户只能修改自己添加的智能体；共享智能体请在个人设置中调整");
+    }
+    if (isAdmin) return this.update(id, body, actor);
+    const patch: Record<string, unknown> = {};
+    for (const key of ["name", "description", "kind", "enabled", "config"]) {
+      if (body[key] !== undefined) patch[key] = body[key];
+    }
+    return this.update(id, patch, actor);
+  }
+
+  private manageDelete(actor: UserPublic, id: string): void {
+    const existing = this.getAgent(id);
+    if (!existing) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
+    const isAdmin = actor.role === "superadmin";
+    const own = existing.scope === "user" && existing.ownerUserId === actor.id;
+    if (!isAdmin && !own) throw new HttpError(403, "AGENT_FORBIDDEN", "普通用户只能删除自己添加的智能体");
+    this.delete(id);
   }
 
   private saveUserAgentSettings(user: UserPublic, agentId: string, body: Record<string, unknown>) {
@@ -597,7 +686,7 @@ export class AgentsService extends Service {
     const enabled = body.enabled === undefined ? true : asBoolean(body.enabled, "enabled");
     const config = body.config === undefined ? {} : body.config;
     if (!isRecord(config)) throw new HttpError(400, "VALIDATION_ERROR", "config must be an object");
-    this.validateLlmConfig(config);
+    this.validateLlmConfig(config, actor);
     this.validateRemoteConfig(config, actor);
     const id = typeof body.id === "string" && body.id.trim()
       ? asString(body.id, "id", { min: 2, max: 64, pattern: /^[a-zA-Z0-9_.-]+$/ })
@@ -653,7 +742,7 @@ export class AgentsService extends Service {
     }
     if (patch.config !== undefined) {
       if (!isRecord(patch.config)) throw new HttpError(400, "VALIDATION_ERROR", "config must be an object");
-      this.validateLlmConfig(patch.config);
+      this.validateLlmConfig(patch.config, actor);
       this.validateRemoteConfig(patch.config, actor);
       sets.push("config_json = ?");
       params.push(JSON.stringify(patch.config));
@@ -667,8 +756,20 @@ export class AgentsService extends Service {
   }
 
   delete(id: string): void {
-    const result = this.db.run("DELETE FROM agents WHERE id = ?", id);
-    if (result.changes === 0) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
+    const row = this.db.get<any>("SELECT scope, owner_user_id FROM agents WHERE id = ?", id);
+    if (!row) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
+    if (row.scope !== "user") {
+      const refs = Number(this.db.get<any>("SELECT COUNT(*) AS c FROM chat_sessions WHERE agent_id = ?", id)?.c || 0);
+      if (refs > 0) throw new HttpError(409, "AGENT_IN_USE", "该智能体仍被会话使用，无法删除");
+    }
+    this.db.transaction(() => {
+      // Personal agents may still have their owner's sessions; remove them so the FK allows deletion.
+      this.db.run("DELETE FROM chat_sessions WHERE agent_id = ?", id);
+      this.db.run("DELETE FROM chat_agent_state WHERE agent_id = ?", id);
+      this.db.run("DELETE FROM group_members WHERE member_type = 'agent' AND member_id = ?", id);
+      const result = this.db.run("DELETE FROM agents WHERE id = ?", id);
+      if (result.changes === 0) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
+    });
   }
 }
 

@@ -2,6 +2,21 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-22
+
+### Added
+- Shared agent management for administrators and regular users (same UI `AgentsTab` + unified APIs `GET/POST /api/v1/agents/manage`, `PATCH/DELETE /api/v1/agents/manage/:id`), with behavior differing only by permissions.
+- Regular users can create local and remote personal agents (remote selects a friend and an agent the friend can use), edit name/description/kind/default LLM/enabled/config, and delete their own agents.
+- User-created remote agents work in direct chat and group chat.
+- Personal agent deletion now removes dependent sessions, agent state and group memberships (self-managed agents) inside a transaction; shared system agents in use return `409 AGENT_IN_USE`.
+
+### Changed
+- Regular-user agent settings page now uses the same component and API as the admin page; shared agent personal overrides and custom instructions remain user-scoped.
+- Frontend shared `AgentsTab` component extracted to `apps/web/src/AgentsTab.tsx`; removed the separate `UserAgentsTab`.
+
+### Tests
+- Added `tests/phase10.integration.test.mjs` covering admin/user shared manage API permissions, provider ownership checks, elevated field rejection, user local/remote agent creation, single/group chat usage and deletion.
+
 ## [1.2.0] - 2026-12-22
 
 ### Added
@@ -73,6 +88,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.3.0]: https://github.com/lisheng76/nexus/releases/tag/v1.3.0
 [1.2.0]: https://github.com/lisheng76/nexus/releases/tag/v1.2.0
 [1.1.1]: https://github.com/lisheng76/nexus/releases/tag/v1.1.1
 [1.1.0]: https://github.com/lisheng76/nexus/releases/tag/v1.1.0

@@ -2,8 +2,8 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.2.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
-[![Tests](https://img.shields.io/badge/tests-10%2F10%20passing-1f9d6b)](tests)
+[![Version](https://img.shields.io/badge/version-1.3.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
 [![Port](https://img.shields.io/badge/default%20port-8091-blue)](apps/gateway/src/main.ts)
@@ -70,11 +70,12 @@ Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and
   - **Prime Agent**: Nexus materializes an isolated coding-agent directory under `data/agent-envs/prime-agent/<providerId>/` (`models.json` + `settings.json`) and runs Prime Agent with `PRIME_AGENT_CODING_AGENT_DIR`, making any OpenAI-compatible provider/model work. Sessions and runtime leases are isolated in that directory; orphan Nexus Prime Agent workers are cleaned up on gateway startup/before resume, and lease conflicts are retried once automatically.
 - **Remote agents**: create an agent with kind `remote`, pick a friend and one of the friend's usable agents; execution delegates to that friend agent's adapter/model/provider configuration
 - Built-in **`llm` (Universal LLM)** agent using the OpenAI-compatible adapter with the selected provider/model
-- **Per-user agent settings for regular users** (Settings › Agents):
-  - Regular users see only agents granted to them (agent internal config is not exposed) and can configure, per agent, a **default LLM** (system provider or their own personal provider/model; empty follows the agent default) and a **custom instruction** (up to 2000 chars)
-  - Stored per `user + agent` in the `user_agent_settings` table; **only effective for that user**, never changes the admin's shared agent config or other users
-  - Applied automatically in direct and group chat: the user's model override takes precedence over the agent default; custom instructions are appended to the OpenAI-compatible system prompt or to the CLI/Prime/generic prompt
-  - APIs: `GET /api/v1/agents/settings`, `PUT/DELETE /api/v1/agents/settings/:agentId`; grant and provider ownership are validated (using another user's personal provider is rejected)
+- **Shared agent management for admins and regular users (same UI/API, permissions differ)**:
+  - Unified APIs `GET/POST /api/v1/agents/manage`, `PATCH/DELETE /api/v1/agents/manage/:id`: admins manage all agents; regular users manage their own personal agents and configure granted shared agents
+  - Regular users get the same Settings › Agents interface as admins: create **local or remote personal agents** (remote picks a friend and their usable agent), choose default LLM, enable/disable, view config JSON, delete. User-created agents are forced to `scope=user` with `owner=self` and work in both direct and group chat (including user-created remote agents)
+  - Shared agents do not expose internal config; regular users can set a personal default LLM override from the table dropdown and a custom instruction (max 2000 chars) via the expanded personal settings panel, or reset
+  - Per-user settings are stored per `user + agent` in `user_agent_settings` (migration v6) via `GET /api/v1/agents/settings`, `PUT/DELETE /api/v1/agents/settings/:agentId`; grants and provider ownership are validated (other users' personal providers rejected)
+  - Applied automatically in direct and group chat: personal model override takes precedence; custom instructions are appended to the OpenAI-compatible system prompt or CLI/Prime/generic prompt
 
 ### Workspaces & Version Management
 - Isolated per-user workspace `data/workspaces/<userId>/` with traversal and symlink-escape protection
@@ -149,7 +150,7 @@ packages/
 plugins/            Built-in Cordis plugins (20 directories)
 examples/
   plugins/hello-nexus/  Example third-party plugin
-tests/              Phase 0–9 integration tests (10 test files)
+tests/              Phase 0–10 integration tests (11 test files)
 scripts/            Windows service launcher/guard example
 ```
 
@@ -264,7 +265,7 @@ All endpoints live under `/api/v1`; authenticate with the session cookie or `Aut
 | Auth | `POST /auth/login`, `POST /auth/register`, `POST /auth/logout`, `GET /auth/me`, `GET /auth/setup`, `GET/POST /auth/tokens`, `DELETE /auth/tokens/:id` |
 | Settings | `GET /settings`, `GET /settings/public`, `PUT /settings/profile`, `PUT /settings/preferences`, `PUT /admin/settings` |
 | Users/RBAC | `GET/POST /users`, `PATCH/DELETE /users/:id`, `GET/PUT /users/:id/agents`, `GET /admin/audit` |
-| Agents | `GET /agents`, `GET /agents/settings`, `PUT/DELETE /agents/settings/:agentId`, `GET/POST /admin/agents`, `PATCH/DELETE /admin/agents/:id`, `GET /friends/:userId/agents` |
+| Agents | `GET /agents`, `GET/POST /agents/manage`, `PATCH/DELETE /agents/manage/:id`, `GET /agents/settings`, `PUT/DELETE /agents/settings/:agentId`, `GET/POST /admin/agents`, `PATCH/DELETE /admin/agents/:id`, `GET /friends/:userId/agents` |
 | LLM providers | `GET/POST /providers`, `PATCH/DELETE /providers/:id`, `POST /providers/models`, `POST /providers/:id/test` |
 | Direct chat | `GET/POST /chat/sessions`, `GET/PATCH/DELETE /chat/sessions/:id`, `GET /chat/sessions/:id/events`, `POST /chat/sessions/:id/messages`, `POST /chat/sessions/:id/attachments`, `POST /chat/sessions/:id/abort`, `POST /chat/sessions/:id/fork` |
 | Group chat | `GET/POST /groups`, `GET/PATCH/DELETE /groups/:id`, `POST/DELETE /groups/:id/members`, `GET/POST /groups/:id/messages`, `GET /groups/:id/events`, `POST /groups/:id/abort`, `POST /groups/:id/attachments`, `POST /groups/:id/fork`, `GET /groups/:id/files`, `GET /groups/:id/files/raw` |
@@ -306,10 +307,10 @@ export default {
 ```bash
 pnpm typecheck     # TypeScript checks across the workspace
 pnpm build         # Vite frontend build + gateway check
-pnpm test          # 10 integration test files (phase 0–9)
+pnpm test          # 11 integration test files (phase 0–10)
 ```
 
-Tests use temporary data directories and local mocks. Coverage includes: gateway/auth/RBAC/plugins, streaming chat/attachments/adapters/isolation, friends/group chat/channels/providers/TTS/rollback/steer, third-party plugin install and persistence, provider default models and remote agents, group generated-file sync, workspace context/media file blocks, session/group fork, group mode switching, agent switching that carries conversation context, and per-user agent settings isolation.
+Tests use temporary data directories and local mocks. Coverage includes: gateway/auth/RBAC/plugins, streaming chat/attachments/adapters/isolation, friends/group chat/channels/providers/TTS/rollback/steer, third-party plugin install and persistence, provider default models and remote agents, group generated-file sync, workspace context/media file blocks, session/group fork, group mode switching, agent switching that carries conversation context, per-user agent settings isolation, and shared agent management with user-created local/remote agents in direct and group chat.
 
 ## Security Notes
 
@@ -321,6 +322,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.3.0 — 2026-12-22
+- Shared agent management UI (`AgentsTab`) and unified `/api/v1/agents/manage` APIs for both admins and regular users; behavior differs only by permissions
+- Regular users can create local/remote personal agents (remote via friend + friend's agent), edit name/default model/enable/disable/config/delete their own agents; shared agents support only personal model override and custom instructions
+- User-created remote agents work in direct and group chat; personal agent deletion now cleans related sessions, group memberships and state
+- Admin `/api/v1/admin/agents` remains compatible; per-user settings APIs unchanged
+- Added `tests/phase10.integration.test.mjs`; all 11 test files pass
 
 ### v1.2.0 — 2026-12-22
 - Regular users get Settings › Agents: per-user default LLM (system or personal provider) and custom instruction for granted agents, effective only for that user
