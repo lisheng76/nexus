@@ -110,6 +110,7 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetching, setFetching] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [rowStatus, setRowStatus] = useState<Record<string, string>>({});
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const load = useCallback(async () => {
     try { setProviders((await api<any>("/api/v1/providers")).providers || []); } catch (e) { setErr(errMessage(e)); }
@@ -152,7 +153,7 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
       if (editingId) body.providerId = editingId;
       const r = await api<any>("/api/v1/providers/models", { method: "POST", body: JSON.stringify(body) });
       if (!r.ok) {
-        setErr(`获取模型列表失败：${r.error || "未知错误"}`);
+        setErr(`连接测试失败：${r.error || "未知错误"}`);
         return;
       }
       const models: string[] = r.models || [];
@@ -162,8 +163,8 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
         models: models.join(", "),
         defaultModel: f.defaultModel && models.includes(f.defaultModel) ? f.defaultModel : (models[0] || ""),
       }));
-      setMsg(`已从供应商获取 ${models.length} 个模型，可在下拉列表中选择默认模型`);
-    } catch (e) { setErr(errMessage(e)); }
+      setMsg(`测试连接成功：获取到 ${models.length} 个模型，可在「默认模型」下拉列表中选择`);
+    } catch (e) { setErr(`连接测试失败：${errMessage(e)}`); }
     finally { setFetching(false); }
   }
 
@@ -202,15 +203,23 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
 
   async function refreshProviderModels(p: any) {
     setErr(""); setMsg("");
+    setRowStatus((s) => ({ ...s, [p.id]: "正在获取模型列表…" }));
     try {
       const r = await api<any>("/api/v1/providers/models", { method: "POST", body: JSON.stringify({ providerId: p.id }) });
-      if (!r.ok) { setErr(`获取模型列表失败：${r.error || "未知错误"}`); return; }
+      if (!r.ok) {
+        const m = `获取模型列表失败：${r.error || "未知错误"}`;
+        setErr(m); setRowStatus((s) => ({ ...s, [p.id]: m }));
+        return;
+      }
       const models: string[] = r.models || [];
       const defaultModel = p.defaultModel && models.includes(p.defaultModel) ? p.defaultModel : (models[0] || "");
       await api(`/api/v1/providers/${p.id}`, { method: "PATCH", body: JSON.stringify({ models, defaultModel }) });
-      setMsg(`已同步 ${models.length} 个模型${defaultModel ? `，默认模型：${defaultModel}` : ""}`);
+      const info = `已同步 ${models.length} 个模型${defaultModel ? `，默认模型：${defaultModel}` : ""}`;
+      setMsg(info); setRowStatus((s) => ({ ...s, [p.id]: info }));
       await load();
-    } catch (e) { setErr(errMessage(e)); }
+    } catch (e) {
+      const m = errMessage(e); setErr(m); setRowStatus((s) => ({ ...s, [p.id]: `刷新失败：${m}` }));
+    }
   }
 
   async function remove(id: string, name: string) {
@@ -219,10 +228,17 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
     try { await api(`/api/v1/providers/${id}`, { method: "DELETE" }); if (editingId === id) resetForm(); await load(); } catch (e) { setErr(errMessage(e)); }
   }
 
-  async function test(id: string) {
+  async function test(p: any) {
     setErr(""); setMsg("");
-    try { const r = await api<any>(`/api/v1/providers/${id}/test`, { method: "POST" }); setMsg(r.ok ? `连接成功，模型数 ${r.modelCount}` : `测试失败：${r.error}`); }
-    catch (e) { setErr(errMessage(e)); }
+    setRowStatus((s) => ({ ...s, [p.id]: "测试中…" }));
+    try {
+      const r = await api<any>(`/api/v1/providers/${p.id}/test`, { method: "POST" });
+      const info = r.ok ? `连接成功，模型数 ${r.modelCount}` : `测试失败：${r.error || "未知错误"}`;
+      setRowStatus((s) => ({ ...s, [p.id]: info }));
+      if (r.ok) setMsg(`「${p.name}」${info}`); else setErr(`「${p.name}」${info}`);
+    } catch (e) {
+      const m = errMessage(e); setErr(m); setRowStatus((s) => ({ ...s, [p.id]: `测试失败：${m}` }));
+    }
   }
 
   return (
@@ -244,12 +260,12 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
             </select>
           </label>
           <div className="form-actions">
-            <button type="button" onClick={() => void fetchModels()} disabled={fetching || !form.baseUrl.trim()}>{fetching ? "获取中…" : "获取模型列表"}</button>
+            <button type="button" onClick={() => void fetchModels()} disabled={fetching || !form.baseUrl.trim()}>{fetching ? "测试中…" : "测试连接并获取模型"}</button>
             {editingId && <button type="button" onClick={resetForm}>取消编辑</button>}
             <button className="primary" type="submit" disabled={busy}>{busy ? "保存中…" : editingId ? "保存修改" : "保存供应商"}</button>
           </div>
         </form>
-        <p className="muted small">填写 Base URL 与 API Key 后点击「获取模型列表」，即可在「默认模型」下拉列表中选择该供应商默认使用的模型；Agent 列表中也可以为每个 Agent 单独选择大模型。</p>
+        <p className="muted small">填写 Base URL 与 API Key 后点击「测试连接并获取模型」，即可在「默认模型」下拉列表中选择该供应商默认使用的模型；Agent 列表中也可以为每个 Agent 单独选择大模型。</p>
       </section>
       <section className="card">
         <h3>供应商列表（{providers.length}）</h3>
@@ -275,8 +291,9 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
                   <td className="actions">
                     {canManage(p) && <button className="small-btn" type="button" onClick={() => void refreshProviderModels(p)}>刷新模型</button>}
                     {canManage(p) && <button className="small-btn" type="button" onClick={() => startEdit(p)}>编辑</button>}
-                    {canManage(p) && <button className="small-btn" type="button" onClick={() => void test(p.id)}>测试</button>}
+                    {canManage(p) && <button className="small-btn" type="button" onClick={() => void test(p)}>测试</button>}
                     {canManage(p) && <button className="danger small-btn" type="button" onClick={() => void remove(p.id, p.name)}>删除</button>}
+                    {rowStatus[p.id] && <span className="muted small" style={{ flexBasis: "100%" }}>{rowStatus[p.id]}</span>}
                   </td>
                 </tr>
               );

@@ -212,6 +212,8 @@ function llmEnv(cfg: Record<string, unknown>): Record<string, string> {
   // Common OpenAI-compatible CLI conventions; only set when a provider was explicitly selected for the agent.
   if (llm.baseUrl) out.OPENAI_BASE_URL = String(llm.baseUrl);
   if (llm.apiKey) out.OPENAI_API_KEY = String(llm.apiKey);
+  const primeDir = (cfg as any).primeAgentDir;
+  if (typeof primeDir === "string" && primeDir) out.PRIME_AGENT_CODING_AGENT_DIR = primeDir;
   return out;
 }
 
@@ -411,6 +413,7 @@ async function runPrimeAgent(input: AgentRunInput, col: ProcCollector, cfg: Reco
   const command = String(cfg.command || "prime-agent");
   const args = ["--mode", "json", "--offline"];
   if (col.sessionId) args.push("--resume", col.sessionId);
+  if (typeof cfg.provider === "string" && cfg.provider) args.push("--provider", cfg.provider);
   if (typeof cfg.model === "string" && cfg.model) args.push("--model", cfg.model);
   const parser = makeGenericEventParser((e) => handleEvent(input, col, e));
   return await runStreamingProcess(input, col, {

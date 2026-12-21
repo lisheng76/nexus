@@ -65,6 +65,7 @@ export interface ProviderRunConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  models: string[];
 }
 
 export class ProvidersService extends Service {
@@ -220,6 +221,7 @@ export class ProvidersService extends Service {
       baseUrl: p.baseUrl,
       apiKey: this.decryptKey(row.api_key_encrypted),
       model,
+      models: p.models,
     };
   }
 

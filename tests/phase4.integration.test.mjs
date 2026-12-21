@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import net from "node:net";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -73,6 +74,31 @@ test("LLM providers default model + agent default LLM used in chat and group cha
   const port = await freePort();
   const dataDir = await mkdtemp(join(tmpdir(), "nexus-phase4-"));
   const base = `http://127.0.0.1:${port}`;
+  // Fake prime-agent CLI that reports the provider config Nexus materialized for it.
+  const primeBin = await mkdtemp(join(tmpdir(), "nexus-primebin-"));
+  const fakePrime = join(primeBin, "fake-prime.mjs");
+  writeFileSync(fakePrime, `
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { input += c; });
+process.stdin.on("end", () => {
+  const args = process.argv.slice(2);
+  const pick = (flag) => { const i = args.indexOf(flag); return i >= 0 ? (args[i + 1] || "") : ""; };
+  const dir = process.env.PRIME_AGENT_CODING_AGENT_DIR || "";
+  let info = { name: "", baseUrl: "", key: "", first: "", count: 0 };
+  try {
+    const mj = JSON.parse(readFileSync(join(dir, "models.json"), "utf8"));
+    const p = mj.providers && mj.providers.nexus;
+    if (p) info = { name: p.name || "", baseUrl: p.baseUrl || "", key: p.apiKey ? "key-ok" : "no-key", first: (p.models && p.models[0] && p.models[0].id) || "", count: (p.models || []).length };
+  } catch {}
+  console.log(JSON.stringify({ type: "session", version: 3, id: "prime-fake-session" }));
+  const text = "PRIME:" + info.name + ":" + pick("--provider") + ":" + pick("--model") + ":" + info.first + ":" + info.baseUrl + ":" + info.key + ":" + info.count + ":" + input.trim();
+  console.log(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: text } }));
+});
+`);
+  writeFileSync(join(primeBin, "prime-agent.cmd"), `@echo off\r\n"${process.execPath}" "${fakePrime}" %*\r\n`);
   const child = spawn(process.execPath, ["--import", "tsx", "apps/gateway/src/main.ts"], {
     cwd: repoRoot,
     env: {
@@ -82,6 +108,7 @@ test("LLM providers default model + agent default LLM used in chat and group cha
       NEXUS_DATA_DIR: dataDir,
       NEXUS_ADMIN_USER: "admin",
       NEXUS_ADMIN_PASSWORD: "admin12345",
+      PATH: `${primeBin}${delimiter}${process.env.PATH || ""}`,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -92,6 +119,7 @@ test("LLM providers default model + agent default LLM used in chat and group cha
     await new Promise((r) => mock.close(r));
     await sleep(300);
     await rm(dataDir, { recursive: true, force: true });
+    await rm(primeBin, { recursive: true, force: true });
   });
   await waitFor(`${base}/api/v1/health`);
 
@@ -175,7 +203,13 @@ test("LLM providers default model + agent default LLM used in chat and group cha
   });
   assert.equal(cliAgent.status, 201);
 
-  assert.equal((await admin.api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["mock-llm", "model-echo", "llm"] })).status, 200);
+  const primeAgent = await admin.api("POST", "/api/v1/admin/agents", {
+    id: "prime-model", name: "Prime Model Agent", kind: "local", scope: "system",
+    config: { adapter: "prime-agent", command: "prime-agent", llmProviderId: providerId, llmModel: "model-c" },
+  });
+  assert.equal(primeAgent.status, 201);
+
+  assert.equal((await admin.api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["mock-llm", "model-echo", "llm", "prime-model"] })).status, 200);
 
   // 8) Chat uses the agent's selected provider/model (baseUrl/key/model all from provider).
   const sess = await alice.api("POST", "/api/v1/chat/sessions", { agentId: "mock-llm" });
@@ -250,4 +284,24 @@ test("LLM providers default model + agent default LLM used in chat and group cha
   }
   assert.ok(cliAssistant && cliAssistant.status === "done", `cli agent failed: ${JSON.stringify(cliAssistant)}`);
   assert.equal(cliAssistant.content.find((b) => b.type === "text").text.trim(), `GEN:model-c:${mockBase}:${mockBase}:model-c:hi`);
+
+  // 12) Prime Agent gets a materialized coding-agent dir (models.json/settings + env + --provider/--model).
+  const primeSess = await alice.api("POST", "/api/v1/chat/sessions", { agentId: "prime-model" });
+  assert.equal(primeSess.status, 201);
+  const primeSid = primeSess.data.session.id;
+  assert.equal((await alice.api("POST", `/api/v1/chat/sessions/${primeSid}/messages`, { content: "hello prime" })).status, 201);
+  let primeAssistant = null;
+  for (let i = 0; i < 80; i++) {
+    await sleep(200);
+    const d = (await alice.api("GET", `/api/v1/chat/sessions/${primeSid}`)).data;
+    if (!d.running) {
+      primeAssistant = d.messages.filter((m) => m.role === "assistant").at(-1);
+      if (primeAssistant && ["done", "error"].includes(primeAssistant.status)) break;
+    }
+  }
+  assert.ok(primeAssistant && primeAssistant.status === "done", `prime agent failed: ${JSON.stringify(primeAssistant)}`);
+  assert.equal(
+    primeAssistant.content.find((b) => b.type === "text").text.trim(),
+    `PRIME:nexus:nexus:model-c:model-a:${mockBase}:key-ok:3:hello prime`,
+  );
 });

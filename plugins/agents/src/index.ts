@@ -1,3 +1,6 @@
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { AgentDefinition, UserPublic } from "@nexus/contracts";
 import {
@@ -34,7 +37,7 @@ interface ProviderInfo {
 }
 interface ProvidersLike {
   getProviderById(id: string): ProviderInfo | null;
-  resolveRunConfig(providerId: string, modelOverride?: string): { providerId: string; providerName: string; baseUrl: string; apiKey: string; model: string } | null;
+  resolveRunConfig(providerId: string, modelOverride?: string): { providerId: string; providerName: string; baseUrl: string; apiKey: string; model: string; models: string[] } | null;
 }
 
 function rowToAgent(r: any): AgentDefinition {
@@ -157,6 +160,56 @@ export class AgentsService extends Service {
     }
   }
 
+  /** Materialize a Prime Agent coding-agent dir that advertises the selected Nexus LLM provider. */
+  private preparePrimeAgentEnv(resolved: { providerId: string; baseUrl: string; apiKey: string; model: string; models: string[] }): string {
+    const baseDir = process.env.PRIME_AGENT_BASE_DIR || join(homedir(), ".prime", "agent");
+    const safeId = resolved.providerId.replace(/[^a-zA-Z0-9_.-]/g, "_");
+    const target = join(this.db.dataDir, "agent-envs", "prime-agent", safeId);
+    mkdirSync(target, { recursive: true });
+    if (existsSync(baseDir)) {
+      for (const ent of readdirSync(baseDir)) {
+        if (ent === "models.json" || ent === "settings.json" || ent === "auth.json") continue;
+        const src = join(baseDir, ent);
+        const dst = join(target, ent);
+        if (existsSync(dst)) continue;
+        try {
+          if (statSync(src).isDirectory()) symlinkSync(src, dst, "junction");
+          else copyFileSync(src, dst);
+        } catch { /* best-effort mirror of kernel/harness dirs */ }
+      }
+    }
+    for (const d of ["sessions", "session-artifacts", "session-leases", "harness"]) {
+      try { mkdirSync(join(target, d), { recursive: true }); } catch { /* ignore */ }
+    }
+    const modelIds = Array.from(new Set([...(resolved.models || []), resolved.model].filter(Boolean)));
+    const modelsJson = {
+      providers: {
+        nexus: {
+          name: "nexus",
+          baseUrl: resolved.baseUrl,
+          api: "openai-completions",
+          apiKey: resolved.apiKey,
+          models: modelIds.map((id) => ({ id, name: id, contextWindow: 128000, maxTokens: 32000, input: ["text"] })),
+        },
+      },
+    };
+    writeFileSync(join(target, "models.json"), JSON.stringify(modelsJson, null, 2), "utf8");
+    let settings: Record<string, unknown> = {};
+    const baseSettings = join(baseDir, "settings.json");
+    if (existsSync(baseSettings)) {
+      try { settings = JSON.parse(readFileSync(baseSettings, "utf8")); } catch { settings = {}; }
+    }
+    settings.defaultProvider = "nexus";
+    settings.defaultModel = resolved.model;
+    writeFileSync(join(target, "settings.json"), JSON.stringify(settings, null, 2), "utf8");
+    const baseAuth = join(baseDir, "auth.json");
+    try {
+      if (existsSync(baseAuth)) copyFileSync(baseAuth, join(target, "auth.json"));
+      else writeFileSync(join(target, "auth.json"), "{}", "utf8");
+    } catch { /* ignore */ }
+    return target;
+  }
+
   async run(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult> {
     const cfg = { ...(agent.config || {}) } as Record<string, unknown>;
     const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
@@ -181,6 +234,14 @@ export class AgentsService extends Service {
       if (adapter === "openai") {
         cfg.baseUrl = resolved.baseUrl;
         cfg.apiKey = resolved.apiKey;
+      }
+      if (adapter === "prime-agent") {
+        try {
+          cfg.primeAgentDir = this.preparePrimeAgentEnv(resolved);
+          cfg.provider = "nexus";
+        } catch (e) {
+          return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: `准备 Prime Agent 模型配置失败：${String((e as Error)?.message || e)}` };
+        }
       }
       return await runAgentAdapter({ ...agent, config: cfg }, input);
     }

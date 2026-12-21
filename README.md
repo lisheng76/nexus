@@ -25,6 +25,8 @@ Cordis-based multi-agent, multi-user workspace and chat platform.
   - Providers form: after entering Base URL + API Key, `获取模型列表` calls `POST /api/v1/providers/models` (uses the entered or stored key) and fills the `默认模型` dropdown; providers store `defaultModel`, can be edited and can refresh models inline.
   - Agents list: each agent has a `默认大模型` dropdown grouping system/personal providers and their models (stored as `config.llmProviderId` + `config.llmModel`); the create form supports it too.
   - At runtime (`AgentsService.run`) the selected provider's Base URL, decrypted API key and model are injected for the OpenAI-compatible adapter, and model + `NEXUS_LLM_*` / `OPENAI_*` env vars + `{{model}}` placeholder for CLI/generic adapters. Both single chat and group chat use the same resolved model.
+  - Prime Agent: Nexus materializes an isolated coding-agent dir under `data/agent-envs/prime-agent/<providerId>/` with a generated `models.json` (provider `nexus`, Base URL, API key, model list) and `PRIME_AGENT_CODING_AGENT_DIR`, and runs `prime-agent --provider nexus --model <selected model>`, so any added OpenAI-compatible provider/model works in Prime Agent chat and group chat.
+  - Provider `测试` / `刷新模型` buttons show connection results inline in the provider row as well as in the top banner; the add/edit form has `测试连接并获取模型`.
   - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
 
 ## Phase 2 (completed)
