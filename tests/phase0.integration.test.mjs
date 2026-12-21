@@ -81,7 +81,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   const health = await api("GET", "/api/v1/health", undefined, { cookie: false });
   assert.equal(health.status, 200);
   assert.equal(health.data.name, "nexus");
-  assert.equal(health.data.phase, 0);
+  assert.equal(health.data.phase, 1);
 
   const setup = await api("GET", "/api/v1/auth/setup", undefined, { cookie: false });
   assert.equal(setup.data.needsSetup, false);

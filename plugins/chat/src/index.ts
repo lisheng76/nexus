@@ -1,9 +1,518 @@
-import type { Context } from "@deepseek-ai/cordis";
+import { Context, Service } from "@deepseek-ai/cordis";
+import type { AgentDefinition, UserPublic } from "@nexus/contracts";
+import {
+  HttpError,
+  asString,
+  isRecord,
+  newId,
+  nowIso,
+  type HttpServer,
+  type RouteContext,
+} from "@nexus/core";
+import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
+import type { FilesService } from "@nexus/plugin-files";
+import type { AgentsService } from "@nexus/plugin-agents";
+import type { AgentHistoryMessage, AgentStreamEvent } from "@nexus/plugin-agents/adapters";
 
-// Chat — Chat sessions, messages, streaming and steering (Phase 1)
-export default {
-  name: "@nexus/plugin-chat",
-  apply(_ctx: Context) {
-    // Phase 1: implemented in a later milestone.
-  },
-};
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    chat: ChatService;
+  }
+}
+
+interface AuthLike {
+  requireUser(rc: RouteContext): Promise<UserPublic>;
+}
+interface RbacLike {
+  canUseAgent(user: UserPublic, agentId: string): boolean;
+}
+
+type ContentBlock =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string }
+  | { type: "file"; id: string; name: string; mime: string; size: number; path: string }
+  | { type: "toolCall"; id: string; name: string; args: unknown; output?: string; isError?: boolean };
+
+interface ActiveRun {
+  runId: string;
+  controller: AbortController;
+  messageId: string;
+  agentId: string;
+  seq: number;
+}
+
+const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+
+function parseBlocks(s: string | null | undefined): ContentBlock[] {
+  try {
+    const v = JSON.parse(s || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+function messageText(content: ContentBlock[]): string {
+  return content
+    .map((b) => {
+      if (!b) return "";
+      if (b.type === "text") return b.text || "";
+      if (b.type === "thinking") return b.thinking || "";
+      if (b.type === "file") return `[附件: ${b.name} (${b.path})]`;
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function rowToMessage(r: any) {
+  return {
+    id: String(r.id),
+    sessionId: String(r.session_id),
+    role: String(r.role),
+    content: parseBlocks(r.content_json),
+    status: String(r.status || "done"),
+    error: r.error ?? null,
+    agentId: r.agent_id ?? null,
+    nativeSessionId: r.native_session_id ?? null,
+    snapshotId: r.snapshot_id ?? null,
+    runId: r.run_id ?? null,
+    createdAt: String(r.created_at),
+  };
+}
+
+function rowToSession(r: any) {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    title: String(r.title || "新会话"),
+    agentId: String(r.agent_id),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export class ChatService extends Service {
+  static inject = ["db", "http", "auth", "rbac", "agents", "files"] as string[];
+  private activeRuns = new Map<string, ActiveRun>();
+  private subscribers = new Map<string, Set<any>>();
+
+  constructor(ctx: Context) {
+    super(ctx, "chat");
+    const http = ctx.http as HttpServer;
+
+    http.get("/api/v1/chat/sessions", async (rc) => {
+      const user = await this.requireUser(rc);
+      const rows = this.db.all<any>(
+        "SELECT s.*, a.name AS agent_name FROM chat_sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.user_id = ? ORDER BY s.updated_at DESC",
+        user.id,
+      );
+      rc.sendJson(200, {
+        sessions: rows.map((r) => ({ ...rowToSession(r), agentName: r.agent_name || r.agent_id, running: this.activeRuns.has(String(r.id)) })),
+      });
+    });
+
+    http.post("/api/v1/chat/sessions", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const agentId = asString(body.agentId, "agentId", { min: 1, max: 100 });
+      const agent = this.agents.getAgent(agentId);
+      if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+      const title = body.title === undefined || body.title === "" ? "新会话" : asString(body.title, "title", { max: 120 });
+      const id = newId("cht");
+      const now = nowIso();
+      this.db.run("INSERT INTO chat_sessions (id, user_id, title, agent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", id, user.id, title, agentId, now, now);
+      rc.sendJson(201, { session: this.getSessionForUser(id, user.id) });
+    });
+
+    http.get("/api/v1/chat/sessions/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      const messages = this.listMessages(rc.params.id, user.id);
+      rc.sendJson(200, { session, messages, running: this.activeRuns.has(session.id) });
+    });
+
+    http.patch("/api/v1/chat/sessions/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      if (body.title !== undefined) {
+        const title = asString(body.title, "title", { min: 1, max: 120 });
+        this.db.run("UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?", title, nowIso(), session.id, user.id);
+      }
+      rc.sendJson(200, { session: this.getSessionForUser(session.id, user.id) });
+    });
+
+    http.delete("/api/v1/chat/sessions/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      this.abortRun(session.id);
+      this.db.run("DELETE FROM chat_sessions WHERE id = ? AND user_id = ?", session.id, user.id);
+      rc.sendNoContent();
+    });
+
+    http.get("/api/v1/chat/sessions/:id/messages", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      rc.sendJson(200, { messages: this.listMessages(session.id, user.id), running: this.activeRuns.has(session.id) });
+    });
+
+    http.post("/api/v1/chat/sessions/:id/abort", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      const aborted = this.abortRun(session.id);
+      rc.sendJson(200, { ok: true, aborted });
+    });
+
+    http.post("/api/v1/chat/sessions/:id/attachments", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const originalName = asString(body.name, "name", { min: 1, max: 200 });
+      const safeName = originalName.replace(/\\/g, "/").split("/").pop()!.replace(/[\0<>:"|?*]/g, "_") || "file.bin";
+      const mime = typeof body.mime === "string" && body.mime ? body.mime.slice(0, 120) : "application/octet-stream";
+      if (typeof body.dataBase64 !== "string") throw new HttpError(400, "VALIDATION_ERROR", "dataBase64 is required");
+      const rawB64 = body.dataBase64.replace(/^data:[^,]*,/, "");
+      const buf = Buffer.from(rawB64, "base64");
+      if (buf.length > MAX_ATTACHMENT_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "Attachment exceeds 32MB limit");
+      const relPath = `uploads/${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeName}`;
+      await this.files.saveUpload(user.id, relPath, buf);
+      const id = newId("att");
+      const now = nowIso();
+      this.db.run(
+        "INSERT INTO chat_attachments (id, user_id, session_id, message_id, name, mime, size, path, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)",
+        id, user.id, session.id, originalName, mime, buf.length, relPath, now,
+      );
+      rc.sendJson(201, { attachment: { id, name: originalName, mime, size: buf.length, path: relPath, createdAt: now } });
+    });
+
+    http.post("/api/v1/chat/sessions/:id/messages", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const text = typeof body.content === "string" ? body.content : "";
+      const attachmentIds: string[] = Array.isArray(body.attachmentIds) ? body.attachmentIds.filter((x: unknown): x is string => typeof x === "string") : [];
+      const blocks: ContentBlock[] = [];
+      if (text.trim()) blocks.push({ type: "text", text });
+      for (const attId of attachmentIds) {
+        const att = this.db.get<any>("SELECT * FROM chat_attachments WHERE id = ? AND session_id = ? AND user_id = ?", attId, session.id, user.id);
+        if (!att) throw new HttpError(400, "UNKNOWN_ATTACHMENT", `Attachment not found: ${attId}`);
+        if (!blocks.some((b) => b.type === "file" && b.id === attId)) {
+          blocks.push({ type: "file", id: String(att.id), name: String(att.name), mime: String(att.mime), size: Number(att.size), path: String(att.path) });
+        }
+      }
+      if (!blocks.length) throw new HttpError(400, "VALIDATION_ERROR", "content or attachmentIds is required");
+      const agent = this.agents.getAgent(session.agentId);
+      if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Session agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, session.agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+
+      const msgId = newId("msg");
+      const now = nowIso();
+      const queued = this.activeRuns.has(session.id);
+      this.db.transaction(() => {
+        this.db.run(
+          "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?, ?)",
+          msgId, session.id, user.id, JSON.stringify(blocks), queued ? "queued" : "sent", session.agentId, now,
+        );
+        for (const b of blocks) {
+          if (b.type === "file") this.db.run("UPDATE chat_attachments SET message_id = ? WHERE id = ?", msgId, b.id);
+        }
+        const existing = this.db.get<any>("SELECT COUNT(*) AS c FROM chat_messages WHERE session_id = ? AND role = 'user'", session.id);
+        const titleRow = this.db.get<any>("SELECT title FROM chat_sessions WHERE id = ?", session.id);
+        if (Number(existing?.c || 0) <= 1 && (!titleRow?.title || titleRow.title === "新会话")) {
+          const t = text.trim().replace(/\s+/g, " ").slice(0, 40) || "新会话";
+          this.db.run("UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?", t, now, session.id);
+        } else {
+          this.db.run("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", now, session.id);
+        }
+      });
+      const message = rowToMessage(this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", msgId));
+      if (queued) {
+        this.emitEvent(session.id, this.activeRuns.get(session.id)?.runId || "queue", "queued", { message });
+        rc.sendJson(202, { message, queued: true });
+        return;
+      }
+      const runId = newId("run");
+      const controller = new AbortController();
+      this.activeRuns.set(session.id, { runId, controller, messageId: "", agentId: session.agentId, seq: 0 });
+      void this.executeRun(session.id, user, session.agentId, msgId, runId, controller);
+      rc.sendJson(201, { message, queued: false, runId });
+    });
+
+    http.get("/api/v1/chat/sessions/:id/events", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      const res = rc.res;
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      });
+      res.write("retry: 2000\n\n");
+      const sinceRaw = Number(rc.query.get("since") || rc.req.headers["last-event-id"] || 0);
+      const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : 0;
+      if (since > 0) {
+        const past = this.db.all<any>("SELECT id, type, payload_json FROM chat_events WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT 2000", session.id, since);
+        for (const row of past) {
+          try {
+            res.write(`id: ${row.id}\ndata: ${JSON.stringify({ type: row.type, ...JSON.parse(row.payload_json) })}\n\n`);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      res.write(`data: ${JSON.stringify({ type: "hello", sessionId: session.id, running: this.activeRuns.has(session.id) })}\n\n`);
+      let set = this.subscribers.get(session.id);
+      if (!set) {
+        set = new Set();
+        this.subscribers.set(session.id, set);
+      }
+      set.add(res);
+      const heartbeat = setInterval(() => {
+        try {
+          res.write(`: ping ${Date.now()}\n\n`);
+        } catch {
+          /* ignore */
+        }
+      }, 15000);
+      if (heartbeat.unref) heartbeat.unref();
+      const cleanup = () => {
+        clearInterval(heartbeat);
+        const s = this.subscribers.get(session.id);
+        if (s) {
+          s.delete(res);
+          if (!s.size) this.subscribers.delete(session.id);
+        }
+      };
+      rc.req.on("close", cleanup);
+      res.on("close", cleanup);
+      res.on("error", cleanup);
+    });
+  }
+
+  private get db(): SqliteDatabase {
+    return this.ctx.db as SqliteDatabase;
+  }
+  private get files(): FilesService {
+    return (this.ctx as any).files as FilesService;
+  }
+  private get agents(): AgentsService {
+    return (this.ctx as any).agents as AgentsService;
+  }
+  private get rbac(): RbacLike {
+    return (this.ctx as any).rbac as RbacLike;
+  }
+  private async requireUser(rc: RouteContext): Promise<UserPublic> {
+    return await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+  }
+
+  getSessionForUser(id: string, userId: string): any {
+    const row = this.db.get<any>(
+      "SELECT s.*, a.name AS agent_name FROM chat_sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.id = ? AND s.user_id = ?",
+      id, userId,
+    );
+    if (!row) throw new HttpError(404, "SESSION_NOT_FOUND", "Chat session not found");
+    return { ...rowToSession(row), agentName: row.agent_name || row.agent_id, running: this.activeRuns.has(String(row.id)) };
+  }
+
+  listMessages(sessionId: string, userId: string): any[] {
+    this.getSessionForUser(sessionId, userId);
+    return this.db.all<any>("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC", sessionId).map(rowToMessage);
+  }
+
+  private emitEvent(sessionId: string, runId: string, type: string, payload: Record<string, unknown>): void {
+    const now = nowIso();
+    const active = this.activeRuns.get(sessionId);
+    const seq = active && active.runId === runId ? ++active.seq : 0;
+    let eventId = 0;
+    try {
+      const result = this.db.run(
+        "INSERT INTO chat_events (session_id, run_id, seq, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        sessionId, runId, seq, type, JSON.stringify(payload), now,
+      );
+      eventId = result.lastInsertRowid;
+    } catch {
+      /* ignore event log failure */
+    }
+    const set = this.subscribers.get(sessionId);
+    if (!set || !set.size) return;
+    const frame = `${eventId ? `id: ${eventId}\n` : ""}data: ${JSON.stringify({ type, ...payload })}\n\n`;
+    for (const res of set) {
+      try {
+        res.write(frame);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  abortRun(sessionId: string): boolean {
+    const run = this.activeRuns.get(sessionId);
+    if (!run) return false;
+    try {
+      run.controller.abort();
+    } catch {
+      /* ignore */
+    }
+    return true;
+  }
+
+  private buildPrompt(blocks: ContentBlock[]): string {
+    const text = blocks.filter((b) => b.type === "text").map((b) => (b as any).text).join("\n").trim();
+    const files = blocks.filter((b) => b.type === "file") as Array<Extract<ContentBlock, { type: "file" }>>;
+    if (!files.length) return text;
+    const lines = files.map((f) => `- ${f.path} (${f.mime}, ${f.size} bytes) 用户上传的附件：${f.name}`);
+    return `${text ? text + "\n\n" : ""}[附件]\n${lines.join("\n")}`;
+  }
+
+  private buildHistory(sessionId: string, excludeMessageId: string): AgentHistoryMessage[] {
+    const rows = this.db.all<any>(
+      "SELECT * FROM chat_messages WHERE session_id = ? AND id != ? AND status IN ('done','error') ORDER BY created_at ASC, rowid ASC",
+      sessionId, excludeMessageId,
+    );
+    const out: AgentHistoryMessage[] = [];
+    for (const r of rows) {
+      if (r.role !== "user" && r.role !== "assistant") continue;
+      const text = messageText(parseBlocks(r.content_json)).trim();
+      if (!text) continue;
+      out.push({ role: r.role, content: text });
+    }
+    return out.slice(-40);
+  }
+
+  private async executeRun(sessionId: string, user: UserPublic, agentId: string, userMessageId: string, runId: string, controller: AbortController): Promise<void> {
+    const assistantId = newId("msg");
+    const now = nowIso();
+    try {
+      const sessionRow = this.db.get<any>("SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?", sessionId, user.id);
+      if (!sessionRow) throw new Error("Session not found");
+      const agent = this.agents.getAgent(agentId);
+      if (!agent || !agent.enabled) throw new Error("Agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, agentId)) throw new Error("Agent is not authorized for this user");
+      const userMsg = this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", userMessageId);
+      const blocks = parseBlocks(userMsg?.content_json);
+      const prompt = this.buildPrompt(blocks);
+      const history = this.buildHistory(sessionId, userMessageId);
+      const stateRow = this.db.get<any>("SELECT native_session_id FROM chat_agent_state WHERE session_id = ? AND agent_id = ?", sessionId, agentId);
+      const nativeSessionId = stateRow?.native_session_id ?? null;
+
+      this.db.run(
+        "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, run_id, created_at) VALUES (?, ?, ?, 'assistant', '[]', 'streaming', ?, ?, ?)",
+        assistantId, sessionId, user.id, agentId, runId, now,
+      );
+      this.db.run("UPDATE chat_messages SET status = 'sent' WHERE id = ? AND status = 'queued'", userMessageId);
+      this.emitEvent(sessionId, runId, "run_start", { runId, sessionId, userMessageId, assistantMessageId: assistantId, agentId });
+
+      let snapshotId: string | null = null;
+      try {
+        const snap = await this.files.createSnapshot(user.id, `before ${assistantId}`);
+        snapshotId = snap.id;
+        this.db.run("UPDATE chat_messages SET snapshot_id = ? WHERE id = ?", snapshotId, assistantId);
+      } catch {
+        /* snapshot failure should not block chat */
+      }
+
+      let thinking = "";
+      let text = "";
+      const tools = new Map<string, { id: string; name: string; args: unknown; output?: string; isError?: boolean }>();
+      const onEvent = (ev: AgentStreamEvent) => {
+        if (ev.type === "session") {
+          this.db.run(
+            "INSERT INTO chat_agent_state (session_id, agent_id, native_session_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(session_id, agent_id) DO UPDATE SET native_session_id = excluded.native_session_id, updated_at = excluded.updated_at",
+            sessionId, agentId, ev.nativeSessionId, nowIso(),
+          );
+          this.emitEvent(sessionId, runId, "session", { messageId: assistantId, nativeSessionId: ev.nativeSessionId });
+        } else if (ev.type === "thinking_delta") {
+          thinking += ev.delta;
+          this.emitEvent(sessionId, runId, "thinking_delta", { messageId: assistantId, delta: ev.delta });
+        } else if (ev.type === "text_delta") {
+          text += ev.delta;
+          this.emitEvent(sessionId, runId, "text_delta", { messageId: assistantId, delta: ev.delta });
+        } else if (ev.type === "tool_start") {
+          tools.set(ev.id, { id: ev.id, name: ev.name, args: ev.args });
+          this.emitEvent(sessionId, runId, "tool_start", { messageId: assistantId, id: ev.id, name: ev.name, args: ev.args });
+        } else if (ev.type === "tool_end") {
+          const t = tools.get(ev.id) || { id: ev.id, name: ev.name, args: {} };
+          t.output = ev.output;
+          t.isError = ev.isError;
+          tools.set(ev.id, t);
+          this.emitEvent(sessionId, runId, "tool_end", { messageId: assistantId, id: ev.id, name: t.name || ev.name, output: ev.output, isError: ev.isError });
+        }
+      };
+
+      const result = await this.agents.run(agent, {
+        prompt,
+        cwd: this.files.workspaceRoot(user.id),
+        nativeSessionId,
+        history,
+        signal: controller.signal,
+        onEvent,
+      });
+
+      if (result.nativeSessionId) {
+        this.db.run(
+          "INSERT INTO chat_agent_state (session_id, agent_id, native_session_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(session_id, agent_id) DO UPDATE SET native_session_id = excluded.native_session_id, updated_at = excluded.updated_at",
+          sessionId, agentId, result.nativeSessionId, nowIso(),
+        );
+      }
+      const content: ContentBlock[] = [];
+      if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });
+      if (result.text) content.push({ type: "text", text: result.text });
+      for (const t of tools.values()) content.push({ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError });
+      const status = result.stopReason === "stop" ? "done" : result.stopReason === "aborted" ? "aborted" : "error";
+      const error = result.stopReason === "error" ? result.error || "智能体执行失败" : null;
+      this.db.run(
+        "UPDATE chat_messages SET content_json = ?, status = ?, error = ?, native_session_id = ?, snapshot_id = COALESCE(snapshot_id, ?) WHERE id = ?",
+        JSON.stringify(content), status, error, result.nativeSessionId || nativeSessionId || null, snapshotId, assistantId,
+      );
+      this.db.run("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", nowIso(), sessionId);
+      const finalMessage = rowToMessage(this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", assistantId));
+      this.emitEvent(sessionId, runId, "message", { message: finalMessage });
+      this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status, error });
+    } catch (err) {
+      const message = String((err as Error)?.message || err);
+      const existing = this.db.get<any>("SELECT id FROM chat_messages WHERE id = ?", assistantId);
+      if (!existing) {
+        try {
+          this.db.run(
+            "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, error, agent_id, run_id, created_at) VALUES (?, ?, ?, 'assistant', '[]', 'error', ?, ?, ?, ?)",
+            assistantId, sessionId, user.id, message, agentId, runId, nowIso(),
+          );
+        } catch {
+          /* ignore */
+        }
+      } else {
+        this.db.run("UPDATE chat_messages SET status = 'error', error = ? WHERE id = ?", message, assistantId);
+      }
+      this.emitEvent(sessionId, runId, "error", { messageId: assistantId, error: message });
+      this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status: "error", error: message });
+    } finally {
+      const active = this.activeRuns.get(sessionId);
+      if (active && active.runId === runId) this.activeRuns.delete(sessionId);
+      this.maybeStartNextQueued(sessionId, user);
+    }
+  }
+
+  private maybeStartNextQueued(sessionId: string, user: UserPublic): void {
+    if (this.activeRuns.has(sessionId)) return;
+    const next = this.db.get<any>(
+      "SELECT * FROM chat_messages WHERE session_id = ? AND role = 'user' AND status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1",
+      sessionId,
+    );
+    if (!next) return;
+    const sessionRow = this.db.get<any>("SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?", sessionId, user.id);
+    if (!sessionRow) return;
+    const runId = newId("run");
+    const controller = new AbortController();
+    this.activeRuns.set(sessionId, { runId, controller, messageId: "", agentId: String(sessionRow.agent_id), seq: 0 });
+    void this.executeRun(sessionId, user, String(sessionRow.agent_id), String(next.id), runId, controller);
+  }
+}
+
+export default ChatService;

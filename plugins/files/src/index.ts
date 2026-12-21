@@ -1,9 +1,346 @@
-import type { Context } from "@deepseek-ai/cordis";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { Context, Service } from "@deepseek-ai/cordis";
+import type { UserPublic } from "@nexus/contracts";
+import { HttpError, asString, isRecord, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
+import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
-// Files & Workspaces — Per-user workspaces, uploads, previews and file versions (Phase 1)
-export default {
-  name: "@nexus/plugin-files",
-  apply(_ctx: Context) {
-    // Phase 1: implemented in a later milestone.
-  },
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    files: FilesService;
+  }
+}
+
+interface AuthLike {
+  requireUser(rc: RouteContext): Promise<UserPublic>;
+}
+
+const MAX_TEXT_BYTES = 2 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
+const SNAPSHOT_SKIP_DIRS = new Set([".git", "node_modules", ".nexus", "__pycache__", ".venv", "venv"]);
+const MIME: Record<string, string> = {
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".ts": "text/plain; charset=utf-8",
+  ".tsx": "text/plain; charset=utf-8",
+  ".py": "text/plain; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".xml": "application/xml",
+  ".csv": "text/csv; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
 };
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  type: "file" | "dir";
+  size: number;
+  mtimeMs: number;
+}
+
+export function mimeFor(name: string): string {
+  return MIME[extname(name).toLowerCase()] || "application/octet-stream";
+}
+
+export function normalizeRelPath(raw: unknown, opts: { allowEmpty?: boolean } = {}): string {
+  if (raw === undefined || raw === null) raw = "";
+  if (typeof raw !== "string") throw new HttpError(400, "VALIDATION_ERROR", "path must be a string");
+  const s = raw.replace(/\\/g, "/").trim();
+  if (!s || s === "." || s === "/") {
+    if (opts.allowEmpty !== false) return "";
+    throw new HttpError(400, "VALIDATION_ERROR", "path is required");
+  }
+  if (s.includes("\0")) throw new HttpError(400, "INVALID_PATH", "Invalid path");
+  const parts = s.split("/").filter((p) => p.length > 0 && p !== ".");
+  if (!parts.length) {
+    if (opts.allowEmpty !== false) return "";
+    throw new HttpError(400, "VALIDATION_ERROR", "path is required");
+  }
+  if (parts.some((p) => p === ".." || /^[a-zA-Z]:$/.test(p))) throw new HttpError(400, "INVALID_PATH", "Path traversal is not allowed");
+  return parts.join("/");
+}
+
+export class FilesService extends Service {
+  static inject = ["db", "http", "auth"] as string[];
+
+  constructor(ctx: Context) {
+    super(ctx, "files");
+    const http = ctx.http as HttpServer;
+    http.get("/api/v1/files", async (rc) => {
+      const user = await this.requireUser(rc);
+      const rel = normalizeRelPath(rc.query.get("path") || "");
+      const entries = await this.list(user.id, rel);
+      rc.sendJson(200, { path: rel, entries });
+    });
+    http.get("/api/v1/files/read", async (rc) => {
+      const user = await this.requireUser(rc);
+      const rel = normalizeRelPath(rc.query.get("path") || "", { allowEmpty: false });
+      const data = await this.readText(user.id, rel);
+      rc.sendJson(200, data);
+    });
+    http.get("/api/v1/files/raw", async (rc) => {
+      const user = await this.requireUser(rc);
+      const rel = normalizeRelPath(rc.query.get("path") || "", { allowEmpty: false });
+      const abs = await this.resolveSafe(user.id, rel);
+      const st = await stat(abs).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      const download = rc.query.get("download") === "1";
+      rc.res.writeHead(200, {
+        "content-type": mimeFor(rel),
+        "content-length": st.size,
+        "content-disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(basename(rel))}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      createReadStream(abs).pipe(rc.res);
+    });
+    http.post("/api/v1/files/write", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const rel = normalizeRelPath(body.path, { allowEmpty: false });
+      const content = typeof body.content === "string" ? body.content : asString(body.content, "content");
+      const res = await this.writeText(user.id, rel, content);
+      rc.sendJson(200, res);
+    });
+    http.post("/api/v1/files/mkdir", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      const rel = normalizeRelPath(isRecord(body) ? body.path : "", { allowEmpty: false });
+      const abs = await this.resolveSafe(user.id, rel);
+      await mkdir(abs, { recursive: true });
+      rc.sendJson(201, { path: rel });
+    });
+    http.post("/api/v1/files/delete", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      const rel = normalizeRelPath(isRecord(body) ? body.path : "", { allowEmpty: false });
+      const abs = await this.resolveSafe(user.id, rel);
+      await rm(abs, { recursive: true, force: true });
+      rc.sendNoContent();
+    });
+    http.post("/api/v1/files/move", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const fromRel = normalizeRelPath(body.from, { allowEmpty: false });
+      const toRel = normalizeRelPath(body.to, { allowEmpty: false });
+      const fromAbs = await this.resolveSafe(user.id, fromRel);
+      const toAbs = await this.resolveSafe(user.id, toRel);
+      await mkdir(dirname(toAbs), { recursive: true });
+      await rename(fromAbs, toAbs);
+      rc.sendJson(200, { from: fromRel, to: toRel });
+    });
+    http.post("/api/v1/files/upload", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const nameRaw = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "upload.bin";
+      const safeName = basename(nameRaw.replace(/\\/g, "/")).replace(/[\0<>:"|?*]/g, "_") || "upload.bin";
+      let rel: string;
+      if (typeof body.path === "string" && body.path.trim()) rel = normalizeRelPath(body.path, { allowEmpty: false });
+      else rel = normalizeRelPath(`uploads/${Date.now()}-${safeName}`, { allowEmpty: false });
+      if (typeof body.dataBase64 !== "string") throw new HttpError(400, "VALIDATION_ERROR", "dataBase64 is required");
+      const rawB64 = body.dataBase64.replace(/^data:[^,]*,/, "");
+      const buf = Buffer.from(rawB64, "base64");
+      if (buf.length > MAX_UPLOAD_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "Upload exceeds 32MB limit");
+      const res = await this.saveUpload(user.id, rel, buf);
+      rc.sendJson(201, res);
+    });
+    http.get("/api/v1/files/snapshots", async (rc) => {
+      const user = await this.requireUser(rc);
+      rc.sendJson(200, { snapshots: this.listSnapshots(user.id) });
+    });
+  }
+
+  private get db(): SqliteDatabase {
+    return this.ctx.db as SqliteDatabase;
+  }
+  private async requireUser(rc: RouteContext): Promise<UserPublic> {
+    return await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+  }
+
+  workspaceRoot(userId: string): string {
+    return this.db.workspaceDir(userId);
+  }
+
+  async resolveSafe(userId: string, rel: string): Promise<string> {
+    const root = resolve(this.workspaceRoot(userId));
+    const abs = resolve(root, rel.split("/").join(sep));
+    if (!(abs === root || abs.startsWith(root + sep))) throw new HttpError(400, "INVALID_PATH", "Path escapes workspace");
+    const rootReal = await realpath(root).catch(() => root);
+    // Verify nearest existing ancestor does not resolve outside the workspace (symlink escape).
+    let probe = abs;
+    for (;;) {
+      try {
+        const real = await realpath(probe);
+        if (!(real === rootReal || real.startsWith(rootReal + sep))) throw new HttpError(400, "INVALID_PATH", "Path escapes workspace");
+        break;
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        const parent = dirname(probe);
+        if (parent === probe) break;
+        probe = parent;
+      }
+    }
+    return abs;
+  }
+
+  async list(userId: string, rel = ""): Promise<FileEntry[]> {
+    const abs = await this.resolveSafe(userId, rel);
+    const st = await stat(abs).catch(() => null);
+    if (!st) throw new HttpError(404, "PATH_NOT_FOUND", "Path not found");
+    if (!st.isDirectory()) throw new HttpError(400, "NOT_A_DIRECTORY", "Path is not a directory");
+    const dirEntries = await readdir(abs, { withFileTypes: true });
+    const out: FileEntry[] = [];
+    for (const ent of dirEntries) {
+      if (ent.name === ".nexus") continue;
+      const childRel = rel ? `${rel}/${ent.name}` : ent.name;
+      let info;
+      try {
+        info = await stat(join(abs, ent.name));
+      } catch {
+        continue;
+      }
+      out.push({
+        name: ent.name,
+        path: childRel,
+        type: ent.isDirectory() ? "dir" : "file",
+        size: ent.isFile() ? info.size : 0,
+        mtimeMs: info.mtimeMs,
+      });
+    }
+    out.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
+    return out;
+  }
+
+  async readText(userId: string, rel: string): Promise<{ path: string; size: number; content: string; mime: string }> {
+    const abs = await this.resolveSafe(userId, rel);
+    const st = await stat(abs).catch(() => null);
+    if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+    if (st.size > MAX_TEXT_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "File is too large to open as text");
+    const content = await readFile(abs, "utf8");
+    return { path: rel, size: st.size, content, mime: mimeFor(rel) };
+  }
+
+  async writeText(userId: string, rel: string, content: string): Promise<{ path: string; size: number }> {
+    const abs = await this.resolveSafe(userId, rel);
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, content, "utf8");
+    const st = await stat(abs);
+    return { path: rel, size: st.size };
+  }
+
+  async saveUpload(userId: string, rel: string, buf: Buffer): Promise<{ path: string; size: number; mime: string }> {
+    const abs = await this.resolveSafe(userId, rel);
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, buf);
+    return { path: rel, size: buf.length, mime: mimeFor(rel) };
+  }
+
+  async createSnapshot(userId: string, label = ""): Promise<{ id: string; fileCount: number; totalBytes: number; createdAt: string }> {
+    const root = resolve(this.workspaceRoot(userId));
+    const objectsDir = join(this.db.dataDir, "snapshots", userId, "objects");
+    await mkdir(objectsDir, { recursive: true });
+    const files: Array<{ path: string; hash: string; size: number; mode: number }> = [];
+    let totalBytes = 0;
+
+    const walk = async (dirAbs: string, relDir: string): Promise<void> => {
+      const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          if (SNAPSHOT_SKIP_DIRS.has(ent.name)) continue;
+          await walk(join(dirAbs, ent.name), relDir ? `${relDir}/${ent.name}` : ent.name);
+        } else if (ent.isFile()) {
+          const abs = join(dirAbs, ent.name);
+          const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+          const st = await stat(abs).catch(() => null);
+          if (!st) continue;
+          if (st.size > 64 * 1024 * 1024) continue;
+          const buf = await readFile(abs);
+          const hash = createHash("sha256").update(buf).digest("hex");
+          const objPath = join(objectsDir, hash);
+          const exists = await stat(objPath).then((s) => s.isFile()).catch(() => false);
+          if (!exists) await writeFile(objPath, buf);
+          files.push({ path: rel, hash, size: st.size, mode: st.mode & 0o777 });
+          totalBytes += st.size;
+        }
+      }
+    };
+    await walk(root, "");
+
+    const id = newId("snp");
+    const now = nowIso();
+    this.db.transaction(() => {
+      this.db.run("INSERT INTO workspace_snapshots (id, user_id, label, file_count, total_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)", id, userId, label, files.length, totalBytes, now);
+      for (const f of files) {
+        this.db.run("INSERT INTO workspace_snapshot_files (snapshot_id, path, hash, size, mode) VALUES (?, ?, ?, ?, ?)", id, f.path, f.hash, f.size, f.mode);
+      }
+    });
+    return { id, fileCount: files.length, totalBytes, createdAt: now };
+  }
+
+  listSnapshots(userId: string, limit = 100): Array<{ id: string; label: string; fileCount: number; totalBytes: number; createdAt: string }> {
+    return this.db.all<any>("SELECT * FROM workspace_snapshots WHERE user_id = ? ORDER BY created_at DESC LIMIT ?", userId, limit).map((r) => ({
+      id: String(r.id),
+      label: String(r.label || ""),
+      fileCount: Number(r.file_count || 0),
+      totalBytes: Number(r.total_bytes || 0),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  async restoreSnapshot(userId: string, snapshotId: string): Promise<{ snapshots: string; restored: number; removed: number }> {
+    const snap = this.db.get<any>("SELECT * FROM workspace_snapshots WHERE id = ? AND user_id = ?", snapshotId, userId);
+    if (!snap) throw new HttpError(404, "SNAPSHOT_NOT_FOUND", "Snapshot not found");
+    const rows = this.db.all<any>("SELECT * FROM workspace_snapshot_files WHERE snapshot_id = ?", snapshotId);
+    const wanted = new Set(rows.map((r) => String(r.path)));
+    const root = resolve(this.workspaceRoot(userId));
+    const objectsDir = join(this.db.dataDir, "snapshots", userId, "objects");
+    let removed = 0;
+    let restored = 0;
+    const prune = async (dirAbs: string, relDir: string): Promise<void> => {
+      const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
+      for (const ent of entries) {
+        if (SNAPSHOT_SKIP_DIRS.has(ent.name)) continue;
+        const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        const abs = join(dirAbs, ent.name);
+        if (ent.isDirectory()) {
+          await prune(abs, rel);
+        } else if (ent.isFile() && !wanted.has(rel)) {
+          await rm(abs, { force: true });
+          removed++;
+        }
+      }
+    };
+    await prune(root, "");
+    for (const r of rows) {
+      const abs = resolve(root, String(r.path).split("/").join(sep));
+      if (!(abs === root || abs.startsWith(root + sep))) continue;
+      await mkdir(dirname(abs), { recursive: true });
+      await copyFile(join(objectsDir, String(r.hash)), abs);
+      restored++;
+    }
+    return { snapshots: snapshotId, restored, removed };
+  }
+}
+
+export default FilesService;

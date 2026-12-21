@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, api } from "./api";
+
+type FileEntry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
+type Snapshot = { id: string; label: string; fileCount: number; totalBytes: number; createdAt: string };
+
+function errMessage(e: unknown): string {
+  if (e instanceof ApiError) return `${e.message} (${e.code})`;
+  return e instanceof Error ? e.message : String(e);
+}
+function isTextName(name: string): boolean {
+  return /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|xml|csv|yml|yaml|toml|ini|log|sh|ps1|sql)$/i.test(name);
+}
+function isImageName(name: string): boolean {
+  return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(name);
+}
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const s = String(reader.result || "");
+      resolve(s.includes(",") ? s.slice(s.indexOf(",") + 1) : s);
+    };
+    reader.onerror = () => reject(reader.error || new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+function fmtSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export default function FilesView() {
+  const [path, setPath] = useState("");
+  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [selected, setSelected] = useState<string>("");
+  const [content, setContent] = useState("");
+  const [draft, setDraft] = useState("");
+  const [isText, setIsText] = useState(false);
+  const [isImage, setIsImage] = useState(false);
+  const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
+  const [error, setError] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [showSnapshots, setShowSnapshots] = useState(false);
+
+  const load = useCallback(async (dir: string) => {
+    try {
+      const res = await api<{ path: string; entries: FileEntry[] }>(`/api/v1/files?path=${encodeURIComponent(dir)}`);
+      setEntries(res.entries);
+      setPath(res.path);
+    } catch (e) { setError(errMessage(e)); }
+  }, []);
+  const loadSnapshots = useCallback(async () => {
+    try { setSnapshots((await api<{ snapshots: Snapshot[] }>("/api/v1/files/snapshots")).snapshots); } catch { /* ignore */ }
+  }, []);
+  useEffect(() => { void load(""); void loadSnapshots(); }, [load, loadSnapshots]);
+
+  async function openEntry(ent: FileEntry) {
+    setError(""); setMsg("");
+    if (ent.type === "dir") {
+      setSelected("");
+      await load(ent.path);
+      return;
+    }
+    setSelected(ent.path);
+    setIsText(isTextName(ent.name));
+    setIsImage(isImageName(ent.name));
+    if (isTextName(ent.name)) {
+      try {
+        const res = await api<{ content: string }>(`/api/v1/files/read?path=${encodeURIComponent(ent.path)}`);
+        setContent(res.content); setDraft(res.content);
+      } catch (e) { setError(errMessage(e)); setContent(""); setDraft(""); }
+    } else {
+      setContent(""); setDraft("");
+    }
+  }
+
+  async function save() {
+    if (!selected) return;
+    setBusy(true); setError(""); setMsg("");
+    try {
+      await api("/api/v1/files/write", { method: "POST", body: JSON.stringify({ path: selected, content: draft }) });
+      setContent(draft); setMsg("已保存"); await load(path); await loadSnapshots();
+    } catch (e) { setError(errMessage(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function uploadFiles(files: FileList | null) {
+    if (!files || !files.length) return;
+    setBusy(true); setError(""); setMsg("");
+    try {
+      for (const file of Array.from(files)) {
+        const dataBase64 = await fileToBase64(file);
+        const target = path ? `${path}/${file.name}` : file.name;
+        await api("/api/v1/files/upload", { method: "POST", body: JSON.stringify({ path: target, name: file.name, dataBase64 }) });
+      }
+      setMsg(`已上传 ${files.length} 个文件`);
+      await load(path);
+    } catch (e) { setError(errMessage(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function mkdir() {
+    const name = prompt("新文件夹名称");
+    if (!name || !name.trim()) return;
+    const target = path ? `${path}/${name.trim()}` : name.trim();
+    try { await api("/api/v1/files/mkdir", { method: "POST", body: JSON.stringify({ path: target }) }); await load(path); }
+    catch (e) { setError(errMessage(e)); }
+  }
+
+  async function remove(ent: FileEntry) {
+    if (!confirm(`删除 ${ent.path}？`)) return;
+    try {
+      await api("/api/v1/files/delete", { method: "POST", body: JSON.stringify({ path: ent.path }) });
+      if (selected === ent.path) { setSelected(""); setContent(""); setDraft(""); }
+      await load(path); await loadSnapshots();
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  const crumbs = path ? path.split("/") : [];
+  const rawUrl = selected ? `/api/v1/files/raw?path=${encodeURIComponent(selected)}` : "";
+
+  return (
+    <div className="files-layout">
+      <section className="card files-list-card">
+        <div className="card-head">
+          <div className="crumbs">
+            <button type="button" className={!path ? "active" : ""} onClick={() => { setSelected(""); void load(""); }}>工作区</button>
+            {crumbs.map((c, i) => (
+              <span key={i}><span className="muted">/</span> <button type="button" onClick={() => { setSelected(""); void load(crumbs.slice(0, i + 1).join("/")); }}>{c}</button></span>
+            ))}
+          </div>
+        </div>
+        <div className="inline-form wrap">
+          <label className="attach-btn">上传文件<input type="file" multiple hidden onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} /></label>
+          <button type="button" onClick={mkdir}>新建文件夹</button>
+          <button type="button" onClick={() => { setShowSnapshots((v) => !v); void loadSnapshots(); }}>快照 ({snapshots.length})</button>
+          <button type="button" onClick={() => void load(path)}>刷新</button>
+        </div>
+        {showSnapshots && (
+          <div className="snapshot-list">
+            {snapshots.slice(0, 10).map((s) => (
+              <div key={s.id} className="muted small">{s.createdAt.slice(0, 19).replace("T", " ")} · {s.label} · {s.fileCount} 文件 · {fmtSize(s.totalBytes)}</div>
+            ))}
+            {!snapshots.length && <div className="muted small">暂无快照</div>}
+          </div>
+        )}
+        <table className="table files-table">
+          <thead><tr><th>名称</th><th>类型</th><th>大小</th><th></th></tr></thead>
+          <tbody>
+            {entries.map((ent) => (
+              <tr key={ent.path} className={selected === ent.path ? "selected" : ""}>
+                <td><button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button></td>
+                <td className="muted">{ent.type === "dir" ? "目录" : fmtSize(ent.size)}</td>
+                <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
+                <td><button type="button" className="danger small-btn" onClick={() => void remove(ent)}>删除</button></td>
+              </tr>
+            ))}
+            {!entries.length && <tr><td colSpan={4} className="muted">空目录</td></tr>}
+          </tbody>
+        </table>
+      </section>
+      <section className="card files-preview-card">
+        {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
+        {msg && <div className="banner ok">{msg}</div>}
+        {!selected && <div className="muted pad">选择文件查看或编辑</div>}
+        {selected && (
+          <>
+            <div className="card-head">
+              <h3>{selected}</h3>
+              <div className="actions">
+                <a className="button-link" href={`${rawUrl}${rawUrl.includes("?") ? "&" : "?"}download=1`}>下载</a>
+                {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
+              </div>
+            </div>
+            {isText && <textarea className="file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />}
+            {isImage && <img className="image-preview" src={rawUrl} alt={selected} />}
+            {!isText && !isImage && (
+              <div className="stack">
+                <p className="muted">二进制文件，可下载查看。</p>
+                <a className="button-link" href={rawUrl} target="_blank" rel="noreferrer">在新标签页打开</a>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

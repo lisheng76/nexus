@@ -12,6 +12,8 @@ import {
 } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
+import { runAgentAdapter, resolveBin, type AgentRunInput, type AgentRunResult } from "./adapters";
+
 interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
   getUser(id: string): UserPublic | null;
@@ -44,11 +46,23 @@ function rowToAgent(r: any): AgentDefinition {
   };
 }
 
+const BUILTIN_AGENTS: Array<{ id: string; name: string; description: string; kind: "local" | "remote"; config: Record<string, unknown>; command?: string }> = [
+  { id: "echo", name: "Echo（内置测试）", description: "回显用户输入，用于测试聊天/群聊链路", kind: "local", config: { adapter: "echo" } },
+  { id: "prime-agent", name: "Prime Agent", description: "Prime Agent CLI（RLM Harness，流式 JSON）", kind: "local", command: "prime-agent", config: { adapter: "prime-agent", command: "prime-agent" } },
+  { id: "dsh", name: "DeepSeek Harness", description: "DeepSeek Harness CLI（dsh headless JSON）", kind: "local", command: "dsh", config: { adapter: "dsh", command: "dsh" } },
+  { id: "opencode", name: "OpenCode", description: "OpenCode CLI（run --format json）", kind: "local", command: "opencode", config: { adapter: "opencode", command: "opencode" } },
+  { id: "gemini", name: "Gemini CLI", description: "Gemini CLI（-p 非交互）", kind: "local", command: "gemini", config: { adapter: "gemini", command: "gemini" } },
+  { id: "claude", name: "Claude Code", description: "Claude Code CLI（stream-json）", kind: "local", command: "claude", config: { adapter: "claude", command: "claude" } },
+  { id: "workbuddy", name: "WorkBuddy Code", description: "腾讯 CodeBuddy CLI（stream-json）", kind: "local", command: "codebuddy", config: { adapter: "workbuddy", command: "codebuddy" } },
+  { id: "codex", name: "Codex", description: "Codex CLI（exec --json）", kind: "local", command: "codex", config: { adapter: "codex", command: "codex" } },
+];
+
 export class AgentsService extends Service {
   static inject = ["db", "http", "auth", "rbac", "audit"] as string[];
 
   constructor(ctx: Context) {
     super(ctx, "agents");
+    this.seedBuiltins();
     const http = ctx.http as HttpServer;
     http.get("/api/v1/admin/agents", async (rc) => {
       await this.requireAdmin(rc);
@@ -94,6 +108,28 @@ export class AgentsService extends Service {
 
   listAll(): AgentDefinition[] {
     return this.db.all<any>("SELECT * FROM agents ORDER BY created_at ASC").map(rowToAgent);
+  }
+
+  getAgent(id: string): AgentDefinition | null {
+    const row = this.db.get<any>("SELECT * FROM agents WHERE id = ?", id);
+    return row ? rowToAgent(row) : null;
+  }
+
+  private seedBuiltins(): void {
+    const now = nowIso();
+    for (const b of BUILTIN_AGENTS) {
+      const existing = this.db.get<any>("SELECT id FROM agents WHERE id = ?", b.id);
+      if (existing) continue;
+      if (b.command && !resolveBin(b.command)) continue;
+      this.db.run(
+        "INSERT OR IGNORE INTO agents (id, name, description, kind, scope, owner_user_id, enabled, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'system', NULL, 1, ?, ?, ?)",
+        b.id, b.name, b.description, b.kind, JSON.stringify(b.config), now, now,
+      );
+    }
+  }
+
+  async run(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult> {
+    return await runAgentAdapter(agent, input);
   }
 
   create(body: Record<string, unknown>): AgentDefinition {

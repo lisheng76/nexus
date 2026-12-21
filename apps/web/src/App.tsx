@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
+import ChatView from "./ChatView";
+import FilesView from "./FilesView";
 
 type Role = "superadmin" | "user";
 type User = {
@@ -126,7 +128,7 @@ function LoginPage({ setup, onAuthed }: { setup: SetupInfo; onAuthed: () => Prom
           {notice && <div className="banner ok">{notice}</div>}
           <button className="primary" type="submit" disabled={busy}>{busy ? "请稍候…" : mode === "login" ? "登录" : "注册"}</button>
         </form>
-        <p className="muted small">Phase 0 · Cordis Gateway · SQLite WAL</p>
+        <p className="muted small">Phase 1 · Cordis Gateway · SQLite WAL</p>
       </div>
     </div>
   );
@@ -587,7 +589,8 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false });
   const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "edge-tts" });
-  const [view, setView] = useState("settings");
+  const [view, setView] = useState("chat");
+  const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
   const [error, setError] = useState("");
   const isAdmin = user?.role === "superadmin";
 
@@ -601,9 +604,12 @@ export default function App() {
         setUser(me.user);
         const s = await api<{ system: SystemSettings; preferences: Preferences }>("/api/v1/settings");
         setSystem(s.system); setPreferences(s.preferences);
+        const ag = await api<{ agents: Agent[] }>("/api/v1/agents");
+        setAvailableAgents(ag.agents);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 401)) throw e;
         setUser(null);
+        setAvailableAgents([]);
       }
     } catch (e) {
       setError(errMessage(e));
@@ -633,7 +639,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand-row small">
           <div className="logo">N</div>
-          <div><b>{title}</b><div className="muted small">Cordis Gateway · Phase 0</div></div>
+          <div><b>{title}</b><div className="muted small">Cordis Gateway · Phase 1</div></div>
         </div>
         <div className="topbar-actions">
           <button className={view === "settings" ? "active" : ""} type="button" onClick={() => setView("settings")}>设置</button>
@@ -647,7 +653,7 @@ export default function App() {
             { id: "chat", label: "聊天", phase: "Phase 1" },
             { id: "files", label: "文件", phase: "Phase 1" },
             { id: "group", label: "群聊", phase: "Phase 2" },
-            { id: "settings", label: "设置", phase: "Phase 0" },
+            { id: "settings", label: "设置", phase: "Phase 1" },
           ].map((item) => (
             <button key={item.id} type="button" className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>
               <span>{item.label}</span><span className="muted small">{item.phase}</span>
@@ -655,6 +661,8 @@ export default function App() {
           ))}
         </aside>
         <main className="main">
+          {view === "chat" && <ChatView agents={availableAgents} />}
+          {view === "files" && <FilesView />}
           {view === "settings" && (
             <SettingsView
               user={user} isAdmin={!!isAdmin} system={system} preferences={preferences}
@@ -663,10 +671,10 @@ export default function App() {
               onSystemUpdated={setSystem}
             />
           )}
-          {view !== "settings" && (
+          {view === "group" && (
             <div className="card placeholder">
-              <h2>{view === "chat" ? "聊天" : view === "files" ? "文件管理" : "群聊"}</h2>
-              <p className="muted">该模块将在后续阶段作为内置 Cordis 插件实现（Phase 1 / Phase 2）。当前已完成 Phase 0：认证、用户与权限、Agent 授权、插件宿主、SQLite 存储与设置。</p>
+              <h2>群聊</h2>
+              <p className="muted">群聊将在 Phase 2 作为内置 Cordis 插件实现（多智能体/好友用户/外部渠道/steer/TTS/回滚）。</p>
             </div>
           )}
         </main>

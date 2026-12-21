@@ -1,0 +1,649 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { delimiter, extname, isAbsolute, join } from "node:path";
+import type { AgentDefinition } from "@nexus/contracts";
+
+export type AgentStreamEvent =
+  | { type: "session"; nativeSessionId: string }
+  | { type: "text_delta"; delta: string }
+  | { type: "thinking_delta"; delta: string }
+  | { type: "text"; text: string }
+  | { type: "tool_start"; id: string; name: string; args: unknown }
+  | { type: "tool_end"; id: string; name: string; output: string; isError: boolean };
+
+export interface AgentHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AgentRunInput {
+  prompt: string;
+  cwd: string;
+  nativeSessionId?: string | null;
+  history?: AgentHistoryMessage[];
+  signal?: AbortSignal;
+  onEvent: (event: AgentStreamEvent) => void;
+}
+
+export interface AgentRunResult {
+  nativeSessionId: string | null;
+  text: string;
+  thinking: string;
+  stopReason: "stop" | "error" | "aborted";
+  error?: string;
+}
+
+const IS_WINDOWS = process.platform === "win32";
+const WIN_EXTS = [".exe", ".cmd", ".bat", ".com"];
+
+export function resolveBin(command: string): string | null {
+  const raw = String(command || "").trim();
+  if (!raw) return null;
+  const tryFile = (p: string): string | null => {
+    try {
+      return statSync(p).isFile() ? p : null;
+    } catch {
+      return null;
+    }
+  };
+  if (isAbsolute(raw) || raw.includes("/") || raw.includes("\\")) {
+    if (existsSync(raw) && tryFile(raw)) return raw;
+    if (IS_WINDOWS && !extname(raw)) {
+      for (const ext of WIN_EXTS) {
+        const hit = tryFile(raw + ext);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+  const dirs = String(process.env.PATH || "").split(delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    if (IS_WINDOWS) {
+      if (extname(raw)) {
+        const hit = tryFile(join(dir, raw));
+        if (hit) return hit;
+      } else {
+        for (const ext of WIN_EXTS) {
+          const hit = tryFile(join(dir, raw + ext));
+          if (hit) return hit;
+        }
+      }
+    } else {
+      const hit = tryFile(join(dir, raw));
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function quoteCmdArg(value: string): string {
+  const s = String(value).replace(/\r?\n/g, " ");
+  if (s === "") return '""';
+  if (/^[A-Za-z0-9_./:\\-]+$/.test(s)) return s;
+  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, "$&$&") + '"';
+}
+
+function spawnProcess(bin: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }): ChildProcess {
+  const ext = extname(bin).toLowerCase();
+  if (IS_WINDOWS && (ext === ".cmd" || ext === ".bat")) {
+    const line = [bin, ...args].map(quoteCmdArg).join(" ");
+    const comspec = process.env.ComSpec || "cmd.exe";
+    return spawn(comspec, ["/d", "/s", "/c", '"' + line + '"'], {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return spawn(bin, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+}
+
+function killTree(proc: ChildProcess): void {
+  if (!proc || !proc.pid) return;
+  if (IS_WINDOWS) {
+    try {
+      const killer = spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      killer.on("error", () => { try { proc.kill("SIGKILL"); } catch { /* ignore */ } });
+    } catch {
+      try { proc.kill("SIGKILL"); } catch { /* ignore */ }
+    }
+  } else {
+    try { proc.kill("SIGTERM"); } catch { /* ignore */ }
+    setTimeout(() => { try { proc.kill("SIGKILL"); } catch { /* ignore */ } }, 1500).unref();
+  }
+}
+
+function stripAnsi(text: string): string {
+  return String(text || "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "");
+}
+
+function extractText(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(extractText).filter(Boolean).join("");
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    if (typeof o.text === "string") return o.text;
+    if (typeof o.content === "string") return o.content;
+    if (Array.isArray(o.content)) return extractText(o.content);
+    if (typeof o.output === "string") return o.output;
+    if (typeof o.result === "string") return o.result;
+  }
+  return "";
+}
+
+function parseJsonLine(line: string): any | null {
+  try {
+    const v = JSON.parse(line);
+    return v && typeof v === "object" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function adapterFor(agent: AgentDefinition): string {
+  const cfg = (agent.config || {}) as Record<string, unknown>;
+  if (typeof cfg.adapter === "string" && cfg.adapter.trim()) return cfg.adapter.trim().toLowerCase();
+  const command = String(cfg.command || "").toLowerCase();
+  if (agent.id === "echo" || command === "echo") return "echo";
+  if (agent.id.includes("prime") || command.includes("prime-agent")) return "prime-agent";
+  if (agent.id === "dsh" || command === "dsh") return "dsh";
+  if (agent.id.includes("opencode") || command.includes("opencode")) return "opencode";
+  if (agent.id.includes("gemini") || command.includes("gemini")) return "gemini";
+  if (agent.id.includes("workbuddy") || command.includes("codebuddy")) return "workbuddy";
+  if (agent.id.includes("claude") || command === "claude") return "claude";
+  if (agent.id.includes("codex") || command === "codex") return "codex";
+  if (typeof cfg.url === "string" || typeof cfg.baseUrl === "string") return "openai";
+  return "generic";
+}
+
+interface ProcCollector {
+  text: string;
+  thinking: string;
+  sessionId: string | null;
+  toolSeq: number;
+}
+
+function makeCollector(input: AgentRunInput): ProcCollector {
+  return { text: "", thinking: "", sessionId: input.nativeSessionId || null, toolSeq: 0 };
+}
+
+function emitText(input: AgentRunInput, col: ProcCollector, delta: string): void {
+  if (!delta) return;
+  col.text += delta;
+  input.onEvent({ type: "text_delta", delta });
+}
+
+function emitThinking(input: AgentRunInput, col: ProcCollector, delta: string): void {
+  if (!delta) return;
+  col.thinking += delta;
+  input.onEvent({ type: "thinking_delta", delta });
+}
+
+function setSession(input: AgentRunInput, col: ProcCollector, sid: string): void {
+  if (!sid || col.sessionId === sid) return;
+  col.sessionId = sid;
+  input.onEvent({ type: "session", nativeSessionId: sid });
+}
+
+async function runStreamingProcess(
+  input: AgentRunInput,
+  col: ProcCollector,
+  opts: {
+    command: string;
+    args: string[];
+    promptVia: "stdin" | "arg";
+    parseLine?: (line: string, ev: (e: AgentStreamEvent) => void) => void;
+    textMode?: boolean;
+    timeoutMs?: number;
+  },
+): Promise<AgentRunResult> {
+  const bin = resolveBin(opts.command);
+  if (!bin) {
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: `找不到可执行文件: ${opts.command}` };
+  }
+  const args = [...opts.args];
+  if (opts.promptVia === "arg") args.push(input.prompt);
+  const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", CI: "1" };
+  const proc = spawnProcess(bin, args, { cwd: input.cwd, env });
+  let stderr = "";
+  let finished = false;
+  let abortListener: (() => void) | null = null;
+  const timeoutMs = opts.timeoutMs || 600000;
+  const timer = setTimeout(() => {
+    if (finished) return;
+    stderr += "\n[nexus] timeout";
+    killTree(proc);
+  }, timeoutMs);
+  if (timer.unref) timer.unref();
+
+  if (input.signal) {
+    abortListener = () => killTree(proc);
+    if (input.signal.aborted) abortListener();
+    else input.signal.addEventListener("abort", abortListener, { once: true });
+  }
+  proc.stderr?.on("data", (d: Buffer) => {
+    stderr += d.toString("utf8");
+    if (stderr.length > 20000) stderr = stderr.slice(-20000);
+  });
+  const onLine = (rawLine: string) => {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line.trim()) return;
+    if (opts.textMode) {
+      const clean = stripAnsi(line);
+      if (clean) emitText(input, col, clean + "\n");
+      return;
+    }
+    const ev = parseJsonLine(line);
+    if (ev && opts.parseLine) opts.parseLine(line, (e) => input.onEvent(e));
+    else if (!line.trimStart().startsWith("{")) {
+      const clean = stripAnsi(line);
+      if (clean.trim()) emitText(input, col, clean + "\n");
+    }
+  };
+  if (proc.stdout) {
+    let buf = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (chunk: string) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        onLine(line);
+      }
+    });
+    proc.stdout.on("end", () => {
+      if (buf.trim()) onLine(buf);
+      buf = "";
+    });
+  }
+
+  if (proc.stdin) {
+    proc.stdin.on("error", () => {});
+    try {
+      if (opts.promptVia === "stdin") {
+        proc.stdin.write(input.prompt);
+        proc.stdin.end();
+      } else {
+        proc.stdin.end();
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const code = await new Promise<number | null>((resolveExit) => {
+    proc.once("error", (err) => {
+      stderr += `\n${err.message}`;
+      resolveExit(-1);
+    });
+    proc.once("close", (c) => resolveExit(c));
+  });
+  finished = true;
+  clearTimeout(timer);
+  if (abortListener && input.signal) input.signal.removeEventListener("abort", abortListener);
+  if (input.signal?.aborted) {
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "aborted", error: "已中止" };
+  }
+  if (code !== 0) {
+    const msg = (stderr || "").trim().slice(-800) || `进程退出码 ${code}`;
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: msg };
+  }
+  return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "stop" };
+}
+
+function handleEvent(input: AgentRunInput, col: ProcCollector, event: AgentStreamEvent): void {
+  if (event.type === "text_delta") emitText(input, col, event.delta);
+  else if (event.type === "thinking_delta") emitThinking(input, col, event.delta);
+  else if (event.type === "session") setSession(input, col, event.nativeSessionId);
+  else input.onEvent(event);
+}
+
+function makeGenericEventParser(emit: (e: AgentStreamEvent) => void) {
+  let toolSeq = 0;
+  let sawText = false;
+  let sawThinking = false;
+  return (line: string) => {
+    const ev = parseJsonLine(line);
+    if (!ev) {
+      const clean = stripAnsi(line);
+      if (clean.trim()) { sawText = true; emit({ type: "text_delta", delta: clean + "\n" }); }
+      return;
+    }
+    // Prime Agent / Pi style
+    if (ev.type === "session") {
+      const sid = typeof ev.sessionId === "string" ? ev.sessionId : (typeof ev.id === "string" && ev.id && ev.version != null ? ev.id : "");
+      if (sid) emit({ type: "session", nativeSessionId: sid });
+      return;
+    }
+    if (ev.type === "message_update" && ev.assistantMessageEvent) {
+      const ae = ev.assistantMessageEvent;
+      if (ae.type === "text_delta" && typeof ae.delta === "string") { sawText = true; emit({ type: "text_delta", delta: ae.delta }); }
+      else if (ae.type === "thinking_delta" && typeof ae.delta === "string") { sawThinking = true; emit({ type: "thinking_delta", delta: ae.delta }); }
+      return;
+    }
+    if (ev.type === "message_end" && ev.message && ev.message.role === "assistant" && Array.isArray(ev.message.content)) {
+      for (const b of ev.message.content) {
+        if (b && b.type === "text" && typeof b.text === "string" && !sawText) { sawText = true; emit({ type: "text_delta", delta: b.text }); }
+        else if (b && b.type === "thinking" && typeof b.thinking === "string" && !sawThinking) { sawThinking = true; emit({ type: "thinking_delta", delta: b.thinking }); }
+      }
+      return;
+    }
+    // DSH style
+    if (ev.type === "thinking" && typeof ev.text === "string") { sawThinking = true; emit({ type: "thinking_delta", delta: ev.text }); return; }
+    if (ev.type === "text" && typeof ev.text === "string") { sawText = true; emit({ type: "text_delta", delta: ev.text }); return; }
+    if (ev.type === "tool_call") {
+      const id = ev.callId || ev.toolCallId || `tool-${++toolSeq}`;
+      emit({ type: "tool_start", id, name: ev.tool || ev.name || "tool", args: ev.input ?? ev.arguments ?? {} });
+      return;
+    }
+    if (ev.type === "tool_result" || ev.type === "tool_execution_end") {
+      const id = ev.callId || ev.toolCallId || "";
+      const out = extractText(ev.result ?? ev.output ?? ev.content ?? "");
+      const isError = ev.status === "error" || !!ev.isError || !!ev.is_error || !!ev.error;
+      emit({ type: "tool_end", id, name: ev.toolName || ev.tool || "", output: out, isError });
+      return;
+    }
+    if (ev.type === "tool_execution_start") {
+      emit({ type: "tool_start", id: ev.toolCallId || `tool-${++toolSeq}`, name: ev.toolName || "tool", args: ev.args ?? {} });
+      return;
+    }
+    // OpenAI / generic delta
+    if (Array.isArray(ev.choices)) {
+      for (const choice of ev.choices) {
+        const part = choice?.delta || choice?.message || {};
+        if (typeof part.content === "string" && part.content) emit({ type: "text_delta", delta: part.content });
+        if (typeof part.reasoning_content === "string" && part.reasoning_content) emit({ type: "thinking_delta", delta: part.reasoning_content });
+      }
+      return;
+    }
+    if (ev.type === "error") {
+      const msg = extractText(ev.error ?? ev.message ?? ev.content) || "智能体执行失败";
+      emit({ type: "tool_end", id: "", name: "", output: msg, isError: true });
+    }
+  };
+}
+
+async function runEcho(input: AgentRunInput, col: ProcCollector): Promise<AgentRunResult> {
+  const sid = col.sessionId || `echo-${randomUUID()}`;
+  setSession(input, col, sid);
+  const output = `Echo: ${input.prompt}`;
+  for (let i = 0; i < output.length; i += 12) {
+    const chunk = output.slice(i, i + 12);
+    emitText(input, col, chunk);
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "stop" };
+}
+
+async function runPrimeAgent(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const command = String(cfg.command || "prime-agent");
+  const args = ["--mode", "json", "--offline"];
+  if (col.sessionId) args.push("--resume", col.sessionId);
+  if (typeof cfg.model === "string" && cfg.model) args.push("--model", cfg.model);
+  const parser = makeGenericEventParser((e) => handleEvent(input, col, e));
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia: "stdin",
+    parseLine: (line) => parser(line),
+    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+  });
+}
+
+async function runDsh(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const command = String(cfg.command || "dsh");
+  const args = ["--profile", String(cfg.profile || "headless"), "--permission-mode", String(cfg.permissionMode || "danger-full-access"), "--json"];
+  if (col.sessionId) args.push("--session-id", col.sessionId);
+  const parser = makeGenericEventParser((e) => handleEvent(input, col, e));
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia: "stdin",
+    parseLine: (line) => parser(line),
+    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+  });
+}
+
+async function runClaudeLike(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>, defaultCommand: string, skipPermissions: boolean): Promise<AgentRunResult> {
+  const command = String(cfg.command || defaultCommand);
+  const sessionId = col.sessionId || randomUUID();
+  setSession(input, col, sessionId);
+  const args = ["-p", "--output-format", "stream-json", "--verbose"];
+  if (skipPermissions) args.push("--dangerously-skip-permissions");
+  if (col.sessionId) {
+    const isNew = !input.nativeSessionId;
+    args.push(isNew ? "--session-id" : "--resume", sessionId);
+  }
+  if (typeof cfg.model === "string" && cfg.model) args.push("--model", cfg.model);
+  let toolSeq = 0;
+  const parseLine = (line: string) => {
+    const ev = parseJsonLine(line);
+    if (!ev) {
+      const clean = stripAnsi(line);
+      if (clean.trim()) emitText(input, col, clean + "\n");
+      return;
+    }
+    if (ev.type === "system" && ev.session_id) setSession(input, col, String(ev.session_id));
+    if (ev.type === "assistant" && ev.message && Array.isArray(ev.message.content)) {
+      for (const b of ev.message.content) {
+        if (!b) continue;
+        if (b.type === "text" && b.text) emitText(input, col, String(b.text));
+        else if (b.type === "thinking" && (b.thinking || b.text)) emitThinking(input, col, String(b.thinking || b.text));
+        else if (b.type === "tool_use") {
+          const id = String(b.id || `tool-${++toolSeq}`);
+          input.onEvent({ type: "tool_start", id, name: String(b.name || "tool"), args: b.input ?? {} });
+        }
+      }
+    }
+    if (ev.type === "user" && ev.message && Array.isArray(ev.message.content)) {
+      for (const b of ev.message.content) {
+        if (b && b.type === "tool_result") {
+          input.onEvent({ type: "tool_end", id: String(b.tool_use_id || ""), name: "", output: extractText(b.content), isError: !!b.is_error });
+        }
+      }
+    }
+    if (ev.type === "result") {
+      if (ev.session_id) setSession(input, col, String(ev.session_id));
+      if (!col.text && typeof ev.result === "string") emitText(input, col, ev.result);
+      if (ev.is_error) {
+        const msg = typeof ev.result === "string" ? ev.result : "执行失败";
+        input.onEvent({ type: "tool_end", id: "", name: "", output: msg, isError: true });
+      }
+    }
+  };
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia: "stdin",
+    parseLine,
+    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+  });
+}
+
+async function runGemini(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const command = String(cfg.command || "gemini");
+  const sessionId = col.sessionId || randomUUID();
+  setSession(input, col, sessionId);
+  const args = input.nativeSessionId ? ["--resume", sessionId, "-p", ""] : ["--session-id", sessionId, "-p", ""];
+  if (typeof cfg.model === "string" && cfg.model && cfg.model !== "default") args.push("--model", cfg.model);
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia: "stdin",
+    textMode: true,
+    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+  });
+}
+
+async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const command = String(cfg.command || "opencode");
+  const args = ["run", "--format", "json"];
+  if (col.sessionId) args.push("--session", col.sessionId);
+  if (typeof cfg.model === "string" && cfg.model && cfg.model !== "default") args.push("--model", cfg.model);
+  let toolSeq = 0;
+  const parseLine = (line: string) => {
+    const ev = parseJsonLine(line);
+    if (!ev) return;
+    if (typeof ev.sessionID === "string" && ev.sessionID) setSession(input, col, ev.sessionID);
+    if (ev.type === "text" && ev.part && typeof ev.part.text === "string") emitText(input, col, ev.part.text);
+    else if (ev.type === "reasoning" && ev.part && typeof ev.part.text === "string") emitThinking(input, col, ev.part.text);
+    else if (ev.type === "tool_use" && ev.part) {
+      const id = String(ev.part.callID || ev.part.id || `tool-${++toolSeq}`);
+      input.onEvent({ type: "tool_start", id, name: String(ev.part.tool || ev.part.name || "tool"), args: ev.part.state?.input ?? ev.part.input ?? {} });
+    } else if (ev.type === "tool_result" && ev.part) {
+      input.onEvent({ type: "tool_end", id: String(ev.part.callID || ev.part.id || ""), name: String(ev.part.tool || ""), output: extractText(ev.part.state?.output ?? ev.part.output ?? ""), isError: !!ev.part.isError });
+    }
+  };
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia: "stdin",
+    parseLine,
+    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+  });
+}
+
+async function runCodex(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const command = String(cfg.command || "codex");
+  const base = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"];
+  const args = col.sessionId
+    ? ["exec", "resume", ...base, col.sessionId, "-"]
+    : ["exec", ...base, "-"];
+  let toolSeq = 0;
+  const parseLine = (line: string) => {
+    const ev = parseJsonLine(line);
+    if (!ev) return;
+    if (ev.type === "thread.started" && ev.thread_id) setSession(input, col, String(ev.thread_id));
+    if (ev.type === "item.completed" && ev.item) {
+      const item = ev.item;
+      if (item.type === "agent_message" && typeof item.text === "string") emitText(input, col, item.text);
+      else if (item.type === "reasoning" && typeof item.text === "string") emitThinking(input, col, item.text);
+      else if (item.type === "command_execution") {
+        const id = String(item.id || `tool-${++toolSeq}`);
+        input.onEvent({ type: "tool_start", id, name: "command", args: { command: item.command || "" } });
+        input.onEvent({ type: "tool_end", id, name: "command", output: extractText(item.aggregated_output ?? item.output ?? ""), isError: item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0) });
+      }
+    }
+    if (ev.type === "error") {
+      input.onEvent({ type: "tool_end", id: "", name: "", output: extractText(ev.message ?? ev.error) || "Codex error", isError: true });
+    }
+  };
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia: "stdin",
+    parseLine,
+    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+  });
+}
+
+async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const baseUrl = String(cfg.baseUrl || cfg.url || "").replace(/\/+$/, "");
+  const model = String(cfg.model || "");
+  const apiKey = String(cfg.apiKey || "");
+  if (!baseUrl || !model) {
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: "OpenAI 适配器需要 config.baseUrl 与 config.model" };
+  }
+  const messages: Array<{ role: string; content: string }> = [];
+  if (typeof cfg.systemPrompt === "string" && cfg.systemPrompt) messages.push({ role: "system", content: cfg.systemPrompt });
+  for (const h of input.history || []) messages.push({ role: h.role, content: h.content });
+  messages.push({ role: "user", content: input.prompt });
+  const url = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
+      body: JSON.stringify({ model, messages, stream: true }),
+      signal: input.signal,
+    });
+  } catch (e) {
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: String((e as Error)?.message || e) };
+  }
+  if (!res.ok || !res.body) {
+    const text = await res.text().catch(() => "");
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: `HTTP ${res.status}: ${text.slice(0, 500)}` };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const parseLine = (line: string) => {
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    const ev = parseJsonLine(data);
+    if (!ev) return;
+    for (const choice of ev.choices || []) {
+      const part = choice.delta || choice.message || {};
+      if (typeof part.content === "string" && part.content) emitText(input, col, part.content);
+      if (typeof part.reasoning_content === "string" && part.reasoning_content) emitThinking(input, col, part.reasoning_content);
+    }
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        parseLine(line);
+      }
+    }
+    if (buf.trim()) parseLine(buf);
+  } catch (e) {
+    if (input.signal?.aborted) return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "aborted", error: "已中止" };
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: String((e as Error)?.message || e) };
+  }
+  return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "stop" };
+}
+
+async function runGeneric(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const command = String(cfg.command || "");
+  if (!command) return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: "缺少 config.command" };
+  const rawArgs = Array.isArray(cfg.args) ? cfg.args.map(String) : [];
+  const rawContinue = Array.isArray(cfg.continueArgs) ? cfg.continueArgs.map(String) : rawArgs;
+  const template = col.sessionId && Array.isArray(cfg.continueArgs) ? rawContinue : rawArgs;
+  const args = template.map((a) => a.replace(/\{\{\s*session_id\s*\}\}/g, () => col.sessionId || ""));
+  const promptVia = cfg.promptVia === "arg" ? "arg" : "stdin";
+  const inputFormat = String(cfg.inputFormat || cfg.format || "text").toLowerCase();
+  const textMode = !(inputFormat === "stream-json" || inputFormat === "jsonl" || inputFormat === "ndjson");
+  const parser = makeGenericEventParser((e) => handleEvent(input, col, e));
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia,
+    textMode,
+    parseLine: (line) => parser(line),
+    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+  });
+}
+
+export async function runAgentAdapter(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult> {
+  const cfg = (agent.config || {}) as Record<string, unknown>;
+  const adapter = adapterFor(agent);
+  const col = makeCollector(input);
+  try {
+    if (adapter === "echo") return await runEcho(input, col);
+    if (adapter === "prime-agent") return await runPrimeAgent(input, col, cfg);
+    if (adapter === "dsh") return await runDsh(input, col, cfg);
+    if (adapter === "claude") return await runClaudeLike(input, col, cfg, "claude", true);
+    if (adapter === "workbuddy") return await runClaudeLike(input, col, cfg, "codebuddy", Boolean(cfg.skipPermissions !== false));
+    if (adapter === "gemini") return await runGemini(input, col, cfg);
+    if (adapter === "opencode") return await runOpenCode(input, col, cfg);
+    if (adapter === "codex") return await runCodex(input, col, cfg);
+    if (adapter === "openai") return await runOpenAiCompatible(input, col, cfg);
+    return await runGeneric(input, col, cfg);
+  } catch (e) {
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: String((e as Error)?.message || e) };
+  }
+}
