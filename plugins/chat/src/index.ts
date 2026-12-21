@@ -151,7 +151,13 @@ export class ChatService extends Service {
         if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
         if (!this.rbac.canUseAgent(user, agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
         if (agentId !== session.agentId) {
-          this.abortRun(session.id);
+          // Abort any active run and free the session immediately so the next message starts
+          // fresh with the new agent while keeping the stored conversation history.
+          const active = this.activeRuns.get(session.id);
+          if (active) {
+            try { active.controller.abort(); } catch { /* ignore */ }
+            this.activeRuns.delete(session.id);
+          }
           this.db.run("UPDATE chat_sessions SET agent_id = ?, updated_at = ? WHERE id = ? AND user_id = ?", agentId, nowIso(), session.id, user.id);
           this.db.run("DELETE FROM chat_agent_state WHERE session_id = ?", session.id);
         }
@@ -449,15 +455,24 @@ export class ChatService extends Service {
 
   private buildHistory(sessionId: string, excludeMessageId: string): AgentHistoryMessage[] {
     const rows = this.db.all<any>(
-      "SELECT * FROM chat_messages WHERE session_id = ? AND id != ? AND active = 1 AND status IN ('done','error','aborted') ORDER BY created_at ASC, rowid ASC",
+      "SELECT * FROM chat_messages WHERE session_id = ? AND id != ? AND active = 1 AND ((role = 'user' AND status IN ('sent','done','error','aborted')) OR (role = 'assistant' AND status IN ('done','error','aborted'))) ORDER BY created_at ASC, rowid ASC",
       sessionId, excludeMessageId,
     );
     const out: AgentHistoryMessage[] = [];
     for (const r of rows) {
       if (r.role !== "user" && r.role !== "assistant") continue;
-      const text = messageText(parseBlocks(r.content_json)).trim();
+      // Keep conversational text and file references; omit hidden thinking/tool payloads.
+      const text = parseBlocks(r.content_json)
+        .map((b) => {
+          if (b.type === "text") return b.text || "";
+          if (b.type === "file") return String(b.id || "").startsWith("ws:") ? `[工作区文件: ${b.path}]` : `[附件: ${b.name}]`;
+          return "";
+        })
+        .filter(Boolean)
+        .join("\n")
+        .trim();
       if (!text) continue;
-      out.push({ role: r.role, content: text });
+      out.push({ role: r.role, content: text.length > 8000 ? `${text.slice(0, 8000)}…` : text });
     }
     return out.slice(-40);
   }

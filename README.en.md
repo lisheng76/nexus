@@ -2,8 +2,8 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.1.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
-[![Tests](https://img.shields.io/badge/tests-8%2F8%20passing-1f9d6b)](tests)
+[![Version](https://img.shields.io/badge/version-1.1.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Tests](https://img.shields.io/badge/tests-9%2F9%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
 [![Port](https://img.shields.io/badge/default%20port-8091-blue)](apps/gateway/src/main.ts)
@@ -47,6 +47,7 @@ Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and
 - Attachments (images, audio, video, HTML, PDF, CSV, JSON, text, …)
 - **`#` workspace-file context**: pick files from the current workspace; server-validated content is inlined into the prompt
 - **`/` slash menu**: lists available agents and commands (`/new`, `/stop`, `/clear`, `/help`), with instant agent switching for the current session
+- **Switch agent in the current session**: picking another agent in the direct-chat dropdown (or `/agent`) keeps existing messages; the next message carries prior user/assistant turns as context into the new agent
 - Messages sent during a run: stateless adapters **steer** (abort + restart with the new message); stateful CLI adapters **queue** and run automatically after the current reply
 - Generated/changed workspace files are attached to assistant replies as `file` blocks and rendered inline
 
@@ -66,7 +67,7 @@ Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and
 - **Per-agent default LLM**: choose a `provider → model` from a dropdown; used by both direct and group chat
   - `openai` adapter uses the provider Base URL, decrypted API key, and model directly
   - CLI/generic adapters receive `--model` / `{{model}}` plus `NEXUS_LLM_*` and `OPENAI_*` environment variables
-  - **Prime Agent**: Nexus materializes an isolated coding-agent directory under `data/agent-envs/prime-agent/<providerId>/` (`models.json` + `settings.json`) and runs Prime Agent with `PRIME_AGENT_CODING_AGENT_DIR`, making any OpenAI-compatible provider/model work
+  - **Prime Agent**: Nexus materializes an isolated coding-agent directory under `data/agent-envs/prime-agent/<providerId>/` (`models.json` + `settings.json`) and runs Prime Agent with `PRIME_AGENT_CODING_AGENT_DIR`, making any OpenAI-compatible provider/model work. Sessions and runtime leases are isolated in that directory; orphan Nexus Prime Agent workers are cleaned up on gateway startup/before resume, and lease conflicts are retried once automatically.
 - **Remote agents**: create an agent with kind `remote`, pick a friend and one of the friend's usable agents; execution delegates to that friend agent's adapter/model/provider configuration
 - Built-in **`llm` (Universal LLM)** agent using the OpenAI-compatible adapter with the selected provider/model
 
@@ -143,7 +144,7 @@ packages/
 plugins/            Built-in Cordis plugins (20 directories)
 examples/
   plugins/hello-nexus/  Example third-party plugin
-tests/              Phase 0–7 integration tests (8 test files)
+tests/              Phase 0–8 integration tests (9 test files)
 scripts/            Windows service launcher/guard example
 ```
 
@@ -300,10 +301,10 @@ export default {
 ```bash
 pnpm typecheck     # TypeScript checks across the workspace
 pnpm build         # Vite frontend build + gateway check
-pnpm test          # 8 integration test files (phase 0–7)
+pnpm test          # 9 integration test files (phase 0–8)
 ```
 
-Tests use temporary data directories and local mocks. Coverage includes: gateway/auth/RBAC/plugins, streaming chat/attachments/adapters/isolation, friends/group chat/channels/providers/TTS/rollback/steer, third-party plugin install and persistence, provider default models and remote agents, group generated-file sync, workspace context/media file blocks, session/group fork, and group mode switching.
+Tests use temporary data directories and local mocks. Coverage includes: gateway/auth/RBAC/plugins, streaming chat/attachments/adapters/isolation, friends/group chat/channels/providers/TTS/rollback/steer, third-party plugin install and persistence, provider default models and remote agents, group generated-file sync, workspace context/media file blocks, session/group fork, group mode switching, and agent switching that carries conversation context.
 
 ## Security Notes
 
@@ -315,6 +316,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.1.1 — 2026-12-22
+- Direct-chat agent switching (top dropdown or `/` menu) keeps the current session and carries prior user/assistant turns as context into the new agent; fixed user messages missing from history
+- Prime Agent sessions/leases isolated under `data/agent-envs/prime-agent/<providerId>/` with one-time migration; orphan Nexus workers cleaned on startup/before resume; lease conflicts retried after removing the Nexus holder
+- Added `tests/phase8.integration.test.mjs`; all 9 test files pass
 
 ### v1.1.0 — 2026-12-22
 - Comprehensive responsive web UI overhaul: mobile bottom navigation, single-row session strips, always-visible group mode select, auto-growing composer, fixed mobile form overflow, card-style file table, landscape layout

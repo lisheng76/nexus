@@ -1,6 +1,7 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { AgentDefinition, UserPublic } from "@nexus/contracts";
 import {
@@ -82,6 +83,8 @@ export class AgentsService extends Service {
   constructor(ctx: Context) {
     super(ctx, "agents");
     this.seedBuiltins();
+    // Clean up orphan Prime Agent workers left over from a previous gateway process.
+    setTimeout(() => { void this.cleanupOrphanPrimeAgents().catch(() => {}); }, 0);
     const http = ctx.http as HttpServer;
     http.get("/api/v1/admin/agents", async (rc) => {
       await this.requireAdmin(rc);
@@ -186,6 +189,122 @@ export class AgentsService extends Service {
     }
   }
 
+  private runCommand(command: string, args: string[], timeoutMs = 6000): Promise<{ code: number; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      try {
+        execFile(command, args, { windowsHide: true, timeout: timeoutMs, encoding: "utf8" }, (err: any, stdout: string, stderr: string) => {
+          resolve({
+            code: err ? (typeof err.code === "number" ? err.code : 1) : 0,
+            stdout: String(stdout || ""),
+            stderr: String(stderr || ""),
+          });
+        });
+      } catch {
+        resolve({ code: 1, stdout: "", stderr: "" });
+      }
+    });
+  }
+
+  private async listNexusPrimeAgentProcesses(): Promise<Array<{ pid: number; cmd: string }>> {
+    if (process.platform !== "win32") return [];
+    const ps = "Get-CimInstance Win32_Process -Filter \"Name='prime-agent.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress";
+    const res = await this.runCommand("powershell.exe", ["-NoProfile", "-Command", ps], 6000);
+    const text = res.stdout.trim();
+    if (!text) return [];
+    let parsed: any;
+    try { parsed = JSON.parse(text); } catch { return []; }
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return list
+      .map((p) => ({ pid: Number(p?.ProcessId), cmd: String(p?.CommandLine || "") }))
+      .filter((p) => Number.isFinite(p.pid) && p.pid > 0 && p.cmd.includes("--provider nexus"));
+  }
+
+  private async forceKillPid(pid: number): Promise<void> {
+    if (!Number.isFinite(pid) || pid <= 0 || process.platform !== "win32") return;
+    await this.runCommand("taskkill", ["/PID", String(pid), "/T", "/F"], 5000);
+  }
+
+  /** Kill stale Nexus-spawned Prime Agent workers that still hold a lease for the given session. */
+  private async killStalePrimeAgentForSession(sessionId?: string | null): Promise<void> {
+    const sid = String(sessionId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!sid || process.platform !== "win32") return;
+    try {
+      const procs = await this.listNexusPrimeAgentProcesses();
+      const re = new RegExp(`--resume\\s+["']?${sid}(?:["']?\\s|["']?$)`);
+      for (const proc of procs) {
+        if (re.test(proc.cmd)) await this.forceKillPid(proc.pid);
+      }
+    } catch { /* best effort */ }
+  }
+
+  private async killNexusPrimeAgentPid(pid: number): Promise<boolean> {
+    if (!Number.isFinite(pid) || pid <= 0 || process.platform !== "win32") return false;
+    try {
+      const procs = await this.listNexusPrimeAgentProcesses();
+      if (!procs.some((p) => p.pid === pid)) return false;
+      await this.forceKillPid(pid);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** On gateway startup, terminate orphan Nexus Prime Agent workers whose sessions belong to this data dir. */
+  private async cleanupOrphanPrimeAgents(): Promise<void> {
+    if (process.platform !== "win32") return;
+    const root = join(this.db.dataDir, "agent-envs", "prime-agent");
+    if (!existsSync(root)) return;
+    const sessionIds = new Set<string>();
+    for (const providerDir of readdirSync(root, { withFileTypes: true })) {
+      if (!providerDir.isDirectory()) continue;
+      const sessionsDir = join(root, providerDir.name, "sessions");
+      if (!existsSync(sessionsDir)) continue;
+      try {
+        for (const ent of readdirSync(sessionsDir, { withFileTypes: true })) {
+          if (ent.isFile() && ent.name.endsWith(".jsonl")) sessionIds.add(ent.name.slice(0, -".jsonl".length));
+        }
+      } catch { /* ignore unreadable dirs */ }
+    }
+    if (!sessionIds.size) return;
+    const procs = await this.listNexusPrimeAgentProcesses();
+    for (const proc of procs) {
+      const m = /--resume\s+["']?([a-zA-Z0-9_-]+)/.exec(proc.cmd);
+      if (m && sessionIds.has(m[1])) await this.forceKillPid(proc.pid);
+    }
+  }
+
+  /**
+   * Ensure a directory under the isolated Prime Agent env is a real directory rather than a
+   * junction to the user's global ~/.prime/agent dir. When migrating an old sessions junction,
+   * copy existing session files first so resume keeps working.
+   */
+  private ensureIsolatedDir(targetDir: string, seedDir: string | null, copySeedFiles: boolean): void {
+    const st = lstatSync(targetDir, { throwIfNoEntry: false } as any);
+    if (st && st.isSymbolicLink()) {
+      const tmp = `${targetDir}.isolating-${process.pid}`;
+      rmSync(tmp, { recursive: true, force: true });
+      if (copySeedFiles && seedDir && existsSync(seedDir)) {
+        mkdirSync(tmp, { recursive: true });
+        try {
+          for (const ent of readdirSync(seedDir, { withFileTypes: true })) {
+            if (ent.isFile()) {
+              try { copyFileSync(join(seedDir, ent.name), join(tmp, ent.name)); } catch { /* best effort */ }
+            }
+          }
+        } catch { /* best effort */ }
+      }
+      try { rmdirSync(targetDir); } catch { try { rmSync(targetDir, { recursive: false, force: true }); } catch { /* ignore */ } }
+      if (copySeedFiles) {
+        renameSync(tmp, targetDir);
+      } else {
+        rmSync(tmp, { recursive: true, force: true });
+        mkdirSync(targetDir, { recursive: true });
+      }
+      return;
+    }
+    if (!st) mkdirSync(targetDir, { recursive: true });
+  }
+
   /** Materialize a Prime Agent coding-agent dir that advertises the selected Nexus LLM provider. */
   private preparePrimeAgentEnv(resolved: { providerId: string; baseUrl: string; apiKey: string; model: string; models: string[] }): string {
     const baseDir = process.env.PRIME_AGENT_BASE_DIR || join(homedir(), ".prime", "agent");
@@ -194,7 +313,7 @@ export class AgentsService extends Service {
     mkdirSync(target, { recursive: true });
     if (existsSync(baseDir)) {
       for (const ent of readdirSync(baseDir)) {
-        if (ent === "models.json" || ent === "settings.json" || ent === "auth.json") continue;
+        if (["models.json", "settings.json", "auth.json", "sessions", "session-leases"].includes(ent)) continue;
         const src = join(baseDir, ent);
         const dst = join(target, ent);
         if (existsSync(dst)) continue;
@@ -204,7 +323,11 @@ export class AgentsService extends Service {
         } catch { /* best-effort mirror of kernel/harness dirs */ }
       }
     }
-    for (const d of ["sessions", "session-artifacts", "session-leases", "harness"]) {
+    // Keep Prime Agent sessions and runtime leases isolated inside this provider env dir so
+    // the user's own Prime Agent windows/daemon and orphan Nexus workers never share locks.
+    this.ensureIsolatedDir(join(target, "sessions"), join(baseDir, "sessions"), true);
+    this.ensureIsolatedDir(join(target, "session-leases"), null, false);
+    for (const d of ["session-artifacts", "harness"]) {
       try { mkdirSync(join(target, d), { recursive: true }); } catch { /* ignore */ }
     }
     const modelIds = Array.from(new Set([...(resolved.models || []), resolved.model].filter(Boolean)));
@@ -306,6 +429,7 @@ export class AgentsService extends Service {
         cfg.apiKey = resolved.apiKey;
       }
       if (adapter === "prime-agent") {
+        await this.killStalePrimeAgentForSession(input.nativeSessionId);
         try {
           cfg.primeAgentDir = this.preparePrimeAgentEnv(resolved);
           cfg.provider = "nexus";
@@ -313,9 +437,26 @@ export class AgentsService extends Service {
           return fail(`准备 Prime Agent 模型配置失败：${String((e as Error)?.message || e)}`);
         }
       }
-      return await runAgentAdapter({ ...effective, config: cfg }, input);
+      return await this.runAdapterWithPrimeRecovery(effective, cfg, input, adapter);
     }
-    return await runAgentAdapter({ ...effective, config: cfg }, input);
+    return await this.runAdapterWithPrimeRecovery(effective, cfg, input, adapterFor(effective));
+  }
+
+  /** Run an agent adapter; for Prime Agent, clear stale Nexus lease holders and retry once. */
+  private async runAdapterWithPrimeRecovery(effective: AgentDefinition, cfg: Record<string, unknown>, input: AgentRunInput, adapter: string): Promise<AgentRunResult> {
+    const run = async () => await runAgentAdapter({ ...effective, config: cfg }, input);
+    let result = await run();
+    if (adapter === "prime-agent" && result.stopReason === "error" && /currently open in another|runtime lease|active in pid/i.test(result.error || "")) {
+      const m = /active in pid\s+(\d+)/i.exec(result.error || "");
+      let killed = false;
+      if (m) {
+        killed = await this.killNexusPrimeAgentPid(Number(m[1]));
+        if (killed) await new Promise((r) => setTimeout(r, 400));
+      }
+      if (!killed) await this.killStalePrimeAgentForSession(input.nativeSessionId);
+      result = await run();
+    }
+    return result;
   }
 
   create(body: Record<string, unknown>, actor?: UserPublic | null): AgentDefinition {

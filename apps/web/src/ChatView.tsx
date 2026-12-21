@@ -296,11 +296,12 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       return;
     }
     try {
-      await api(`/api/v1/chat/sessions/${selectedId}`, { method: "PATCH", body: JSON.stringify({ agentId: nextAgentId }) });
+      const res = await api<{ session: ChatSession }>(`/api/v1/chat/sessions/${selectedId}`, { method: "PATCH", body: JSON.stringify({ agentId: nextAgentId }) });
       setAgentId(nextAgentId);
       setRunning(false);
       setLive(null);
-      setNotice(`当前对话已切换智能体：${a?.name || nextAgentId}`);
+      setSessions((cur) => cur.map((s) => s.id === selectedId ? { ...s, agentId: res.session.agentId, agentName: res.session.agentName || a?.name || nextAgentId } : s));
+      setNotice(`当前对话已切换智能体：${a?.name || nextAgentId}，原有消息与上下文已保留，可直接继续聊天`);
       await refreshSessions();
     } catch (e) { setError(errMessage(e)); }
   }
@@ -447,7 +448,12 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     <div className="chat-layout">
       <aside className="chat-sessions">
         <div className="chat-sessions-head">
-          <select value={agentId} onChange={(e) => setAgentId(e.target.value)} aria-label="选择智能体">
+          <select
+            value={selectedId ? (activeSession?.agentId || agentId) : agentId}
+            onChange={(e) => { if (selectedId) void switchAgent(e.target.value); else setAgentId(e.target.value); }}
+            aria-label={selectedId ? "切换当前对话智能体" : "选择智能体"}
+            title={selectedId ? "切换当前对话智能体（保留原上下文）" : "选择智能体"}
+          >
             {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             {!agents.length && <option value="">无可用智能体</option>}
           </select>

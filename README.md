@@ -2,8 +2,8 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.1.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
-[![Tests](https://img.shields.io/badge/tests-8%2F8%20passing-1f9d6b)](tests)
+[![Version](https://img.shields.io/badge/version-1.1.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Tests](https://img.shields.io/badge/tests-9%2F9%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
 [![Port](https://img.shields.io/badge/default%20port-8091-blue)](apps/gateway/src/main.ts)
@@ -47,6 +47,7 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
 - 附件上传（图片、音频、视频、HTML、PDF、CSV、JSON、文本等）
 - **`#` 工作区文件上下文**：从当前工作区选择文件，服务端校验并内联文本内容到 Prompt
 - **`/` 斜杠菜单**：列出可用智能体与命令（`/new`、`/stop`、`/clear`、`/help`），可即时切换当前会话智能体
+- **当前会话切换智能体**：单聊顶部下拉菜单（或 `/agent`）切换智能体后，原会话消息保留，下一条消息会把此前用户/助手对话作为上下文带入新智能体继续聊天
 - 运行中发送消息：无状态适配器自动 **steer**（中止当前运行并以新消息重启），有状态 CLI 适配器自动**排队**在当前回复结束后执行
 - 自动附件上下文：Agent 生成/修改的工作区文件自动挂到回复并内联渲染
 
@@ -66,7 +67,7 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
 - **Agent 默认大模型**：每个 Agent 可在下拉列表中选择「供应商 → 模型」；单聊与群聊统一生效
   - `openai` 适配器直接使用供应商 Base URL、解密后的 API Key 与模型
   - CLI/generic 适配器注入 `--model` / `{{model}}` 以及 `NEXUS_LLM_*`、`OPENAI_*` 环境变量
-  - **Prime Agent**：在 `data/agent-envs/prime-agent/<providerId>/` 生成独立 `models.json` 与 `settings.json`，通过 `PRIME_AGENT_CODING_AGENT_DIR` 让任意 OpenAI 兼容供应商/模型可用
+  - **Prime Agent**：在 `data/agent-envs/prime-agent/<providerId>/` 生成独立 `models.json` 与 `settings.json`，通过 `PRIME_AGENT_CODING_AGENT_DIR` 让任意 OpenAI 兼容供应商/模型可用；会话与运行租约隔离在该目录中，网关启动/恢复前会清理遗留的 Nexus Prime Agent 进程，租约冲突时自动清理持有者并重试一次
 - **远程 Agent**：新增 Agent 选择「远程」后从好友列表选择好友，再从该好友可用的智能体中选取；运行时委托给好友智能体的适配器/模型/供应商配置
 - 内置「通用大模型（`llm`）」Agent，使用 OpenAI 兼容适配器并跟随所选供应商/模型
 
@@ -143,7 +144,7 @@ packages/
 plugins/            内置 Cordis 插件（20 个目录）
 examples/
   plugins/hello-nexus/  第三方插件示例
-tests/              phase0–phase7 集成测试（8 个测试文件）
+tests/              phase0–phase8 集成测试（9 个测试文件）
 scripts/            Windows 启动守护脚本示例
 ```
 
@@ -301,10 +302,10 @@ export default {
 ```bash
 pnpm typecheck     # 全 workspace TypeScript 检查
 pnpm build         # 前端 Vite 构建 + 网关检查
-pnpm test          # 8 个集成测试文件（phase0–phase7）
+pnpm test          # 9 个集成测试文件（phase0–phase8）
 ```
 
-测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换。
+测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换、切换智能体时的上下文承接。
 
 ## 安全说明
 
@@ -316,6 +317,12 @@ pnpm test          # 8 个集成测试文件（phase0–phase7）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.1.1 — 2026-12-22
+- 修复单聊顶部下拉菜单/斜杠菜单切换智能体：切换后保留当前会话消息，后续消息携带原对话上下文继续聊天（修复用户消息未进入历史上下文的问题）
+- Prime Agent 会话/租约隔离到 `data/agent-envs/prime-agent/<providerId>/`，自动迁移已有会话文件；网关启动/恢复前清理遗留 Nexus Prime Agent 进程，租约冲突自动清理持有者并重试
+- 响应式样式与群聊顶部发言方式下拉框、移动端表单/文件表优化随 v1.1.0 发布后继续完善
+- 新增 `tests/phase8.integration.test.mjs`（切换智能体上下文承接），共 9 个测试文件全部通过
 
 ### v1.1.0 — 2026-12-22
 - 响应式 Web UI 全面改造：移动端底部导航、单行会话条、群模式下拉框始终可见、输入框自动增高、表单溢出修复、卡片式文件表、横屏优化

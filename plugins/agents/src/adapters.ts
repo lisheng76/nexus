@@ -667,21 +667,47 @@ async function runGeneric(input: AgentRunInput, col: ProcCollector, cfg: Record<
   });
 }
 
+function historyContext(history: AgentHistoryMessage[]): string {
+  const lines: string[] = [];
+  let budget = 16000;
+  for (let i = history.length - 1; i >= 0 && lines.length < 24; i--) {
+    const h = history[i];
+    const text = String(h?.content || "").trim();
+    if (!text) continue;
+    const snippet = text.length > 4000 ? `${text.slice(0, 4000)}…` : text;
+    if (lines.length && budget - snippet.length < 0) break;
+    budget -= snippet.length;
+    lines.unshift(`${h.role === "user" ? "用户" : "助手"}：${snippet}`);
+  }
+  return lines.join("\n\n");
+}
+
 export async function runAgentAdapter(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult> {
   const cfg = (agent.config || {}) as Record<string, unknown>;
   const adapter = adapterFor(agent);
   const col = makeCollector(input);
+  // Stateful CLI adapters rely on native session resume. When there is no native session yet
+  // (new session, or the conversation switched to another agent), carry the prior turns in
+  // the prompt so the new agent continues from the existing context.
+  const history = Array.isArray(input.history) ? input.history : [];
+  let effectiveInput = input;
+  if (!input.nativeSessionId && history.length && adapter !== "openai") {
+    const context = historyContext(history);
+    if (context) {
+      effectiveInput = { ...input, prompt: `${input.prompt}\n\n[此前的对话上下文]\n${context}` };
+    }
+  }
   try {
-    if (adapter === "echo") return await runEcho(input, col);
-    if (adapter === "prime-agent") return await runPrimeAgent(input, col, cfg);
-    if (adapter === "dsh") return await runDsh(input, col, cfg);
-    if (adapter === "claude") return await runClaudeLike(input, col, cfg, "claude", true);
-    if (adapter === "workbuddy") return await runClaudeLike(input, col, cfg, "codebuddy", Boolean(cfg.skipPermissions !== false));
-    if (adapter === "gemini") return await runGemini(input, col, cfg);
-    if (adapter === "opencode") return await runOpenCode(input, col, cfg);
-    if (adapter === "codex") return await runCodex(input, col, cfg);
-    if (adapter === "openai") return await runOpenAiCompatible(input, col, cfg);
-    return await runGeneric(input, col, cfg);
+    if (adapter === "echo") return await runEcho(effectiveInput, col);
+    if (adapter === "prime-agent") return await runPrimeAgent(effectiveInput, col, cfg);
+    if (adapter === "dsh") return await runDsh(effectiveInput, col, cfg);
+    if (adapter === "claude") return await runClaudeLike(effectiveInput, col, cfg, "claude", true);
+    if (adapter === "workbuddy") return await runClaudeLike(effectiveInput, col, cfg, "codebuddy", Boolean(cfg.skipPermissions !== false));
+    if (adapter === "gemini") return await runGemini(effectiveInput, col, cfg);
+    if (adapter === "opencode") return await runOpenCode(effectiveInput, col, cfg);
+    if (adapter === "codex") return await runCodex(effectiveInput, col, cfg);
+    if (adapter === "openai") return await runOpenAiCompatible(effectiveInput, col, cfg);
+    return await runGeneric(effectiveInput, col, cfg);
   } catch (e) {
     return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: String((e as Error)?.message || e) };
   }
