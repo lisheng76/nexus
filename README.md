@@ -1,107 +1,341 @@
 # Nexus
 
-Cordis-based multi-agent, multi-user workspace and chat platform.
+**简体中文** · [English](README.en.md)
 
-## Phase 0 (completed)
+[![Version](https://img.shields.io/badge/version-1.1.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Tests](https://img.shields.io/badge/tests-8%2F8%20passing-1f9d6b)](tests)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
+[![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
+[![Port](https://img.shields.io/badge/default%20port-8091-blue)](apps/gateway/src/main.ts)
 
-- `apps/gateway` — Cordis host, HTTP API (`/api/v1`), OpenAPI, auth/RBAC, plugin loader, SQLite (WAL)
-- `apps/web` — React + Vite + TypeScript frontend (login/register, admin users/agents/plugins/settings)
-- `packages/contracts` — shared API types
-- `packages/core` — shared backend helpers
-- `plugins/*` — built-in Cordis plugins
-- `packages/cli` — `nexus` launcher
+Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作工作台与聊天平台：内置单聊/群聊、CLI/远程智能体、LLM 供应商与模型选择、TTS 朗读、工作区文件与版本快照、好友与外部渠道、第三方插件安装，并提供完整的桌面与移动端自适应 Web UI。
 
-## Phase 3 (current)
+---
 
-- **Third-party external plugins** (`plugins/plugin-manager` + Settings › Plugins):
-  - `POST /api/v1/admin/plugins/install` supports `source: "upload"` (single `.mjs`/`.js` module), `"local"` directory (`nexus-plugin.json` or `package.json`), `"url"` (single module URL) and `"npm"` package (installed under `data/plugins` with `--ignore-scripts`).
-  - `DELETE /api/v1/admin/plugins/:id` uninstalls external plugins; `PATCH /api/v1/admin/plugins/:id` enables/disables/configures them (loader creates/removes the plugin at runtime).
-  - External plugins persist in SQLite `external_plugins` and are reloaded on gateway startup when enabled.
-  - Example plugin: `examples/plugins/hello-nexus` (registers `GET /api/v1/hello-nexus`).
-  - Admin UI: Plugins tab has install form (upload/local/url/npm), plugin type column and uninstall button.
-- Gateway version `1.0.0` (Phase 3); default port remains **8091** (8090 agent-web is untouched).
-- **Responsive web UI**: app shell uses `100dvh` with safe-area insets; on phones the sidebar becomes a bottom tab bar, the top bar compacts, chat/group sessions turn into a horizontal strip, Settings uses a horizontal scrollable tab strip, tables scroll horizontally, and form inputs use 16px text to avoid iOS focus zoom. Desktop layout is unchanged.
-- **Default LLM model for providers & agents**:
-  - Providers form: after entering Base URL + API Key, `获取模型列表` calls `POST /api/v1/providers/models` (uses the entered or stored key) and fills the `默认模型` dropdown; providers store `defaultModel`, can be edited and can refresh models inline.
-  - Agents list: each agent has a `默认大模型` dropdown grouping system/personal providers and their models (stored as `config.llmProviderId` + `config.llmModel`); the create form supports it too.
-  - At runtime (`AgentsService.run`) the selected provider's Base URL, decrypted API key and model are injected for the OpenAI-compatible adapter, and model + `NEXUS_LLM_*` / `OPENAI_*` env vars + `{{model}}` placeholder for CLI/generic adapters. Both single chat and group chat use the same resolved model.
-  - Prime Agent: Nexus materializes an isolated coding-agent dir under `data/agent-envs/prime-agent/<providerId>/` with a generated `models.json` (provider `nexus`, Base URL, API key, model list) and `PRIME_AGENT_CODING_AGENT_DIR`, and runs `prime-agent --provider nexus --model <selected model>`, so any added OpenAI-compatible provider/model works in Prime Agent chat and group chat.
-  - Provider `测试` / `刷新模型` buttons show connection results inline in the provider row as well as in the top banner; the add/edit form has `测试连接并获取模型`.
-- **Remote agents from friends**:
-  - Creating an agent with `类型 = 远程` shows a `好友名称` dropdown (accepted friends) and a `好友的智能体` dropdown loaded from `GET /api/v1/friends/:userId/agents` (the friend's own agents plus agents shared/granted to them).
-  - The stored agent config keeps `remoteUserId` + `remoteAgentId`. Server-side validation requires an accepted friendship and an agent the friend can actually use.
-  - At runtime the remote agent delegates to the friend's agent configuration (adapter, model, provider credentials); it works in single chat and group chat. Deleted/disabled targets return a clear error.
-- **Group-generated files synced to all member workspaces**:
-  - Before a group run, Nexus scans the owner's workspace; after all agents finish it diffs the workspace (path + sha256) and collects newly generated/modified files.
-  - Each generated file is copied (preserving relative paths) into every user member's workspace (owner + `user` group members); personal pre-existing files are never copied.
-  - A version snapshot is created in every member workspace (label `群聊「…」生成 N 个文件（同步）`) so the generated files are tracked in Files › 快照 version management.
-  - Group chat SSE emits `files_synced` and the UI shows a notice listing synced files.
-  - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
-- **Rich message rendering & composer helpers**:
-  - Markdown (GFM tables/lists/blockquotes), syntax-highlighted code blocks with copy button, KaTeX math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`) and mhchem chemistry (`\ce{...}` / `\pu{...}`, bare or inside math), Mermaid diagrams (` ```mermaid `).
-  - File blocks render inline: images, audio, video, HTML web pages (sandboxed iframe), PDF, and text previews (Markdown, code, JSON pretty-print, CSV/TSV table) with download link. Agent-generated/changed files are attached to replies automatically.
-  - Chat/group reply actions: speaker toggle ( 🔊 playing → click stops and shows 🔇 → click resumes and restores 🔊), copy, fork (`⑂` creates a new chat session / new group chat up to that message, or "从此消息创建新会话"), rollback and message timestamp at the far right.
-  - Group header mode dropdown (`顺序发言` / `并行回答`, editable by any group member) updates immediately via `PATCH /api/v1/groups/:id`; on phones the header compacts to title + always-visible mode select + `＋成员` toggle, member chips scroll horizontally.
-  - Responsive polish: single-row horizontally scrollable session strips, bottom tab bar with icons and safe-area insets, auto-growing composer, stacked mobile forms with `minmax(0,1fr)` (no clipped inputs), card-style mobile file table, touch-sized action buttons, landscape-phone layout that hides non-essential strips, and scrollable tables/previews.
-  - Group composer `@` picks any group member from a list; chat/group composer `#` picks workspace files as context (`contextFiles`; content is inlined into the prompt, listed in message blocks and removable chips).
-  - Chat composer `/` lists available agents (switch the current conversation via `PATCH /api/v1/chat/sessions/:id { agentId }`) and commands (`/new`, `/stop`, `/clear`, `/help`).
-  - New endpoints: `POST /api/v1/chat/sessions/:id/fork`, `POST /api/v1/groups/:id/fork`, `GET /api/v1/files/all`, `GET /api/v1/groups/:id/files`, `GET /api/v1/groups/:id/files/raw`.
-  - Built-in agent `llm`（通用大模型）uses the `openai` adapter and follows its selected provider/model.
+## 目录
 
-## Phase 2 (completed)
+- [功能亮点](#功能亮点)
+- [系统架构](#系统架构)
+- [仓库结构](#仓库结构)
+- [快速开始](#快速开始)
+- [环境变量](#环境变量)
+- [数据目录](#数据目录)
+- [智能体适配器](#智能体适配器)
+- [消息渲染与交互](#消息渲染与交互)
+- [自适应 Web UI](#自适应-web-ui)
+- [API 概览](#api-概览)
+- [插件系统](#插件系统)
+- [开发与测试](#开发与测试)
+- [安全说明](#安全说明)
+- [版本记录](#版本记录)
+- [当前限制](#当前限制)
 
-- **Friends plugin** (`plugins/friends`): friend search/requests/accept/reject/remove, invite codes, channel contact list.
-- **Group chat plugin** (`plugins/group-chat`): groups with `agent` / `user` / `channel_contact` members, sequential/parallel agent replies, shared context, SSE streaming, attachments, queued messages, owner/member permissions, snapshot per agent reply.
-- **Channels plugin** (`plugins/channels`): admin-managed webhook channels (`generic`, `qq`, `wecom`), token verification, external group bindings, inbound messages to groups, best-effort outbound callback URL.
-- **TTS plugin** (`plugins/tts`): `edge-tts` + OpenAI-compatible `/audio/speech`, voice list, MP3 cache, system config (`/api/v1/admin/tts`) and `/api/v1/tts/synthesize`; chat/group assistant replies have a 🔊 button that reads the whole reply.
-- **Rollback plugin** (`plugins/rollback`): non-destructive rollback for chat and group agent replies: saves a backup snapshot, hides later messages, restores the workspace snapshot taken before the reply, and lets the owner restore the original branch/file state via rollback points.
-- **Providers plugin** (`plugins/providers`): system/user LLM provider management with AES-256-GCM encrypted API keys, masked responses, model list and connection test.
-- **Chat steer**: stateless adapters (`echo`, `openai`, `generic`) steer by aborting the current run and restarting with the new message; stateful CLI adapters queue the new message and run it automatically after the current reply finishes.
-- **Web UI**: new Group chat view (friends + agents + channel contacts, streaming, speaker/undo, restore branch), Chat speaker/undo/restore buttons, Settings tabs for Friends/Contacts, LLM Providers, TTS and Channels.
+---
 
-## Phase 1 (completed)
+## 功能亮点
 
-- **Chat plugin** (`plugins/chat`):
-  - `GET/POST /api/v1/chat/sessions`, `GET/PATCH/DELETE /api/v1/chat/sessions/:id`
-  - `GET /api/v1/chat/sessions/:id/messages`, `POST /api/v1/chat/sessions/:id/messages`
-  - `POST /api/v1/chat/sessions/:id/attachments` (base64 upload, stored in the user's workspace `uploads/`)
-  - `GET /api/v1/chat/sessions/:id/events` (SSE: `run_start`, `thinking_delta`, `text_delta`, `tool_start`, `tool_end`, `message`, `run_end`)
-  - `POST /api/v1/chat/sessions/:id/abort`
-  - Messages sent while a run is active are stored as `queued` and run automatically after the current reply finishes.
-  - Per-user sessions/messages/attachments are isolated in SQLite; snapshots are recorded before each assistant turn.
-- **Files plugin** (`plugins/files`):
-  - Per-user workspace at `data/workspaces/<userId>/` with path traversal / symlink escape protection.
-  - `GET /api/v1/files`, `GET /api/v1/files/read`, `GET /api/v1/files/raw`, `POST /api/v1/files/write`, `mkdir`, `delete`, `move`, `upload`
-  - Content-addressed workspace snapshots (`workspace_snapshots`, `workspace_snapshot_files`) and `GET /api/v1/files/snapshots`
-- **Agent adapter runtime** (`plugins/agents`):
-  - Built-in adapters: `echo`, `prime-agent`, `dsh`, `opencode`, `gemini`, `claude`, `workbuddy`, `codex`, `openai` (OpenAI-compatible remote), `generic` (custom CLI)
-  - Built-in system agents are seeded when their command is found on PATH; admins can create/edit/disable agents and grant them to users.
-  - Native session resume: prime-agent `--resume`, dsh `--session-id`, claude `--resume`, gemini `--resume`, opencode `--session`, codex `exec resume`.
-- **Web UI**:
-  - Chat workspace: session list, streaming output (thinking/text/tool cards), attachments, queue/abort.
-  - Files workspace: browse, upload, edit text, image preview, download, delete, snapshots.
-  - Settings remains for users/agents/plugins/system/audit/profile/API tokens.
+### 账号、权限与安全
+- 本地账号（Argon2id 密码哈希）+ HttpOnly Cookie 会话 + 个人 API Token（`nx_…`，仅创建时显示一次）
+- `superadmin` / `user` 两类角色；每用户独立 Agent 授权
+- 用户级 / 系统级资源隔离（Agent、LLM 供应商、插件配置等）
+- 管理员可开关用户注册、配置注册是否需要审核
+- 审计日志记录登录、用户、Agent、插件、供应商、回滚等管理操作
+- API Key 等敏感信息使用 **AES-256-GCM** 加密落库，接口只返回掩码状态
 
-## Development
+### 单聊
+- 会话创建/重命名/删除、SSE 流式输出（思考、文本、工具调用）、停止生成
+- 附件上传（图片、音频、视频、HTML、PDF、CSV、JSON、文本等）
+- **`#` 工作区文件上下文**：从当前工作区选择文件，服务端校验并内联文本内容到 Prompt
+- **`/` 斜杠菜单**：列出可用智能体与命令（`/new`、`/stop`、`/clear`、`/help`），可即时切换当前会话智能体
+- 运行中发送消息：无状态适配器自动 **steer**（中止当前运行并以新消息重启），有状态 CLI 适配器自动**排队**在当前回复结束后执行
+- 自动附件上下文：Agent 生成/修改的工作区文件自动挂到回复并内联渲染
 
-```bash
-pnpm install
-pnpm build
-NEXUS_PORT=8091 NEXUS_ADMIN_USER=admin NEXUS_ADMIN_PASSWORD=... pnpm start
+### 群聊
+- 成员支持智能体、好友用户、外部渠道联系人
+- **顺序发言 / 并行回答**：顶部群名称右侧下拉框，任何群成员均可切换，修改后立即生效
+- 共享上下文（可开关），SSE 流式输出
+- **`@` 成员选择**：弹出本群成员列表并插入
+- **`#` 工作区文件选择**：选择群主工作区文件作为上下文
+- **生成文件同步**：群聊一轮执行后比较工作区差异，将本轮新增/修改的文件推送到所有用户成员工作区，并为每个工作区创建版本快照
+- 群附件（存放在群主工作区，任何成员可预览）、群消息按成员/批次回滚与原分支恢复
+
+### 智能体与模型
+- 内置适配器：`echo`、`prime-agent`、`dsh`、`opencode`、`gemini`、`claude`、`workbuddy`、`codex`、`openai`（OpenAI 兼容 HTTP）、`generic`（自定义 CLI）
+- 原生会话恢复：`prime-agent --resume`、`dsh --session-id`、`claude --resume`、`gemini --resume`、`opencode --session`、`codex exec resume`
+- **LLM 供应商**：系统/个人级管理，测试连接、动态获取模型列表、设置默认模型、编辑、刷新模型
+- **Agent 默认大模型**：每个 Agent 可在下拉列表中选择「供应商 → 模型」；单聊与群聊统一生效
+  - `openai` 适配器直接使用供应商 Base URL、解密后的 API Key 与模型
+  - CLI/generic 适配器注入 `--model` / `{{model}}` 以及 `NEXUS_LLM_*`、`OPENAI_*` 环境变量
+  - **Prime Agent**：在 `data/agent-envs/prime-agent/<providerId>/` 生成独立 `models.json` 与 `settings.json`，通过 `PRIME_AGENT_CODING_AGENT_DIR` 让任意 OpenAI 兼容供应商/模型可用
+- **远程 Agent**：新增 Agent 选择「远程」后从好友列表选择好友，再从该好友可用的智能体中选取；运行时委托给好友智能体的适配器/模型/供应商配置
+- 内置「通用大模型（`llm`）」Agent，使用 OpenAI 兼容适配器并跟随所选供应商/模型
+
+### 工作区与版本管理
+- 每用户隔离工作区 `data/workspaces/<userId>/`，带路径穿越与符号链接逃逸防护
+- 浏览、上传、编辑文本、下载、移动、删除、快照
+- 内容寻址快照（`sha256` 对象），支持版本恢复
+- 非破坏式撤回：保留历史消息、隐藏目标节点及之后消息、恢复回复前的工作区快照，并可通过回滚点恢复原分支
+
+### 好友与渠道
+- 好友搜索、申请/接受/拒绝/删除、邀请码；渠道联系人列表
+- 外部渠道：通用 Webhook、QQ 官方机器人、企业微信（入站解析 + Token 校验 + 外部群绑定到群聊 + 出站 callback）
+- 渠道联系人自动加入群聊并触发智能体回复
+
+### 语音与消息操作
+- TTS：`edge-tts` 与 OpenAI 兼容 `/audio/speech`，音色列表、MP3 缓存、系统配置
+- 助手回复操作区：
+  - **🔊 喇叭**：播放中再次点击停止并变为 🔇，再次点击恢复播放并还原 🔊
+  - **📋 复制**整条回复
+  - **⑂ 分叉**：从此消息创建新会话（单聊复制到该消息为止的历史；群聊复制成员与到该消息为止的群消息并新建群聊）
+  - **↩ 撤回**（所有者）
+  - 最右侧显示消息时间（当天 `HH:mm:ss`，跨天带日期）
+
+### 消息渲染
+- Markdown（GFM 表格、列表、任务列表、引用、删除线、链接）
+- 代码块：语言标识、语法高亮、复制按钮
+- 数学公式：KaTeX（`$...$`、`$$...$$`、`\(...\)`、`\[...\]`）
+- 化学符号：mhchem（`\ce{...}` / `\pu{...}`，支持裸写或公式内）
+- Mermaid 图表（` ```mermaid `）懒加载渲染为 SVG
+- 文件内联预览：图片、音频、视频、HTML（沙箱 iframe）、PDF、CSV/TSV 表格、JSON 格式化、Markdown/代码文本，并带下载链接
+
+### 插件系统
+- Cordis 插件化网关：业务能力拆分为内置插件，网关仅负责认证/路由/调度/插件宿主/API
+- 管理员可启停内置插件并配置
+- 第三方插件安装：上传单文件（`.mjs`/`.js`）、本地目录、URL、npm 包（`--ignore-scripts`）
+- 运行时 `loader.create/remove` 加载/卸载，路由通过 `ctx.effect` 随插件生命周期注销
+- 外部插件持久化到 SQLite，重启后自动加载启用项；示例：`examples/plugins/hello-nexus`
+
+---
+
+## 系统架构
+
+```text
+┌──────────────────────────────┐
+│  apps/web                    │  React 19 + Vite 6 + TypeScript
+│  SPA: Chat / Group / Files   │  Markdown + KaTeX/mhchem + Mermaid + 媒体预览
+└──────────────┬───────────────┘
+               │ REST + SSE (/api/v1, Cookie / Bearer nx_…)
+┌──────────────▼───────────────┐
+│  apps/gateway                │  Cordis 4 宿主 + Loader
+│  HttpServer / OpenAPI / SSE  │  packages/core, packages/contracts
+└──────────────┬───────────────┘
+               │ 内置 Cordis 插件 (plugins/*)
+┌──────────────▼─────────────────────────────────────────────────────┐
+│ storage-sqlite │ auth-users │ rbac │ settings │ audit              │
+│ providers │ agents │ chat │ group-chat │ files │ rollback          │
+│ tts │ friends │ channels │ plugin-manager                          │
+│ memory / mcp / skills / tools（预留占位）                           │
+└────────────────────────────────────────────────────────────────────┘
+               │
+        SQLite (WAL) + 文件系统 (data/)
 ```
 
-Default gateway port is `8091`. Data is stored under `NEXUS_DATA_DIR` (default `./data`):
-- `nexus.db` — SQLite (WAL)
-- `workspaces/<userId>/` — per-user workspaces (Phase 1+)
+## 仓库结构
 
-## Environment
+```text
+apps/
+  gateway/          Cordis 网关入口、OpenAPI、健康检查
+  web/              React + Vite 前端（响应式 / Markdown / 媒体预览）
+packages/
+  contracts/        共享 TypeScript 类型
+  core/             HttpServer、错误、加密、ID/时间工具、版本号
+  cli/              `nexus` 启动器
+plugins/            内置 Cordis 插件（20 个目录）
+examples/
+  plugins/hello-nexus/  第三方插件示例
+tests/              phase0–phase7 集成测试（8 个测试文件）
+scripts/            Windows 启动守护脚本示例
+```
 
-| Variable | Default | Purpose |
+## 快速开始
+
+### 环境要求
+- **Node.js ≥ 22.5**（使用内置 `node:sqlite`；开发环境实测 Node 25）
+- **pnpm 9.x**（`packageManager` 指定 `pnpm@9.12.3`）
+- 可选：本机 CLI 智能体（`prime-agent`、`dsh`、`opencode`、`gemini`、`claude`、`codebuddy`、`codex`）按需安装，缺失的 CLI 不会阻止其他功能
+- 可选：`edge-tts`（`pip install edge-tts`，用于默认 TTS）
+
+### 安装与启动
+
+```bash
+git clone https://github.com/lisheng76/nexus.git
+cd nexus
+pnpm install
+
+cp .env.example .env        # 修改 NEXUS_ADMIN_PASSWORD 等
+pnpm build                  # 构建前端 dist 并做网关类型检查
+
+# 方式一：直接启动网关（默认 http://0.0.0.0:8091）
+pnpm start
+
+# 方式二：CLI 启动器
+pnpm nexus
+
+# 开发模式（两个终端）
+pnpm dev:gateway            # 网关 8091（tsx watch）
+pnpm dev:web                # Vite 5173，/api 代理到 8091
+```
+
+首次启动（`users` 表为空）会按 `NEXUS_ADMIN_USER` / `NEXUS_ADMIN_PASSWORD` 创建超级管理员。登录后访问 `http://localhost:8091/`。
+
+- 健康检查：`GET /api/v1/health` 返回 `{ ok, name: "nexus", version: "1.1.0", phase: 3 }`
+- OpenAPI：`GET /api/v1/openapi.json`
+- 默认端口 **8091**
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `NEXUS_PORT` | `8091` | HTTP listen port |
-| `NEXUS_HOST` | `0.0.0.0` | HTTP listen host |
-| `NEXUS_DATA_DIR` | `./data` | Data directory |
-| `NEXUS_SECRET` | auto-generated file | AES-256-GCM master key for secrets at rest |
-| `NEXUS_ADMIN_USER` | `admin` | Bootstrap superadmin username |
-| `NEXUS_ADMIN_PASSWORD` | auto-generated (logged once) | Bootstrap superadmin password |
-| `NEXUS_WEB_DIST` | `apps/web/dist` | Built frontend directory |
+| `NEXUS_PORT` | `8091` | HTTP 监听端口 |
+| `NEXUS_HOST` | `0.0.0.0` | HTTP 监听地址 |
+| `NEXUS_DATA_DIR` | `./data`（相对仓库根） | 数据目录 |
+| `NEXUS_WEB_DIST` | `apps/web/dist` | 前端构建产物目录 |
+| `NEXUS_ADMIN_USER` | `admin` | 首次启动创建的管理员用户名 |
+| `NEXUS_ADMIN_PASSWORD` | 首次启动随机并打印一次 | 首次启动创建的管理员密码 |
+| `NEXUS_SECRET` | 自动生成 `data/.nexus-secret` | AES-256-GCM 主密钥（64 位 hex 或 32 字节 base64） |
+| `NEXUS_TTS_PROXY` | `http://127.0.0.1:7897` | `edge-tts` 合成代理（也可在「设置 › 语音模型」中修改） |
+| `PRIME_AGENT_BASE_DIR` | `~/.prime/agent` | 物化 Prime Agent 模型配置时复用的原始 coding-agent 目录 |
+
+## 数据目录
+
+```text
+data/
+  nexus.db                  SQLite 数据库（WAL 模式）
+  .nexus-secret             AES-256-GCM 主密钥（未配置 NEXUS_SECRET 时生成）
+  workspaces/<userId>/      每用户工作区
+  snapshots/<userId>/objects/<sha256>   内容寻址快照对象
+  plugins/                  第三方插件（installed/、node_modules/、package.json）
+  agent-envs/prime-agent/<providerId>/  Prime Agent 独立模型配置目录
+  tts-cache/                TTS 合成缓存
+```
+
+## 智能体适配器
+
+| 适配器 | 类型 | 说明 | 原生会话恢复 | Steer |
+| --- | --- | --- | --- | --- |
+| `echo` | 内置 | 回显输入，用于测试聊天/群聊链路 | 会话 ID | ✅ |
+| `prime-agent` | CLI | Prime Agent（RLM Harness，流式 JSON） | `--resume` | 队列 |
+| `dsh` | CLI | DeepSeek Harness（headless JSON） | `--session-id` | 队列 |
+| `opencode` | CLI | OpenCode（`run --format json`） | `--session` | 队列 |
+| `gemini` | CLI | Gemini CLI（`-p` 非交互） | `--resume` | 队列 |
+| `claude` | CLI | Claude Code（`stream-json`） | `--resume` | 队列 |
+| `workbuddy` | CLI | 腾讯 CodeBuddy CLI（`stream-json`） | `--resume` | 队列 |
+| `codex` | CLI | Codex CLI（`exec --json`） | `exec resume` | 队列 |
+| `openai` | HTTP | OpenAI 兼容 `/chat/completions`（SSE） | — | ✅ |
+| `generic` | 自定义 CLI | `command` + `args`，支持 `{{session_id}}`、`{{model}}` 占位符、stdin/arg、text/jsonl | 由 `continueArgs` 控制 | 可配置 `steer` |
+
+> 无状态/可重启适配器（`echo`、`openai`、`generic`）默认支持 steer：运行中发送新消息会中止当前运行并带新上下文重启。其余适配器默认排队，可通过 `config.steer` 覆盖。
+
+## 消息渲染与交互
+
+- 富文本：Markdown/GFM、代码高亮与复制、KaTeX、mhchem、Mermaid
+- 文件块内联预览：`image/*`、`audio/*`、`video/*`、`text/html`（`sandbox=""` iframe）、`application/pdf`、CSV/TSV 表格、JSON 美化、Markdown/代码文本
+- Agent 生成或修改的文件自动附加到回复后的 `file` block（`id: ws:<path>`），并同步到对应工作区
+- 输入提示：
+  - 单聊：`/` 选择智能体或命令；`#` 选择工作区文件
+  - 群聊：`@` 选择群成员；`#` 选择群主工作区文件
+- 回复操作：🔊 朗读/停止/恢复、📋 复制、⑂ 分叉会话、↩ 撤回、时间戳
+
+## 自适应 Web UI
+
+- 使用 `100dvh`、`viewport-fit=cover`、安全区变量、`interactive-widget=resizes-content`
+- 手机端：
+  - 侧边栏变为带图标的底部导航栏
+  - 会话列表为单行横向滚动条，群头部压缩为「标题 + 发言方式下拉框 + ＋成员」
+  - 表单单列 `minmax(0, 1fr)`，输入框 16px 字号防止 iOS 自动缩放
+  - 文件表改为卡片式行布局
+  - 操作按钮触控尺寸 ≥32–44px；附件/上下文 chip 横向滚动
+  - 输入框自动增高
+- 横屏短屏（高度 ≤560px）隐藏会话条与成员行，优先保证对话区域
+- 桌面端保留侧边栏与双栏布局
+
+## API 概览
+
+所有接口以 `/api/v1` 开头；认证使用会话 Cookie 或 `Authorization: Bearer nx_…`。完整定义见 `/api/v1/openapi.json`。
+
+| 分组 | 主要接口 |
+| --- | --- |
+| 健康/元信息 | `GET /health`、`GET /meta`、`GET /openapi.json` |
+| 认证 | `POST /auth/login`、`POST /auth/register`、`POST /auth/logout`、`GET /auth/me`、`GET /auth/setup`、`GET/POST /auth/tokens`、`DELETE /auth/tokens/:id` |
+| 设置 | `GET /settings`、`GET /settings/public`、`PUT /settings/profile`、`PUT /settings/preferences`、`PUT /admin/settings` |
+| 用户/权限 | `GET/POST /users`、`PATCH/DELETE /users/:id`、`GET/PUT /users/:id/agents`、`GET /admin/audit` |
+| 智能体 | `GET /agents`、`GET/POST /admin/agents`、`PATCH/DELETE /admin/agents/:id`、`GET /friends/:userId/agents` |
+| LLM 供应商 | `GET/POST /providers`、`PATCH/DELETE /providers/:id`、`POST /providers/models`、`POST /providers/:id/test` |
+| 单聊 | `GET/POST /chat/sessions`、`GET/PATCH/DELETE /chat/sessions/:id`、`GET /chat/sessions/:id/events`、`POST /chat/sessions/:id/messages`、`POST /chat/sessions/:id/attachments`、`POST /chat/sessions/:id/abort`、`POST /chat/sessions/:id/fork` |
+| 群聊 | `GET/POST /groups`、`GET/PATCH/DELETE /groups/:id`、`POST/DELETE /groups/:id/members`、`GET/POST /groups/:id/messages`、`GET /groups/:id/events`、`POST /groups/:id/abort`、`POST /groups/:id/attachments`、`POST /groups/:id/fork`、`GET /groups/:id/files`、`GET /groups/:id/files/raw` |
+| 回滚 | `GET /chat/sessions/:id/rollbacks`、`POST /chat/sessions/:id/messages/:messageId/rollback`、`POST /chat/sessions/:id/rollbacks/:rollbackId/restore`、对应的 `/groups/.../rollbacks` |
+| 文件 | `GET /files`、`GET /files/all`、`GET /files/read`、`GET /files/raw`、`POST /files/write`、`mkdir`、`delete`、`move`、`upload`、`GET /files/snapshots` |
+| 好友/渠道 | `GET /friends`、`GET /friends/search`、`POST /friends/requests`、`POST /friends/requests/:id/respond`、`DELETE /friends/:userId`、`POST/GET /friends/invites`、`POST /friends/invites/:code/accept`、`GET /channel-contacts`、`GET/POST /channels`、`POST /channels/:id/webhook?token=…`、`POST /channels/:id/bindings` |
+| TTS | `GET /tts/voices`、`POST /tts/synthesize`、`GET/PUT /admin/tts` |
+| 插件 | `GET /plugins`、`GET /admin/plugins/external`、`POST /admin/plugins/install`、`PATCH/DELETE /admin/plugins/:id` |
+
+## 插件系统
+
+内置插件位于 `plugins/*`，由 `apps/gateway/src/main.ts` 按依赖顺序通过 Cordis Loader 加载。业务插件不直接耦合网关，而是通过 Cordis 服务（`db`、`http`、`auth`、`rbac`、`agents`、`files`、`providers`、`audit` 等）协作。
+
+第三方插件安装方式（仅管理员）：
+
+| 方式 | 请求体 | 说明 |
+| --- | --- | --- |
+| 上传/粘贴代码 | `{ source: "upload", id, name?, version?, description?, code, config? }` | 单个 `.mjs`/`.js` 模块 |
+| 本地目录 | `{ source: "local", path, id?, config? }` | 读取 `nexus-plugin.json` 或 `package.json`，整体复制到 `data/plugins/installed/<id>` |
+| URL | `{ source: "url", url, id?, name?, version?, description?, config? }` | 拉取单个模块（≤500KB，20s 超时） |
+| npm 包 | `{ source: "npm", package, id?, config? }` | `npm install --prefix data/plugins --no-save --ignore-scripts` |
+
+插件默认导出 Cordis 插件（函数/类/对象），示例见 [`examples/plugins/hello-nexus`](examples/plugins/hello-nexus/index.mjs)：
+
+```js
+export default {
+  name: "hello-nexus",
+  inject: ["http"],
+  apply(ctx) {
+    ctx.http.get("/api/v1/hello-nexus", (rc) => {
+      rc.sendJson(200, { ok: true, greeting: "Hello from an external Nexus plugin!" });
+    });
+  },
+};
+```
+
+## 开发与测试
+
+```bash
+pnpm typecheck     # 全 workspace TypeScript 检查
+pnpm build         # 前端 Vite 构建 + 网关检查
+pnpm test          # 8 个集成测试文件（phase0–phase7）
+```
+
+测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换。
+
+## 安全说明
+
+- 密码使用 Argon2id；会话 Token 仅存哈希
+- API Token 使用 `nx_` 前缀且只返回一次明文；供应商 Key 以 AES-256-GCM 加密，主密钥位于 `data/.nexus-secret` 或 `NEXUS_SECRET`
+- 工作区路径经过规范化、越界与符号链接逃逸检查
+- HTML 文件预览使用 `sandbox=""` iframe，不执行脚本、不共享同源权限
+- 第三方插件以管理员权限在网关进程内运行，请只安装可信来源
+- npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
+
+## 版本记录
+
+### v1.1.0 — 2026-12-22
+- 响应式 Web UI 全面改造：移动端底部导航、单行会话条、群模式下拉框始终可见、输入框自动增高、表单溢出修复、卡片式文件表、横屏优化
+- 富消息渲染：Markdown/GFM、代码高亮 + 复制、KaTeX、mhchem、Mermaid、媒体/网页/PDF/文本文件预览
+- 交互增强：单聊 `/` 智能体与命令、单聊/群聊 `#` 工作区上下文、群聊 `@` 成员选择、TTS 播放切换、复制/分叉/撤回/时间戳
+- LLM 供应商默认模型与 Agent 级别模型选择；Prime Agent 供应商配置物化
+- 远程 Agent（好友 + 好友智能体委托执行）
+- 群聊生成文件同步到所有成员工作区并纳入版本快照
+- 群聊模式下拉框即时切换；会话/群聊分叉接口；工作区与群文件访问接口
+- 新增集成测试 `phase7`，共 8 个测试文件全部通过
+
+### v1.0.0 — 2026-12-21
+- Phase 0：Cordis 网关、SQLite WAL、认证/RBAC、设置、审计、插件管理、OpenAPI、基础 Web UI
+- Phase 1：单聊 SSE、附件、工作区文件与快照、Agent 适配器
+- Phase 2：好友、群聊、渠道 Webhook、TTS、LLM 供应商、steer/队列、非破坏式回滚
+- Phase 3：第三方 Cordis 插件安装/启停/卸载与运行时路由生命周期
+
+## 当前限制
+
+- `memory`、`mcp`、`skills`、`tools` 插件目前为预留占位，尚未提供完整 UI/功能
+- 外部渠道出站消息为 best-effort callback；个人号逆向登录不在范围内
+- CLI 智能体能否使用任意 OpenAI 兼容供应商取决于对应 CLI 本身能力；`openai` 适配器、内置 `llm` Agent 与 Prime Agent 已由 Nexus 完整接入
+- 群聊回滚目前恢复群主工作区快照；成员工作区中的生成文件快照可在文件页查看与使用

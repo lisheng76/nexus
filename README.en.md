@@ -1,0 +1,340 @@
+# Nexus
+
+[简体中文](README.md) · **English**
+
+[![Version](https://img.shields.io/badge/version-1.1.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Tests](https://img.shields.io/badge/tests-8%2F8%20passing-1f9d6b)](tests)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
+[![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
+[![Port](https://img.shields.io/badge/default%20port-8091-blue)](apps/gateway/src/main.ts)
+
+Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and chat platform. It bundles direct and group chat, CLI/remote agents, LLM providers with per-agent model selection, TTS playback, per-user workspaces with version snapshots, friends and external channels, third-party plugin installation, and a desktop/mobile responsive web UI.
+
+---
+
+## Table of Contents
+
+- [Highlights](#highlights)
+- [Architecture](#architecture)
+- [Repository Layout](#repository-layout)
+- [Quick Start](#quick-start)
+- [Environment Variables](#environment-variables)
+- [Data Directory](#data-directory)
+- [Agent Adapters](#agent-adapters)
+- [Message Rendering & Actions](#message-rendering--actions)
+- [Responsive Web UI](#responsive-web-ui)
+- [API Overview](#api-overview)
+- [Plugin System](#plugin-system)
+- [Development & Testing](#development--testing)
+- [Security Notes](#security-notes)
+- [Release History](#release-history)
+- [Known Limitations](#known-limitations)
+
+---
+
+## Highlights
+
+### Accounts, RBAC & Security
+- Local accounts with Argon2id password hashing, HttpOnly session cookies, and personal API tokens (`nx_…`, shown once)
+- `superadmin` / `user` roles and per-user agent grants
+- `system` vs `user` resource scopes (agents, LLM providers, plugin settings, etc.)
+- Admin-controlled self-registration switch and optional registration approval
+- Audit log for sign-ins and administrative operations
+- Provider keys and other secrets encrypted at rest with **AES-256-GCM**
+
+### Direct Chat
+- Create/rename/delete sessions; SSE streaming for thinking, text, and tool calls; abort runs
+- Attachments (images, audio, video, HTML, PDF, CSV, JSON, text, …)
+- **`#` workspace-file context**: pick files from the current workspace; server-validated content is inlined into the prompt
+- **`/` slash menu**: lists available agents and commands (`/new`, `/stop`, `/clear`, `/help`), with instant agent switching for the current session
+- Messages sent during a run: stateless adapters **steer** (abort + restart with the new message); stateful CLI adapters **queue** and run automatically after the current reply
+- Generated/changed workspace files are attached to assistant replies as `file` blocks and rendered inline
+
+### Group Chat
+- Members can be agents, friend users, or external channel contacts
+- **Sequential / parallel mode** dropdown beside the group title; any group member can switch it and the change applies immediately
+- Shared context toggle, SSE streaming
+- **`@` member picker** in the composer
+- **`#` workspace-file context** from the group owner's workspace
+- **Generated-file sync**: after a group run, Nexus diffs the owner workspace and copies newly generated/modified files (preserving paths) into every user member's workspace, creating a version snapshot in each workspace
+- Group attachments (stored in the owner workspace, readable by members), non-destructive group rollback and branch restore
+
+### Agents & Models
+- Built-in adapters: `echo`, `prime-agent`, `dsh`, `opencode`, `gemini`, `claude`, `workbuddy`, `codex`, `openai` (OpenAI-compatible HTTP), `generic` (custom CLI)
+- Native session resume: `prime-agent --resume`, `dsh --session-id`, `claude --resume`, `gemini --resume`, `opencode --session`, `codex exec resume`
+- **LLM providers**: system/user CRUD, connection test, dynamic model discovery, default model, edit and refresh
+- **Per-agent default LLM**: choose a `provider → model` from a dropdown; used by both direct and group chat
+  - `openai` adapter uses the provider Base URL, decrypted API key, and model directly
+  - CLI/generic adapters receive `--model` / `{{model}}` plus `NEXUS_LLM_*` and `OPENAI_*` environment variables
+  - **Prime Agent**: Nexus materializes an isolated coding-agent directory under `data/agent-envs/prime-agent/<providerId>/` (`models.json` + `settings.json`) and runs Prime Agent with `PRIME_AGENT_CODING_AGENT_DIR`, making any OpenAI-compatible provider/model work
+- **Remote agents**: create an agent with kind `remote`, pick a friend and one of the friend's usable agents; execution delegates to that friend agent's adapter/model/provider configuration
+- Built-in **`llm` (Universal LLM)** agent using the OpenAI-compatible adapter with the selected provider/model
+
+### Workspaces & Version Management
+- Isolated per-user workspace `data/workspaces/<userId>/` with traversal and symlink-escape protection
+- Browse, upload, edit text, download, move, delete, snapshots
+- Content-addressed snapshots (`sha256` objects) with restore support
+- Non-destructive rollback: history is retained, target and later messages are hidden, workspace is restored to the pre-reply snapshot, and the original branch can be restored from a rollback point
+
+### Friends & Channels
+- Friend search, requests/accept/reject/remove, invite links, channel contacts
+- External channels: generic webhook, QQ official bot, WeCom (inbound parsing, token verification, external group bindings, best-effort outbound callback)
+- Channel contacts become group members and can trigger agent replies
+
+### Voice & Message Actions
+- TTS: `edge-tts` and OpenAI-compatible `/audio/speech`, voice list, MP3 cache, system configuration
+- Assistant reply actions:
+  - **🔊 Speaker**: click while playing to stop and show 🔇; click again to resume playback and restore 🔊
+  - **📋 Copy** the full reply
+  - **⑂ Fork**: create a new session/group chat from that message (direct chat copies history up to the message; group chat copies members and messages up to the message)
+  - **↩ Rollback** (owner/group owner)
+  - Message timestamp at the far right (`HH:mm:ss` for today, date included for older messages)
+
+### Message Rendering
+- Markdown (GFM tables, lists, task lists, blockquotes, strikethrough, links)
+- Code blocks with language badge, syntax highlighting, and copy button
+- Math: KaTeX (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`)
+- Chemistry: mhchem (`\ce{...}` / `\pu{...}`, bare or inside math)
+- Mermaid diagrams (` ```mermaid `), lazily rendered to SVG
+- Inline file previews: images, audio, video, HTML (sandboxed iframe), PDF, CSV/TSV tables, pretty JSON, Markdown/code text, with download links
+
+### Plugin System
+- The gateway is a Cordis host; business features are built-in Cordis plugins, while the gateway only handles auth/routing/scheduling/plugin hosting/API
+- Admins can enable/disable built-in plugins and configure them
+- Third-party plugin installation: upload a module (`.mjs`/`.js`), local directory, URL, or npm package (`--ignore-scripts`)
+- Runtime `loader.create/remove`; routes are tied to plugin lifetime via `ctx.effect`
+- External plugins persist in SQLite and reload on startup; example: `examples/plugins/hello-nexus`
+
+---
+
+## Architecture
+
+```text
+┌──────────────────────────────┐
+│  apps/web                    │  React 19 + Vite 6 + TypeScript
+│  SPA: Chat / Group / Files   │  Markdown + KaTeX/mhchem + Mermaid + media previews
+└──────────────┬───────────────┘
+               │ REST + SSE (/api/v1, Cookie / Bearer nx_…)
+┌──────────────▼───────────────┐
+│  apps/gateway                │  Cordis 4 host + Loader
+│  HttpServer / OpenAPI / SSE  │  packages/core, packages/contracts
+└──────────────┬───────────────┘
+               │ built-in Cordis plugins (plugins/*)
+┌──────────────▼─────────────────────────────────────────────────────┐
+│ storage-sqlite │ auth-users │ rbac │ settings │ audit              │
+│ providers │ agents │ chat │ group-chat │ files │ rollback          │
+│ tts │ friends │ channels │ plugin-manager                          │
+│ memory / mcp / skills / tools (reserved placeholders)              │
+└────────────────────────────────────────────────────────────────────┘
+               │
+        SQLite (WAL) + filesystem (data/)
+```
+
+## Repository Layout
+
+```text
+apps/
+  gateway/          Cordis gateway entry, OpenAPI, health endpoint
+  web/              React + Vite frontend (responsive UI, Markdown, previews)
+packages/
+  contracts/        Shared TypeScript API types
+  core/             HttpServer, errors, crypto, ID/time helpers, version constants
+  cli/              `nexus` launcher
+plugins/            Built-in Cordis plugins (20 directories)
+examples/
+  plugins/hello-nexus/  Example third-party plugin
+tests/              Phase 0–7 integration tests (8 test files)
+scripts/            Windows service launcher/guard example
+```
+
+## Quick Start
+
+### Requirements
+- **Node.js ≥ 22.5** (uses built-in `node:sqlite`; tested on Node 25)
+- **pnpm 9.x** (`packageManager` pins `pnpm@9.12.3`)
+- Optional CLI agents (`prime-agent`, `dsh`, `opencode`, `gemini`, `claude`, `codebuddy`, `codex`); missing CLIs do not block other features
+- Optional `edge-tts` (`pip install edge-tts`) for the default TTS provider
+
+### Install & Run
+
+```bash
+git clone https://github.com/lisheng76/nexus.git
+cd nexus
+pnpm install
+
+cp .env.example .env       # set NEXUS_ADMIN_PASSWORD etc.
+pnpm build                 # build frontend + typecheck gateway
+
+# Option 1: start the gateway (default http://0.0.0.0:8091)
+pnpm start
+
+# Option 2: CLI launcher
+pnpm nexus
+
+# Development (two terminals)
+pnpm dev:gateway           # gateway on 8091 (tsx watch)
+pnpm dev:web               # Vite 5173 with /api proxy to 8091
+```
+
+On first start (empty `users` table), the superadmin account is bootstrapped from `NEXUS_ADMIN_USER` / `NEXUS_ADMIN_PASSWORD`. Open `http://localhost:8091/` after starting.
+
+- Health: `GET /api/v1/health` → `{ ok, name: "nexus", version: "1.1.0", phase: 3 }`
+- OpenAPI: `GET /api/v1/openapi.json`
+- Default port: **8091**
+
+## Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `NEXUS_PORT` | `8091` | HTTP listen port |
+| `NEXUS_HOST` | `0.0.0.0` | HTTP listen host |
+| `NEXUS_DATA_DIR` | `./data` | Data directory |
+| `NEXUS_WEB_DIST` | `apps/web/dist` | Built frontend directory |
+| `NEXUS_ADMIN_USER` | `admin` | Bootstrap superadmin username |
+| `NEXUS_ADMIN_PASSWORD` | random, logged once | Bootstrap superadmin password |
+| `NEXUS_SECRET` | auto file `data/.nexus-secret` | AES-256-GCM master key (64-char hex or 32-byte base64) |
+| `NEXUS_TTS_PROXY` | `http://127.0.0.1:7897` | Proxy for `edge-tts` (also editable in Settings › Voice) |
+| `PRIME_AGENT_BASE_DIR` | `~/.prime/agent` | Source coding-agent dir mirrored when materializing Prime Agent provider config |
+
+## Data Directory
+
+```text
+data/
+  nexus.db                  SQLite database (WAL)
+  .nexus-secret             AES-256-GCM master key (generated when NEXUS_SECRET is unset)
+  workspaces/<userId>/      Per-user workspace
+  snapshots/<userId>/objects/<sha256>   Content-addressed snapshot objects
+  plugins/                  Third-party plugins (installed/, node_modules/, package.json)
+  agent-envs/prime-agent/<providerId>/  Isolated Prime Agent model config dir
+  tts-cache/                Cached synthesized audio
+```
+
+## Agent Adapters
+
+| Adapter | Type | Description | Native resume | Steer |
+| --- | --- | --- | --- | --- |
+| `echo` | built-in | Echoes input for chat/group testing | session id | ✅ |
+| `prime-agent` | CLI | Prime Agent (RLM Harness, stream JSON) | `--resume` | queue |
+| `dsh` | CLI | DeepSeek Harness (headless JSON) | `--session-id` | queue |
+| `opencode` | CLI | OpenCode (`run --format json`) | `--session` | queue |
+| `gemini` | CLI | Gemini CLI (non-interactive `-p`) | `--resume` | queue |
+| `claude` | CLI | Claude Code (`stream-json`) | `--resume` | queue |
+| `workbuddy` | CLI | Tencent CodeBuddy CLI (`stream-json`) | `--resume` | queue |
+| `codex` | CLI | Codex CLI (`exec --json`) | `exec resume` | queue |
+| `openai` | HTTP | OpenAI-compatible `/chat/completions` (SSE) | — | ✅ |
+| `generic` | custom CLI | `command` + `args`, `{{session_id}}`/`{{model}}` placeholders, stdin/arg, text/jsonl | via `continueArgs` | configurable |
+
+> Stateless/restartable adapters (`echo`, `openai`, `generic`) steer by default: sending a message during a run aborts it and restarts with the new message. Other adapters queue by default; override with `config.steer`.
+
+## Message Rendering & Actions
+
+- Rich text: Markdown/GFM, code highlighting + copy, KaTeX, mhchem, Mermaid
+- Inline file blocks: `image/*`, `audio/*`, `video/*`, `text/html` (`sandbox=""` iframe), `application/pdf`, CSV/TSV tables, pretty JSON, Markdown/code text
+- Generated/changed files are attached to assistant replies as `file` blocks (`id: ws:<path>`)
+- Composer helpers:
+  - Direct chat: `/` agents + commands; `#` workspace-file context
+  - Group chat: `@` group members; `#` group-owner workspace files
+- Reply actions: 🔊 speak/stop/resume, 📋 copy, ⑂ fork session/group, ↩ rollback, timestamp
+
+## Responsive Web UI
+
+- Uses `100dvh`, `viewport-fit=cover`, safe-area insets, `interactive-widget=resizes-content`
+- On phones:
+  - Sidebar becomes an icon bottom tab bar
+  - Sessions become a single-row horizontally scrollable strip; the group header compacts to title + always-visible mode select + `＋成员`
+  - Forms collapse to one column with `minmax(0, 1fr)` and 16px inputs (prevents iOS focus zoom)
+  - File list becomes card-style rows
+  - Touch targets ≥32–44px; attachment/context chips scroll horizontally; composer auto-grows
+- Short landscape phones (height ≤560px) hide non-essential strips to prioritise the conversation
+- Desktop retains the sidebar and two-column layouts
+
+## API Overview
+
+All endpoints live under `/api/v1`; authenticate with the session cookie or `Authorization: Bearer nx_…`. See `/api/v1/openapi.json` for the machine-readable spec.
+
+| Area | Main endpoints |
+| --- | --- |
+| Health/meta | `GET /health`, `GET /meta`, `GET /openapi.json` |
+| Auth | `POST /auth/login`, `POST /auth/register`, `POST /auth/logout`, `GET /auth/me`, `GET /auth/setup`, `GET/POST /auth/tokens`, `DELETE /auth/tokens/:id` |
+| Settings | `GET /settings`, `GET /settings/public`, `PUT /settings/profile`, `PUT /settings/preferences`, `PUT /admin/settings` |
+| Users/RBAC | `GET/POST /users`, `PATCH/DELETE /users/:id`, `GET/PUT /users/:id/agents`, `GET /admin/audit` |
+| Agents | `GET /agents`, `GET/POST /admin/agents`, `PATCH/DELETE /admin/agents/:id`, `GET /friends/:userId/agents` |
+| LLM providers | `GET/POST /providers`, `PATCH/DELETE /providers/:id`, `POST /providers/models`, `POST /providers/:id/test` |
+| Direct chat | `GET/POST /chat/sessions`, `GET/PATCH/DELETE /chat/sessions/:id`, `GET /chat/sessions/:id/events`, `POST /chat/sessions/:id/messages`, `POST /chat/sessions/:id/attachments`, `POST /chat/sessions/:id/abort`, `POST /chat/sessions/:id/fork` |
+| Group chat | `GET/POST /groups`, `GET/PATCH/DELETE /groups/:id`, `POST/DELETE /groups/:id/members`, `GET/POST /groups/:id/messages`, `GET /groups/:id/events`, `POST /groups/:id/abort`, `POST /groups/:id/attachments`, `POST /groups/:id/fork`, `GET /groups/:id/files`, `GET /groups/:id/files/raw` |
+| Rollback | `GET /chat/sessions/:id/rollbacks`, `POST /chat/sessions/:id/messages/:messageId/rollback`, `POST /chat/sessions/:id/rollbacks/:rollbackId/restore`, equivalent `/groups/.../rollbacks` |
+| Files | `GET /files`, `GET /files/all`, `GET /files/read`, `GET /files/raw`, `POST /files/write`, `mkdir`, `delete`, `move`, `upload`, `GET /files/snapshots` |
+| Friends/channels | `GET /friends`, `GET /friends/search`, `POST /friends/requests`, `POST /friends/requests/:id/respond`, `DELETE /friends/:userId`, `POST/GET /friends/invites`, `POST /friends/invites/:code/accept`, `GET /channel-contacts`, `GET/POST /channels`, `POST /channels/:id/webhook?token=…`, `POST /channels/:id/bindings` |
+| TTS | `GET /tts/voices`, `POST /tts/synthesize`, `GET/PUT /admin/tts` |
+| Plugins | `GET /plugins`, `GET /admin/plugins/external`, `POST /admin/plugins/install`, `PATCH/DELETE /admin/plugins/:id` |
+
+## Plugin System
+
+Built-in plugins live in `plugins/*` and are loaded by `apps/gateway/src/main.ts` through the Cordis Loader. Business plugins collaborate through Cordis services (`db`, `http`, `auth`, `rbac`, `agents`, `files`, `providers`, `audit`, …) instead of coupling to the gateway.
+
+Third-party installation (admin only):
+
+| Source | Request body | Notes |
+| --- | --- | --- |
+| Upload/paste | `{ source: "upload", id, name?, version?, description?, code, config? }` | Single `.mjs`/`.js` module |
+| Local directory | `{ source: "local", path, id?, config? }` | Reads `nexus-plugin.json` or `package.json`; copied to `data/plugins/installed/<id>` |
+| URL | `{ source: "url", url, id?, name?, version?, description?, config? }` | Fetches a single module (≤500KB, 20s timeout) |
+| npm package | `{ source: "npm", package, id?, config? }` | `npm install --prefix data/plugins --no-save --ignore-scripts` |
+
+A plugin default-exports a Cordis plugin (function/class/object). Example: [`examples/plugins/hello-nexus`](examples/plugins/hello-nexus/index.mjs):
+
+```js
+export default {
+  name: "hello-nexus",
+  inject: ["http"],
+  apply(ctx) {
+    ctx.http.get("/api/v1/hello-nexus", (rc) => {
+      rc.sendJson(200, { ok: true, greeting: "Hello from an external Nexus plugin!" });
+    });
+  },
+};
+```
+
+## Development & Testing
+
+```bash
+pnpm typecheck     # TypeScript checks across the workspace
+pnpm build         # Vite frontend build + gateway check
+pnpm test          # 8 integration test files (phase 0–7)
+```
+
+Tests use temporary data directories and local mocks. Coverage includes: gateway/auth/RBAC/plugins, streaming chat/attachments/adapters/isolation, friends/group chat/channels/providers/TTS/rollback/steer, third-party plugin install and persistence, provider default models and remote agents, group generated-file sync, workspace context/media file blocks, session/group fork, and group mode switching.
+
+## Security Notes
+
+- Passwords hashed with Argon2id; session tokens stored hashed
+- API tokens use the `nx_` prefix and are shown once; provider keys are encrypted with AES-256-GCM (master key in `data/.nexus-secret` or `NEXUS_SECRET`)
+- Workspace paths are normalized and checked against traversal/symlink escapes
+- HTML file previews use `sandbox=""` iframes (no scripts, opaque origin)
+- Third-party plugins run in-process with gateway privileges — install only trusted plugins
+- npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
+
+## Release History
+
+### v1.1.0 — 2026-12-22
+- Comprehensive responsive web UI overhaul: mobile bottom navigation, single-row session strips, always-visible group mode select, auto-growing composer, fixed mobile form overflow, card-style file table, landscape layout
+- Rich message rendering: Markdown/GFM, syntax-highlighted code + copy, KaTeX, mhchem, Mermaid, inline image/audio/video/HTML/PDF/text previews
+- Composer & actions: `/` agents & commands, `#` workspace-file context, `@` group member picker, TTS play/stop/resume toggle, copy/fork/rollback/timestamp
+- LLM provider default models and per-agent model selection; Prime Agent provider config materialization
+- Remote agents bound to a friend's agent, delegating execution
+- Group-generated files synced to every user member's workspace with version snapshots
+- Instant group mode switching; session/group fork APIs; workspace and group file access APIs
+- Added `phase7` integration tests; all 8 test files pass
+
+### v1.0.0 — 2026-12-21
+- Phase 0: Cordis gateway, SQLite WAL, auth/RBAC, settings, audit, plugin manager, OpenAPI, base web UI
+- Phase 1: direct chat SSE, attachments, workspace files and snapshots, agent adapters
+- Phase 2: friends, group chat, channel webhooks, TTS, LLM providers, steer/queue, non-destructive rollback
+- Phase 3: third-party Cordis plugin install/enable/uninstall with runtime route lifecycle
+
+## Known Limitations
+
+- `memory`, `mcp`, `skills`, and `tools` plugins are reserved placeholders without full UI/features yet
+- Outbound channel messages are best-effort callbacks; personal-account reverse-engineered connectors are out of scope
+- Whether a CLI agent can use an arbitrary OpenAI-compatible provider depends on that CLI; the `openai` adapter, built-in `llm` agent, and Prime Agent are fully wired by Nexus
+- Group rollback restores the group owner's workspace snapshot; member workspace snapshots created by file sync are visible in the Files page

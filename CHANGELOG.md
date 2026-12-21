@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
+
+## [1.1.0] - 2026-12-22
+
+### Added
+- Responsive web UI overhaul for phones, tablets, and short landscape screens:
+  - bottom tab bar with icons and safe-area insets
+  - single-row horizontally scrollable session strips
+  - compact group header with an always-visible `顺序发言 / 并行回答` mode dropdown (editable by any member, effective immediately) and a collapsible `＋成员` manager
+  - auto-growing composer, touch-sized action buttons, mobile card-style file table, stacked mobile forms without overflow, landscape-phone layout
+- Rich message rendering in direct and group chat:
+  - Markdown/GFM (tables, task lists, blockquotes, strikethrough, breaks)
+  - syntax-highlighted code blocks with language label and copy button
+  - KaTeX math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`)
+  - mhchem chemistry (`\ce{...}` / `\pu{...}`, bare or inside math)
+  - lazy-loaded Mermaid diagrams (` ```mermaid `)
+  - inline previews for images, audio, video, HTML (sandboxed iframe), PDF, CSV/TSV tables, pretty JSON, Markdown/code text, with download links
+  - agent-generated/modified files automatically attached to assistant replies as `file` blocks
+- Composer helpers:
+  - group `@` member picker
+  - direct/group `#` workspace-file context (`contextFiles`, server-side validation, prompt inlining, chips)
+  - direct chat `/` menu listing agents (instant session agent switching) and commands (`/new`, `/stop`, `/clear`, `/help`)
+- Message actions: 🔊 speaker toggle (play → stop/🔇 → resume/🔊), 📋 copy reply, ⑂ fork chat session / group chat from a message, ↩ rollback, and message timestamp at the far right
+- LLM providers: dynamic model discovery (`POST /api/v1/providers/models`), default model per provider, inline refresh/edit/test with row-level feedback, `default_model` migration (schema v5)
+- Agents: per-agent default provider/model selection (`llmProviderId` + `llmModel`), built-in `llm` OpenAI-compatible agent, provider connection injection for CLI/generic adapters, isolated Prime Agent provider config materialization (`PRIME_AGENT_CODING_AGENT_DIR`)
+- Remote agents: bind a remote agent to a friend's usable agent via `GET /api/v1/friends/:userId/agents`; runtime delegates to the friend agent's configuration in direct and group chat
+- Group generated-file sync: diff workspace before/after a group run, copy new/modified files to every user member's workspace, create snapshots in each workspace, and emit `files_synced`
+- APIs: `POST /api/v1/chat/sessions/:id/fork`, `POST /api/v1/groups/:id/fork`, `GET /api/v1/files/all`, `GET /api/v1/groups/:id/files`, `GET /api/v1/groups/:id/files/raw`; `PATCH /api/v1/chat/sessions/:id` accepts `agentId`; `PATCH /api/v1/groups/:id` allows members to change `mode`
+- Integration test `tests/phase7.integration.test.mjs` (8 test files total)
+
+### Changed
+- Project version bumped to `1.1.0` in root package, gateway, web, CLI, and `NEXUS_VERSION`.
+- Group attachments and file previews are served from the group owner's workspace.
+- Files page previews non-text files with the shared media preview component.
+- README rewritten in full Chinese (`README.md`) and English (`README.en.md`); added `.env.example` and `CHANGELOG.md`.
+
+### Fixed
+- Prime Agent rejected Nexus provider model ids (`Model "…" not found`); provider/model is now materialized into an isolated coding-agent dir.
+- Provider `测试`/`刷新模型` buttons now report results inline in the provider row and top banner.
+- mhchem chemistry was not rendered due to duplicate KaTeX versions; pinned to `katex@0.16.47`.
+- Mobile settings forms overflowed because grid tracks expanded to min-content; fixed with `minmax(0, 1fr)` and width constraints.
+- Group mode dropdown was hard to reach/hidden on phones; now always visible and touch-sized.
+- Text/markdown placeholder truncation and composer height on narrow screens.
+
+## [1.0.0] - 2026-12-21
+
+### Added
+- Phase 0: Cordis gateway, SQLite WAL storage, auth/users (Argon2id, cookie sessions, API tokens), RBAC & per-user agent grants, settings, audit log, plugin manager, OpenAPI, base web UI
+- Phase 1: direct chat sessions/SSE streaming/attachments, per-user workspace files with snapshots, agent adapter runtime (`echo`, `prime-agent`, `dsh`, `opencode`, `gemini`, `claude`, `workbuddy`, `codex`, `openai`, `generic`)
+- Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
+- Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
+
+[1.1.0]: https://github.com/lisheng76/nexus/releases/tag/v1.1.0
+[1.0.0]: https://github.com/lisheng76/nexus/releases/tag/v1.0.0
