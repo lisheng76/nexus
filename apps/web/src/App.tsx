@@ -862,13 +862,14 @@ export default function App() {
       <div className="body">
         <aside className="sidebar">
           {[
-            { id: "chat", label: "聊天", phase: "Phase 1" },
-            { id: "files", label: "文件", phase: "Phase 1" },
-            { id: "group", label: "群聊", phase: "Phase 2" },
-            { id: "settings", label: "设置", phase: "Phase 3" },
+            { id: "chat", label: "聊天", icon: "💬", phase: "Phase 1" },
+            { id: "files", label: "文件", icon: "📁", phase: "Phase 1" },
+            { id: "group", label: "群聊", icon: "👥", phase: "Phase 2" },
+            { id: "settings", label: "设置", icon: "⚙️", phase: "Phase 3" },
           ].map((item) => (
             <button key={item.id} type="button" className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>
-              <span>{item.label}</span><span className="muted small">{item.phase}</span>
+              <span className="nav-label"><span className="nav-icon" aria-hidden="true">{item.icon}</span><span>{item.label}</span></span>
+              <span className="muted small">{item.phase}</span>
             </button>
           ))}
         </aside>

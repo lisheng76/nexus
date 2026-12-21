@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./api";
+import FilePreview from "./FilePreview";
 
 type FileEntry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
 type Snapshot = { id: string; label: string; fileCount: number; totalBytes: number; createdAt: string };
@@ -10,9 +11,6 @@ function errMessage(e: unknown): string {
 }
 function isTextName(name: string): boolean {
   return /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|xml|csv|yml|yaml|toml|ini|log|sh|ps1|sql)$/i.test(name);
-}
-function isImageName(name: string): boolean {
-  return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(name);
 }
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -38,7 +36,6 @@ export default function FilesView() {
   const [content, setContent] = useState("");
   const [draft, setDraft] = useState("");
   const [isText, setIsText] = useState(false);
-  const [isImage, setIsImage] = useState(false);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
@@ -66,7 +63,6 @@ export default function FilesView() {
     }
     setSelected(ent.path);
     setIsText(isTextName(ent.name));
-    setIsImage(isImageName(ent.name));
     if (isTextName(ent.name)) {
       try {
         const res = await api<{ content: string }>(`/api/v1/files/read?path=${encodeURIComponent(ent.path)}`);
@@ -176,13 +172,7 @@ export default function FilesView() {
               </div>
             </div>
             {isText && <textarea className="file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />}
-            {isImage && <img className="image-preview" src={rawUrl} alt={selected} />}
-            {!isText && !isImage && (
-              <div className="stack">
-                <p className="muted">二进制文件，可下载查看。</p>
-                <a className="button-link" href={rawUrl} target="_blank" rel="noreferrer">在新标签页打开</a>
-              </div>
-            )}
+            {!isText && <FilePreview block={{ id: "", name: selected.split("/").pop() || selected, mime: "", size: 0, path: selected }} url={rawUrl} />}
           </>
         )}
       </section>

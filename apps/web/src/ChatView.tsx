@@ -231,6 +231,12 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     if (!agents.some((a) => a.id === agentId) && agents.length) setAgentId(agents[0].id);
   }, [agents, agentId]);
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [messages, live]);
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [draft]);
 
   const activeSession = sessions.find((s) => s.id === selectedId);
   const activeAgentId = activeSession?.agentId || agentId;
@@ -526,7 +532,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   onChange={(e) => { setDraft(e.target.value); detectSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
-                  placeholder="输入消息…（/ 智能体或命令，# 工作区文件）"
+                  placeholder="输入消息…（/ 命令，# 文件）"
                   title="运行中继续发送将进入队列，回复完成后自动发送"
                   rows={1}
                   onKeyDown={(e) => {

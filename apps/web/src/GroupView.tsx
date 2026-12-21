@@ -68,6 +68,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const [pickUsers, setPickUsers] = useState<string[]>([]);
   const [pickContacts, setPickContacts] = useState<string[]>([]);
   const [rollbacks, setRollbacks] = useState<any[]>([]);
+  const [showAddMember, setShowAddMember] = useState(false);
   const [addMember, setAddMember] = useState({ type: "agent", id: "" });
   const esRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
@@ -167,6 +168,12 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   }, [selectedId, loadDetail, loadGroups, refreshGroupFiles]);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [detail?.messages, live]);
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [draft]);
 
   const isOwner = !!detail && (detail.group.ownerUserId === currentUserId || isAdmin);
   const memberKeys = new Set((detail?.members || []).map((m) => `${m.type}:${m.id}`));
@@ -381,15 +388,18 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
           <>
             <div className="group-head">
               <div className="group-title-row">
-                <div><b>{detail.group.title}</b> <span className="muted small">{detail.group.shareContext ? "共享上下文" : "独立上下文"}</span></div>
-                {detail.group.ownerUserId === currentUserId ? (
-                  <select className="group-mode-select" value={detail.group.mode} onChange={(e) => void changeMode(e.target.value as "sequential" | "parallel")} title="切换群聊发言方式">
+                <div className="group-title-text"><b>{detail.group.title}</b> <span className="muted small">{detail.group.shareContext ? "共享上下文" : "独立上下文"}</span></div>
+                <div className="group-head-actions">
+                  <select className="group-mode-select" value={detail.group.mode} onChange={(e) => void changeMode(e.target.value as "sequential" | "parallel")} title="切换群聊发言方式" aria-label="群聊发言方式">
                     <option value="sequential">顺序发言</option>
                     <option value="parallel">并行回答</option>
                   </select>
-                ) : (
-                  <span className="muted small">{detail.group.mode === "parallel" ? "并行回答" : "顺序发言"}</span>
-                )}
+                  {isOwner && (
+                    <button type="button" className={`small-btn group-admin-toggle${showAddMember ? " active" : ""}`} onClick={() => setShowAddMember((v) => !v)} title="管理群成员">
+                      {showAddMember ? "收起" : "＋成员"}
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="group-members-row">
                 {detail.members.map((m) => (
@@ -399,8 +409,8 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                   </span>
                 ))}
               </div>
-              {isOwner && (
-                <div className="inline-form wrap" style={{ marginTop: 6 }}>
+              {isOwner && showAddMember && (
+                <div className="inline-form wrap group-add-member">
                   <select value={addMember.type} onChange={(e) => setAddMember({ type: e.target.value, id: "" })}><option value="agent">智能体</option><option value="user">好友用户</option><option value="channel_contact">渠道联系人</option></select>
                   <select value={addMember.id} onChange={(e) => setAddMember({ ...addMember, id: e.target.value })}>
                     <option value="">选择成员</option>
@@ -489,7 +499,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   rows={1}
-                  placeholder="输入群聊消息…（@ 群成员，# 工作区文件）"
+                  placeholder="输入群聊消息…（@ #）"
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {
                       if (e.key === "ArrowDown") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index + 1) % suggestionItems.length } : s); return; }

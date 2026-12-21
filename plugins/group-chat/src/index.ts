@@ -213,9 +213,13 @@ export class GroupChatService extends Service {
 
     http.patch("/api/v1/groups/:id", async (rc) => {
       const user = await this.requireUser(rc);
-      const group = this.requireOwner(user, rc.params.id);
+      const group = this.requireGroupAccess(user, rc.params.id);
+      const isOwner = group.ownerUserId === user.id;
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      if (!isOwner && (body.title !== undefined || body.shareContext !== undefined)) {
+        throw new HttpError(403, "FORBIDDEN", "Only group owner can change title or context sharing");
+      }
       if (body.title !== undefined) this.db.run("UPDATE group_sessions SET title = ?, updated_at = ? WHERE id = ?", asString(body.title, "title", { min: 1, max: 120 }), nowIso(), group.id);
       if (body.mode !== undefined) {
         if (body.mode !== "sequential" && body.mode !== "parallel") throw new HttpError(400, "VALIDATION_ERROR", "mode must be sequential or parallel");
