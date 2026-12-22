@@ -4,6 +4,7 @@ import { blocksPlainText, blocksSpeechText, stopSpeech, toggleSpeech, useSpeechS
 import RichText from "./RichText";
 import FilePreview, { fmtFileSize } from "./FilePreview";
 import CopyButton from "./CopyButton";
+import CompactSelect from "./CompactSelect";
 import { formatMessageTime } from "./time";
 
 type Block =
@@ -417,11 +418,23 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
               </div>
               {isOwner && showAddMember && (
                 <div className="inline-form wrap group-add-member">
-                  <select value={addMember.type} onChange={(e) => setAddMember({ type: e.target.value, id: "" })}><option value="agent">智能体</option><option value="user">好友用户</option><option value="channel_contact">渠道联系人</option></select>
-                  <select value={addMember.id} onChange={(e) => setAddMember({ ...addMember, id: e.target.value })}>
-                    <option value="">选择成员</option>
-                    {addOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-                  </select>
+                  <CompactSelect
+                    value={addMember.type}
+                    options={[
+                      { value: "agent", label: "智能体" },
+                      { value: "user", label: "好友用户" },
+                      { value: "channel_contact", label: "渠道联系人" },
+                    ]}
+                    onChange={(value) => setAddMember({ type: value, id: "" })}
+                    ariaLabel="成员类型"
+                  />
+                  <CompactSelect
+                    value={addMember.id}
+                    options={[{ value: "", label: "选择成员" }, ...addOptions.map((o) => ({ value: o.id, label: o.label }))]}
+                    onChange={(value) => setAddMember({ ...addMember, id: value })}
+                    ariaLabel="选择成员"
+                    title="选择成员"
+                  />
                   <button type="button" onClick={() => void addMemberToGroup()} disabled={!addMember.id}>添加成员</button>
                 </div>
               )}

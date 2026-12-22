@@ -4,6 +4,7 @@ import { blocksPlainText, blocksSpeechText, stopSpeech, toggleSpeech, useSpeechS
 import RichText from "./RichText";
 import FilePreview, { fmtFileSize } from "./FilePreview";
 import CopyButton from "./CopyButton";
+import CompactSelect from "./CompactSelect";
 import { formatMessageTime } from "./time";
 
 type ContentBlock =
@@ -507,15 +508,17 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     <div className="chat-layout">
       <aside className="chat-sessions">
         <div className="chat-sessions-head">
-          <select
+          <CompactSelect
             value={selectedId ? (activeSession?.agentId || agentId) : agentId}
-            onChange={(e) => { if (selectedId) void switchAgent(e.target.value); else setAgentId(e.target.value); }}
-            aria-label={selectedId ? "切换当前对话智能体" : "选择智能体"}
+            options={
+              agents.length
+                ? agents.map((a) => ({ value: a.id, label: agentLabelOf(a, a.id) }))
+                : [{ value: "", label: "无可用智能体" }]
+            }
+            onChange={(value) => { if (!value) return; if (selectedId) void switchAgent(value); else setAgentId(value); }}
+            ariaLabel={selectedId ? "切换当前对话智能体" : "选择智能体"}
             title={selectedId ? "切换当前对话智能体（保留原上下文）" : "选择智能体"}
-          >
-            {agents.map((a) => <option key={a.id} value={a.id}>{agentLabelOf(a, a.id)}</option>)}
-            {!agents.length && <option value="">无可用智能体</option>}
-          </select>
+          />
           <button className="primary" type="button" onClick={newSession}>新会话</button>
         </div>
         <div className="chat-session-list">

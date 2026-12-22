@@ -1,0 +1,124 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+
+export type CompactSelectOption = { value: string; label: string };
+
+type Props = {
+  value: string;
+  options: CompactSelectOption[];
+  onChange: (value: string) => void;
+  ariaLabel?: string;
+  title?: string;
+  className?: string;
+};
+
+type MenuPos = { top?: number; bottom?: number; left: number; width: number; maxHeight: number };
+
+export default function CompactSelect({ value, options, onChange, ariaLabel, title, className }: Props) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<MenuPos | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const selected = options.find((o) => o.value === value);
+
+  const place = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(Math.max(rect.width, 132), vw - 16, 220);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, vw - width - 8));
+    const below = vh - rect.bottom - 8;
+    const above = rect.top - 8;
+    const openUp = below < 150 && above > below;
+    const maxHeight = Math.max(96, Math.min(240, Math.floor((openUp ? above : below) - 2)));
+    setPos(
+      openUp
+        ? { bottom: vh - rect.top + 4, left, width, maxHeight }
+        : { top: rect.bottom + 4, left, width, maxHeight },
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    place();
+  }, [open, place]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    const close = () => setOpen(false);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [open]);
+
+  return (
+    <div className={`compact-select${className ? ` ${className}` : ""}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="compact-select-trigger"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={title}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="compact-select-label">{selected?.label ?? ""}</span>
+        <span className="compact-select-caret" aria-hidden="true">▾</span>
+      </button>
+      {open && pos
+        ? createPortal(
+            <div
+              ref={menuRef}
+              className="compact-select-menu"
+              role="listbox"
+              aria-label={ariaLabel}
+              style={{
+                left: pos.left,
+                top: pos.top,
+                bottom: pos.bottom,
+                width: pos.width,
+                maxHeight: pos.maxHeight,
+              }}
+            >
+              {options.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="option"
+                  aria-selected={o.value === value}
+                  className={`compact-select-option${o.value === value ? " selected" : ""}`}
+                  onClick={() => {
+                    setOpen(false);
+                    if (o.value !== value) onChange(o.value);
+                  }}
+                >
+                  <span className="compact-select-option-label">{o.label}</span>
+                  {o.value === value && <span className="compact-select-check" aria-hidden="true">✓</span>}
+                </button>
+              ))}
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
+}

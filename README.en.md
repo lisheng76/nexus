@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.4.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.4.6 — 2026-12-22
+- Replaced the direct-chat agent select and group add-member selects with custom compact dropdown menus instead of the oversized native mobile picker
+- Menu rows are about 28px tall with 13px text in a small rounded popup, scroll inside when needed, close on outside click/Esc, and open upward/downward automatically
 
 ### v1.4.5 — 2026-12-22
 - Based on v1.4.2, reverting the v1.4.3/v1.4.4 DeepSeek Harness plugin market features
