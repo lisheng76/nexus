@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.2 — 2026-12-22
+- 任意 Nexus 实例内置可选中继端点（`/api/register`、`/api/devices`、`/api/forward`、`/api/inbox`、`/health`），无需单独部署也可作为中继服务器
+- 默认中继地址调整为 `http://82.157.11.229:8090/`
+- 自动清理超过 60 秒未活跃的局域网发现测试设备，保持设备列表干净
 
 ### v1.6.1 — 2026-12-22
 - 修复跨设备局域网发现地址选择与手工设备地址被覆盖问题，优先使用 10.x 局域网地址

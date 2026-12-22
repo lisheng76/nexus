@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.2] - 2026-12-22
+
+### Added
+- Built-in relay endpoints in the federation plugin (`/health`, `/relay/health`, `/api/register`, `/api/heartbeat`, `/api/devices`, `/api/forward`, `/api/inbox`) so any Nexus instance can serve as a relay hub (in-memory, no persistence), including deployments behind a public reverse proxy/NAT.
+- Automatic cleanup of inactive LAN-discovered devices older than 60s.
+
+### Changed
+- Default relay URL changed to `http://82.157.11.229:8090/`.
+
 ## [1.6.1] - 2026-12-22
 
 ### Fixed
@@ -266,6 +275,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.2]: https://github.com/lisheng76/nexus/releases/tag/v1.6.2
 [1.6.1]: https://github.com/lisheng76/nexus/releases/tag/v1.6.1
 [1.6.0]: https://github.com/lisheng76/nexus/releases/tag/v1.6.0
 [1.5.5]: https://github.com/lisheng76/nexus/releases/tag/v1.5.5

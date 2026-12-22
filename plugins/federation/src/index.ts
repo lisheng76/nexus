@@ -17,7 +17,7 @@ import { appendFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/p
 import { hostname, networkInterfaces } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import dgram from "node:dgram";
-import { HttpError, asString, isRecord, newId, nowIso, randomToken, type HttpServer, type RouteContext } from "@nexus/core";
+import { HttpError, NEXUS_VERSION, asString, isRecord, newId, nowIso, randomToken, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 import type { AgentDefinition, UserPublic } from "@nexus/contracts";
 import type { AgentRunInput, AgentRunResult, AgentStreamEvent } from "@nexus/plugin-agents/adapters";
@@ -90,7 +90,18 @@ type Envelope = {
   signature: string;
 };
 
-const DEFAULT_RELAY_URL = "http://82.157.11.229:40963/";
+type EmbeddedRelayDevice = {
+  id: string;
+  name: string;
+  address: string;
+  port: number;
+  publicKey: string;
+  tokenHash: string;
+  observedIp: string;
+  lastSeen: number;
+};
+
+const DEFAULT_RELAY_URL = "http://82.157.11.229:8090/";
 const MAX_SYNC_FILE = 5 * 1024 * 1024;
 const MAX_SYNC_TOTAL = 15 * 1024 * 1024;
 
@@ -144,6 +155,8 @@ export class FederationService extends Service {
   private pendingRpc = new Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: NodeJS.Timeout }>();
   private pendingRuns = new Map<string, { onEvent: (ev: AgentStreamEvent) => void; resolve: (v: AgentRunResult) => void; reject: (e: any) => void; timer: NodeJS.Timeout }>();
   private retryFriendAt = 0;
+  private embeddedRelayDevices = new Map<string, EmbeddedRelayDevice>();
+  private embeddedRelayInbox = new Map<string, Array<Record<string, unknown>>>();
 
   constructor(ctx: Context) {
     super(ctx, "federation");
@@ -151,6 +164,7 @@ export class FederationService extends Service {
     const http = ctx.http as HttpServer;
     this.registerRoutes(http);
     this.registerPeerRoutes(http);
+    this.registerEmbeddedRelayRoutes(http);
     this.startLoops();
   }
 
@@ -470,6 +484,107 @@ export class FederationService extends Service {
     });
   }
 
+  /** Optional built-in relay endpoints so any Nexus instance can act as a relay hub. */
+  private registerEmbeddedRelayRoutes(http: HttpServer): void {
+    const relayHealth = (rc: RouteContext) => {
+      const now = Date.now();
+      rc.sendJson(200, {
+        ok: true, name: "nexus-relay", version: NEXUS_VERSION,
+        devices: this.embeddedRelayDevices.size,
+        online: Array.from(this.embeddedRelayDevices.values()).filter((d) => now - d.lastSeen <= 30_000).length,
+      });
+    };
+    http.get("/health", relayHealth);
+    http.get("/relay/health", relayHealth);
+    http.post("/api/register", async (rc) => {
+      const body = await rc.readJson().catch(() => ({}));
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const id = String(body.deviceId || "").trim();
+      const name = String(body.name || id).slice(0, 120);
+      const address = String(body.address || "").slice(0, 300);
+      const port = Number(body.port) || 8091;
+      const publicKey = String(body.publicKey || "").slice(0, 4000);
+      const token = String(body.token || "");
+      if (!/^[a-zA-Z0-9_-]{4,120}$/.test(id) || token.length < 8 || !publicKey) {
+        throw new HttpError(400, "VALIDATION_ERROR", "deviceId, token and publicKey are required");
+      }
+      this.embeddedRelayDevices.set(id, {
+        id, name, address, port, publicKey, tokenHash: sha256Hex(token),
+        observedIp: String(rc.ip || "").replace(/^::ffff:/, ""), lastSeen: Date.now(),
+      });
+      rc.sendJson(200, { ok: true, deviceId: id, observedIp: rc.ip, relayTime: new Date().toISOString() });
+    });
+    http.post("/api/heartbeat", async (rc) => {
+      const body = await rc.readJson().catch(() => ({}));
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const id = String(body.deviceId || "");
+      const dev = this.embeddedRelayDevices.get(id);
+      if (!dev || !safeEqual(sha256Hex(String(body.token || "")), dev.tokenHash)) throw new HttpError(401, "UNAUTHORIZED", "Unknown device or invalid token");
+      if (body.address !== undefined) dev.address = String(body.address || "").slice(0, 300);
+      if (body.name !== undefined) dev.name = String(body.name || id).slice(0, 120);
+      dev.lastSeen = Date.now();
+      rc.sendJson(200, { ok: true });
+    });
+    http.get("/api/devices", (rc) => {
+      const id = String(rc.query.get("deviceId") || "");
+      const token = String(rc.query.get("token") || "");
+      const dev = this.embeddedRelayDevices.get(id);
+      if (!dev || !safeEqual(sha256Hex(token), dev.tokenHash)) throw new HttpError(401, "UNAUTHORIZED", "Unknown device or invalid token");
+      dev.lastSeen = Date.now();
+      const now = Date.now();
+      const requesterIp = String(rc.ip || "").replace(/^::ffff:/, "");
+      const devices = Array.from(this.embeddedRelayDevices.values()).filter((d) => d.id !== id).map((d) => ({
+        id: d.id, name: d.name, address: d.address, port: d.port, publicKey: d.publicKey,
+        observedIp: d.observedIp || requesterIp, online: now - d.lastSeen <= 30_000,
+        lastSeen: new Date(d.lastSeen).toISOString(),
+        directCandidates: [d.address, d.observedIp ? `http://${d.observedIp}:${d.port || 8091}` : ""].filter(Boolean),
+      }));
+      rc.sendJson(200, { devices });
+    });
+    http.post("/api/forward", async (rc) => {
+      const body = await rc.readJson().catch(() => ({}));
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const fromId = String(rc.req.headers["x-device-id"] || body.from || "");
+      const token = String(rc.req.headers["x-device-token"] || body.token || "");
+      const from = this.embeddedRelayDevices.get(fromId);
+      if (!from || !safeEqual(sha256Hex(token), from.tokenHash)) throw new HttpError(401, "UNAUTHORIZED", "Unknown device or invalid token");
+      from.lastSeen = Date.now();
+      const to = String(body.to || "").trim();
+      const envelope = body.envelope;
+      if (!to || !envelope || typeof envelope !== "object") throw new HttpError(400, "VALIDATION_ERROR", "to and envelope are required");
+      const delivered = this.embeddedRelayDevices.has(to);
+      if (delivered) {
+        const queue = this.embeddedRelayInbox.get(to) || [];
+        queue.push(envelope as Record<string, unknown>);
+        while (queue.length > 200) queue.shift();
+        this.embeddedRelayInbox.set(to, queue);
+      }
+      rc.sendJson(200, { ok: true, delivered });
+    });
+    http.get("/api/inbox", (rc) => {
+      const id = String(rc.query.get("deviceId") || "");
+      const token = String(rc.query.get("token") || "");
+      const dev = this.embeddedRelayDevices.get(id);
+      if (!dev || !safeEqual(sha256Hex(token), dev.tokenHash)) throw new HttpError(401, "UNAUTHORIZED", "Unknown device or invalid token");
+      dev.lastSeen = Date.now();
+      const messages = this.embeddedRelayInbox.get(id) || [];
+      this.embeddedRelayInbox.delete(id);
+      rc.sendJson(200, { messages });
+    });
+  }
+
+  private cleanupStaleLanDevices(): void {
+    try {
+      const cutoff = new Date(Date.now() - 60_000).toISOString();
+      const stale = this.db.all<any>("SELECT id FROM devices WHERE source = 'lan' AND (last_seen IS NULL OR last_seen < ?)", cutoff);
+      for (const row of stale) {
+        const id = String(row.id);
+        this.removeDeviceProxies(id);
+        this.db.run("DELETE FROM devices WHERE id = ?", id);
+      }
+    } catch { /* ignore */ }
+  }
+
   // ---------- Device views / discovery ----------
   private getDevice(id: string): DeviceRow | null {
     return (this.db.get<any>("SELECT * FROM devices WHERE id = ?", id) as DeviceRow | undefined) || null;
@@ -607,7 +722,8 @@ export class FederationService extends Service {
     const t1 = setInterval(tick, 2000); t1.unref?.();
     const t2 = setInterval(inbox, 500); t2.unref?.();
     const t3 = setInterval(friends, 4000); t3.unref?.();
-    this.timers.push(t1, t2, t3);
+    const t4 = setInterval(() => this.cleanupStaleLanDevices(), 10000); t4.unref?.();
+    this.timers.push(t1, t2, t3, t4);
     setTimeout(tick, 200).unref?.();
     setTimeout(inbox, 300).unref?.();
     this.startLanDiscovery();

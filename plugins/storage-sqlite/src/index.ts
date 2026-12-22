@@ -352,7 +352,7 @@ const MIGRATIONS: string[] = [
     token_hash TEXT NOT NULL,
     public_key TEXT NOT NULL,
     private_key TEXT NOT NULL,
-    relay_url TEXT NOT NULL DEFAULT 'http://82.157.11.229:40963/',
+    relay_url TEXT NOT NULL DEFAULT 'http://82.157.11.229:8090/',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
