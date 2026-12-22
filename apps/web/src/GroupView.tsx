@@ -442,12 +442,18 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                         <div className="reply-actions">
                           <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读回复"} onClick={() => void speak(m.id, blocksSpeechText(m.content))}>{paused ? "🔇" : "🔊"}</button>
                           <CopyButton text={blocksPlainText(m.content)} />
-                          <button type="button" className="act-btn" title="从此消息创建新群聊会话" onClick={() => void forkFromMessage(m)}>⑂</button>
-                          {isOwner && <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => void rollback(m)}>↩</button>}
                           <span className="msg-time" title={new Date(m.createdAt).toLocaleString()}>{formatMessageTime(m.createdAt)}</span>
                         </div>
                       )}
                     </div>
+                    {m.senderType === "user" && (
+                      <div className="reply-actions user-reply-actions">
+                        <CopyButton text={blocksPlainText(m.content)} title="复制消息" />
+                        <button type="button" className="act-btn" title="从此消息创建新群聊会话" onClick={() => void forkFromMessage(m)}>⑂</button>
+                        {isOwner && <button type="button" className="act-btn" title="撤回该消息及之后内容并恢复文件版本" onClick={() => void rollback(m)}>↩</button>}
+                        <span className="msg-time" title={new Date(m.createdAt).toLocaleString()}>{formatMessageTime(m.createdAt)}</span>
+                      </div>
+                    )}
                   </div>
                 );
               })}

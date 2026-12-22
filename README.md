@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.3.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.3.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.3.8 — 2026-12-22
+- 单聊候选提问交互调整：点击右侧 `→` 箭头直接发送该候选内容；点击候选条目的文字区域则填入输入框继续编辑
+- 单聊与群聊消息操作调整：分叉 `⑂`、撤回 `↩` 图标移至用户输入消息下方，并为用户消息新增复制图标；智能体/助手回复保留朗读与复制
+- 撤回支持用户消息：撤回用户消息会同时隐藏该轮用户输入及其后回复，并恢复该轮之前的文件版本；可从回滚点恢复
+- 新增 `tests/phase14.integration.test.mjs`
 
 ### v1.3.7 — 2026-12-22
 - 单聊候选提问仅在输入框获得焦点时显示，输入框失去焦点后隐藏

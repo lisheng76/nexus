@@ -47,9 +47,18 @@ export class RollbackService extends Service {
       await this.assertChatOwner(user, rc.params.id);
       const target = this.db.get<any>("SELECT rowid AS _rid, * FROM chat_messages WHERE id = ? AND session_id = ? AND active = 1", rc.params.messageId, rc.params.id);
       if (!target) throw new HttpError(404, "MESSAGE_NOT_FOUND", "Message not found");
-      if (target.role !== "assistant") throw new HttpError(400, "NOT_ASSISTANT_MESSAGE", "Only assistant replies can be rolled back");
-      const targetSnapshotId = target.snapshot_id;
-      if (!targetSnapshotId) throw new HttpError(400, "NO_SNAPSHOT", "This reply has no workspace snapshot to restore");
+      if (target.role !== "assistant" && target.role !== "user") throw new HttpError(400, "NOT_ROLLBACKABLE_MESSAGE", "Only user or assistant messages can be rolled back");
+      let targetSnapshotId: string | null = target.role === "assistant" ? (target.snapshot_id || null) : null;
+      if (target.role === "assistant" && !targetSnapshotId) throw new HttpError(400, "NO_SNAPSHOT", "This reply has no workspace snapshot to restore");
+      if (target.role === "user") {
+        // Retracting a user message also hides its following assistant reply; use that reply's
+        // pre-run snapshot so the workspace returns to the state before the turn ran.
+        const nextAssistant = this.db.get<any>(
+          "SELECT snapshot_id FROM chat_messages WHERE session_id = ? AND active = 1 AND role = 'assistant' AND rowid > ? AND snapshot_id IS NOT NULL AND snapshot_id != '' ORDER BY rowid ASC LIMIT 1",
+          rc.params.id, target._rid,
+        );
+        targetSnapshotId = nextAssistant?.snapshot_id || null;
+      }
       const files = this.files;
       const before = await files.createSnapshot(user.id, `before rollback ${rc.params.messageId}`);
       const hiddenRows = this.db.all<any>("SELECT id FROM chat_messages WHERE session_id = ? AND active = 1 AND rowid >= ? ORDER BY rowid ASC", rc.params.id, target._rid);
@@ -57,12 +66,12 @@ export class RollbackService extends Service {
       this.db.transaction(() => {
         for (const id of hiddenIds) this.db.run("UPDATE chat_messages SET active = 0 WHERE id = ?", id);
       });
-      const restored = await files.restoreSnapshot(user.id, String(targetSnapshotId));
+      const restored = targetSnapshotId ? await files.restoreSnapshot(user.id, String(targetSnapshotId)) : null;
       const id = newId("rbk");
       const now = nowIso();
       this.db.run(
         "INSERT INTO rollback_points (id, scope, session_id, user_id, target_message_id, before_snapshot_id, target_snapshot_id, hidden_message_ids_json, created_at) VALUES (?, 'chat', ?, ?, ?, ?, ?, ?, ?)",
-        id, rc.params.id, user.id, rc.params.messageId, before.id, targetSnapshotId, JSON.stringify(hiddenIds), now,
+        id, rc.params.id, user.id, rc.params.messageId, before.id, targetSnapshotId || "", JSON.stringify(hiddenIds), now,
       );
       this.audit?.log(user, "chat.rollback", "chat_message", rc.params.messageId, { rollbackId: id, hidden: hiddenIds.length });
       rc.sendJson(201, {
@@ -101,8 +110,16 @@ export class RollbackService extends Service {
       const group = this.assertGroupOwner(user, rc.params.id);
       const target = this.db.get<any>("SELECT rowid AS _rid, * FROM group_messages WHERE id = ? AND group_id = ? AND active = 1", rc.params.messageId, rc.params.id);
       if (!target) throw new HttpError(404, "MESSAGE_NOT_FOUND", "Message not found");
-      if (target.sender_type !== "agent") throw new HttpError(400, "NOT_AGENT_MESSAGE", "Only agent replies can be rolled back");
-      if (!target.snapshot_id) throw new HttpError(400, "NO_SNAPSHOT", "This reply has no workspace snapshot");
+      if (target.sender_type !== "agent" && target.sender_type !== "user") throw new HttpError(400, "NOT_ROLLBACKABLE_MESSAGE", "Only user or agent messages can be rolled back");
+      let targetSnapshotId: string | null = target.sender_type === "agent" ? (target.snapshot_id || null) : null;
+      if (target.sender_type === "agent" && !targetSnapshotId) throw new HttpError(400, "NO_SNAPSHOT", "This reply has no workspace snapshot to restore");
+      if (target.sender_type === "user") {
+        const nextAgent = this.db.get<any>(
+          "SELECT snapshot_id FROM group_messages WHERE group_id = ? AND active = 1 AND sender_type = 'agent' AND rowid > ? AND snapshot_id IS NOT NULL AND snapshot_id != '' ORDER BY rowid ASC LIMIT 1",
+          rc.params.id, target._rid,
+        );
+        targetSnapshotId = nextAgent?.snapshot_id || null;
+      }
       const ownerId = String(group.owner_user_id);
       const before = await this.files.createSnapshot(ownerId, `before group rollback ${rc.params.messageId}`);
       const hiddenRows = this.db.all<any>("SELECT id FROM group_messages WHERE group_id = ? AND active = 1 AND rowid >= ? ORDER BY rowid ASC", rc.params.id, target._rid);
@@ -110,11 +127,11 @@ export class RollbackService extends Service {
       this.db.transaction(() => {
         for (const id of hiddenIds) this.db.run("UPDATE group_messages SET active = 0 WHERE id = ?", id);
       });
-      const restored = await this.files.restoreSnapshot(ownerId, String(target.snapshot_id));
+      const restored = targetSnapshotId ? await this.files.restoreSnapshot(ownerId, String(targetSnapshotId)) : null;
       const id = newId("rbk");
       this.db.run(
         "INSERT INTO rollback_points (id, scope, session_id, user_id, target_message_id, before_snapshot_id, target_snapshot_id, hidden_message_ids_json, created_at) VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?)",
-        id, rc.params.id, user.id, rc.params.messageId, before.id, String(target.snapshot_id), JSON.stringify(hiddenIds), nowIso(),
+        id, rc.params.id, user.id, rc.params.messageId, before.id, targetSnapshotId || "", JSON.stringify(hiddenIds), nowIso(),
       );
       this.audit?.log(user, "group.rollback", "group_message", rc.params.messageId, { rollbackId: id, hidden: hiddenIds.length });
       rc.sendJson(201, { rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", id)), hiddenMessageIds: hiddenIds, restored });

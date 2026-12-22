@@ -74,6 +74,12 @@ function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMess
           {msg.content.map((b, i) => <BlockView key={i} b={b} />)}
           {msg.status === "queued" && <div className="queued-tag">排队中（当前回复完成后自动发送）</div>}
         </div>
+        <div className="reply-actions user-reply-actions">
+          <CopyButton text={blocksPlainText(msg.content)} title="复制消息" />
+          <button type="button" className="act-btn" title="从此消息创建新会话" onClick={() => onFork(msg)}>⑂</button>
+          <button type="button" className="act-btn" title="撤回该消息及之后内容并恢复文件版本" onClick={() => onUndo(msg)}>↩</button>
+          <span className="msg-time" title={new Date(msg.createdAt).toLocaleString()}>{formatMessageTime(msg.createdAt)}</span>
+        </div>
       </div>
     );
   }
@@ -92,8 +98,6 @@ function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMess
           <div className="reply-actions">
             <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读整条回复"} onClick={() => onSpeak(msg.id, blocksSpeechText(msg.content))}>{paused ? "🔇" : "🔊"}</button>
             <CopyButton text={blocksPlainText(msg.content)} />
-            <button type="button" className="act-btn" title="从此消息创建新会话" onClick={() => onFork(msg)}>⑂</button>
-            <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => onUndo(msg)}>↩</button>
             <span className="msg-time" title={new Date(msg.createdAt).toLocaleString()}>{formatMessageTime(msg.createdAt)}</span>
           </div>
         )}
@@ -368,9 +372,9 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     finally { setUploading(false); }
   }
 
-  async function send() {
+  async function send(overrideText?: string) {
     if (!selectedId || sending) return;
-    const text = draft.trim();
+    const text = (overrideText !== undefined ? overrideText : draft).trim();
     if (!text && !attachments.length && !contextFiles.length) return;
     setError("");
     setSending(true);
@@ -585,14 +589,21 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                 <div className="prompt-suggestions" aria-label="可能的后续提问">
                   {promptSuggestions.map((text, idx) => (
                     <div className="prompt-suggestion" key={`${idx}:${text}`}>
-                      <span className="prompt-suggestion-text">{text}</span>
+                      <button
+                        type="button"
+                        className="prompt-suggestion-text"
+                        title="填入输入框编辑"
+                        aria-label={`填入输入框编辑：${text}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applyPromptSuggestion(text)}
+                      >{text}</button>
                       <button
                         type="button"
                         className="prompt-suggestion-arrow"
-                        title="填入输入框"
-                        aria-label={`填入输入框：${text}`}
+                        title="直接发送"
+                        aria-label={`直接发送：${text}`}
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); applyPromptSuggestion(text); }}
+                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); void send(text); }}
                       >→</button>
                     </div>
                   ))}
@@ -607,7 +618,12 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   value={draft}
                   onChange={(e) => { setDraft(e.target.value); detectSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
                   onFocus={() => setComposerFocused(true)}
-                  onBlur={() => setComposerFocused(false)}
+                  onBlur={(e) => {
+                    const next = e.relatedTarget as Node | null;
+                    const composer = e.currentTarget.closest(".chat-composer");
+                    if (next && composer && composer.contains(next)) return;
+                    setComposerFocused(false);
+                  }}
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   placeholder="输入消息…（/ 命令，# 文件）"

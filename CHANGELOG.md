@@ -2,6 +2,14 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.8] - 2026-12-22
+
+### Changed
+- Direct-chat prompt suggestions: the suggestion text is now a button that fills the composer for editing; the right `→` arrow sends the suggestion directly (`send(text)`) without waiting in the input box. Still shown only while the composer is focused.
+- Direct and group chat message actions: fork `⑂` and rollback `↩` icons moved to the user input message row (below the bubble), and a copy button was added for user messages; assistant/agent rows keep TTS + copy.
+- Rollback backend accepts user messages (chat and group): hides the user message and all following messages, uses the next assistant/agent pre-run snapshot to restore workspace files, and remains restorable.
+- Added `tests/phase14.integration.test.mjs` covering user-message rollback and restore in both chat and group chat.
+
 ## [1.3.7] - 2026-12-22
 
 ### Changed
@@ -143,6 +151,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.3.8]: https://github.com/lisheng76/nexus/releases/tag/v1.3.8
 [1.3.7]: https://github.com/lisheng76/nexus/releases/tag/v1.3.7
 [1.3.6]: https://github.com/lisheng76/nexus/releases/tag/v1.3.6
 [1.3.5]: https://github.com/lisheng76/nexus/releases/tag/v1.3.5
