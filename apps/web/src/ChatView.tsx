@@ -232,6 +232,11 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   }, [agents, agentId]);
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [messages, live]);
   useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 10000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
@@ -301,7 +306,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       setRunning(false);
       setLive(null);
       setSessions((cur) => cur.map((s) => s.id === selectedId ? { ...s, agentId: res.session.agentId, agentName: res.session.agentName || a?.name || nextAgentId } : s));
-      setNotice(`当前对话已切换智能体：${a?.name || nextAgentId}，原有消息与上下文已保留，可直接继续聊天`);
+      setNotice(`当前对话已切换智能体：${a?.name || nextAgentId}，原有消息与上下文已保留，可直接继续聊天，此提示 10 秒后自动关闭`);
       await refreshSessions();
     } catch (e) { setError(errMessage(e)); }
   }
