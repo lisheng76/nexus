@@ -2,6 +2,17 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.5] - 2026-12-22
+
+### Changed
+- TTS playback streams long replies by sentence chunks: the first short chunk starts playing as soon as it is synthesized while following chunks are prefetched (live benchmark: 28-char chunk ~2.1s vs 735-char full text ~19.7s wait).
+- Spoken text is stripped of Markdown/rich formatting symbols (`#`, `*`, backticks, `>`, `|`, `~`, `$`, `[]()`, list markers, table separators, fenced code blocks, link URLs, LaTeX commands, emoji/arrows) on the client (`speech-text.ts`) and server (`plugins/tts`), and TTS cache/provider inputs use the sanitized text.
+- Pause/resume and stop behavior preserved across prefetched chunks.
+
+### Added
+- `apps/web/src/speech-text.ts` exports `cleanSpeechText` and `splitSpeechChunks`.
+- `tests/phase13.integration.test.mjs` covers markdown cleaning, chunk sizing, server-side sanitization and cache reuse.
+
 ## [1.3.4] - 2026-12-22
 
 ### Added
@@ -122,6 +133,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.3.5]: https://github.com/lisheng76/nexus/releases/tag/v1.3.5
 [1.3.4]: https://github.com/lisheng76/nexus/releases/tag/v1.3.4
 [1.3.3]: https://github.com/lisheng76/nexus/releases/tag/v1.3.3
 [1.3.2]: https://github.com/lisheng76/nexus/releases/tag/v1.3.2

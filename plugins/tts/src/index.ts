@@ -50,6 +50,65 @@ const DEFAULT_CONFIG: TtsConfig = {
   openai: { enabled: false, baseUrl: "", apiKeyEncrypted: "", model: "tts-1", voice: "alloy" },
 };
 
+/** Convert markdown / rich formatting into clean spoken plain text (no formatting symbols). */
+export function sanitizeSpeechText(input: string): string {
+  let text = String(input || "").replace(/\r\n?/g, "\n");
+  text = text.replace(/```[\s\S]*?```/g, "\n");
+  text = text.replace(/~~~[\s\S]*?~~~/g, "\n");
+  text = text.replace(/<!--[\s\S]*?-->/g, " ");
+  const mathToSpeech = (s: string) => String(s || "")
+    .replace(/\\ce\{([\s\S]*?)\}/g, "$1")
+    .replace(/\\pu\{([\s\S]*?)\}/g, "$1")
+    .replace(/\\[a-zA-Z]+/g, " ")
+    .replace(/[{}^_$\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  text = text.replace(/\$\$([\s\S]*?)\$\$/g, (_m, inner) => ` ${mathToSpeech(inner)} `);
+  text = text.replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner) => ` ${mathToSpeech(inner)} `);
+  text = text.replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner) => ` ${mathToSpeech(inner)} `);
+  text = text.replace(/\$([^$\n]+)\$/g, (_m, inner) => ` ${mathToSpeech(inner)} `);
+
+  const cleanInline = (raw: string): string => {
+    let s = raw;
+    s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+    s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    s = s.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
+    s = s.replace(/`([^`]+)`/g, "$1");
+    s = s.replace(/(\*\*|__)(.*?)\1/g, "$2");
+    s = s.replace(/~~(.*?)~~/g, "$1");
+    s = s.replace(/(^|[^\w])\*([^*\n]+)\*(?=[^\w]|$)/g, "$1$2");
+    s = s.replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, "$1$2");
+    s = s.replace(/<[^>]+>/g, " ");
+    s = s.replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, "\"").replace(/&#39;/gi, "'");
+    s = s.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}\u{25A0}-\u{25FF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/gu, "");
+    s = s.replace(/[*_`~#>|^${}\[\]\\]/g, "");
+    s = s.replace(/[ \t]+/g, " ");
+    return s.trim();
+  };
+
+  const outLines: string[] = [];
+  for (const rawLine of text.split("\n")) {
+    let line = rawLine.replace(/\t/g, " ");
+    if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line)) continue;
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) continue;
+    if (/^\s*=+\s*$/.test(line)) continue;
+    line = line.replace(/^\s*(?:>\s*)+/, "");
+    line = line.replace(/^\s{0,3}#{1,6}\s+/, "").replace(/^\s{0,3}#{1,6}$/, "");
+    line = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/, "");
+    line = line.replace(/^\s*\[[^\]]+\]:\s*\S+.*$/, "");
+    if (line.includes("|")) line = line.replace(/^\s*\|/, "").replace(/\|\s*$/, "").replace(/\s*\|\s*/g, "，");
+    line = cleanInline(line);
+    outLines.push(line);
+  }
+  return outLines
+    .join("\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+([，。！？；：、])/g, "$1")
+    .trim();
+}
+
 function resolveCommand(command: string): string | null {
   const raw = String(command || "").trim();
   if (!raw) return null;
@@ -214,11 +273,13 @@ export class TtsService extends Service {
   }
 
   async synthesize(userId: string, text: string, providerRaw: string, voiceRaw: string): Promise<{ buffer: Buffer; mime: string; file: string }> {
+    const speechText = sanitizeSpeechText(text);
+    if (!speechText) throw new HttpError(400, "EMPTY_SPEECH", "没有可朗读的文本");
     const cfg = this.getConfig();
     let provider = providerRaw && (providerRaw === "openai-tts" || providerRaw === "edge-tts") ? providerRaw : cfg.defaultProvider;
     if (provider === "openai-tts" && !cfg.openai.enabled) provider = "edge-tts";
     const voice = voiceRaw || (provider === "openai-tts" ? cfg.openai.voice : cfg.edgeTts.defaultVoice);
-    const hash = createHash("sha256").update(`${provider}|${voice}|${text}`).digest("hex");
+    const hash = createHash("sha256").update(`${provider}|${voice}|${speechText}`).digest("hex");
     const cacheFile = join(this.cacheDir, `${hash}.mp3`);
     if (existsSync(cacheFile)) {
       const buf = readFileSync(cacheFile);
@@ -231,7 +292,7 @@ export class TtsService extends Service {
       const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/audio/speech`, {
         method: "POST",
         headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
-        body: JSON.stringify({ model: cfg.openai.model, input: text, voice, response_format: "mp3" }),
+        body: JSON.stringify({ model: cfg.openai.model, input: speechText, voice, response_format: "mp3" }),
         signal: AbortSignal.timeout(60000),
       });
       if (!res.ok) {
@@ -244,7 +305,7 @@ export class TtsService extends Service {
       if (!command) throw new HttpError(500, "TTS_UNAVAILABLE", `edge-tts command not found: ${cfg.edgeTts.command}`);
       const textFile = join(tmpdir(), `nexus-tts-${newId("txt")}.txt`);
       const outFile = join(tmpdir(), `nexus-tts-${newId("mp3")}.mp3`);
-      writeFileSync(textFile, text, "utf8");
+      writeFileSync(textFile, speechText, "utf8");
       try {
         const args = ["--file", textFile, "--voice", voice, "--write-media", outFile, "--no-progress"];
         if (cfg.edgeTts.proxy) args.push("--proxy", cfg.edgeTts.proxy);

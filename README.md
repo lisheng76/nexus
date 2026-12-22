@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.3.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.3.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.3.5 — 2026-12-22
+- TTS 语音朗读提速：长回复按句子分块合成并边播边预取下一块，点击小喇叭后首句更快开始播放（不再等整篇合成完）
+- 朗读前清理 Markdown/富文本格式符号（`#`、`*`、反引号、`>`、`|`、`~`、`$`、列表符号、链接 URL、代码块、LaTeX 符号、emoji 等），TTS 提供方与缓存均使用清理后的纯文本
+- 新增 `apps/web/src/speech-text.ts` 与 `tests/phase13.integration.test.mjs`
 
 ### v1.3.4 — 2026-12-22
 - 系统管理员在「设置 → 系统设置」中可检查版本更新（显示当前/最新版本、提交、发布页与更新内容），并一键升级到最新版本（拉取最新 Git 标签、按需安装依赖、构建前端后自动重启）

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
-import { blocksPlainText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
+import { blocksPlainText, blocksSpeechText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
 import RichText from "./RichText";
 import FilePreview, { fmtFileSize } from "./FilePreview";
 import CopyButton from "./CopyButton";
@@ -90,7 +90,7 @@ function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMess
         {msg.error && <div className="chat-error">{msg.error}</div>}
         {(msg.status === "done" || msg.status === "error" || msg.status === "aborted") && (
           <div className="reply-actions">
-            <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读整条回复"} onClick={() => onSpeak(msg.id, blocksPlainText(msg.content))}>{paused ? "🔇" : "🔊"}</button>
+            <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读整条回复"} onClick={() => onSpeak(msg.id, blocksSpeechText(msg.content))}>{paused ? "🔇" : "🔊"}</button>
             <CopyButton text={blocksPlainText(msg.content)} />
             <button type="button" className="act-btn" title="从此消息创建新会话" onClick={() => onFork(msg)}>⑂</button>
             <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => onUndo(msg)}>↩</button>

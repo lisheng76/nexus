@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
-import { blocksPlainText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
+import { blocksPlainText, blocksSpeechText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
 import RichText from "./RichText";
 import FilePreview, { fmtFileSize } from "./FilePreview";
 import CopyButton from "./CopyButton";
@@ -440,7 +440,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                       {m.error && <div className="chat-error">{m.error}</div>}
                       {m.senderType === "agent" && (
                         <div className="reply-actions">
-                          <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读回复"} onClick={() => void speak(m.id, blocksPlainText(m.content))}>{paused ? "🔇" : "🔊"}</button>
+                          <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读回复"} onClick={() => void speak(m.id, blocksSpeechText(m.content))}>{paused ? "🔇" : "🔊"}</button>
                           <CopyButton text={blocksPlainText(m.content)} />
                           <button type="button" className="act-btn" title="从此消息创建新群聊会话" onClick={() => void forkFromMessage(m)}>⑂</button>
                           {isOwner && <button type="button" className="act-btn" title="撤回该回复并恢复文件版本" onClick={() => void rollback(m)}>↩</button>}
