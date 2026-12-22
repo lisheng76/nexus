@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.3.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.3.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.3.3 — 2026-12-22
+- 单聊输入框字体与占位提示字号缩小；手机端单聊输入框与发送/停止/附件按钮统一为 38px 高（多行输入时仍自动增高）
+- 手机端顶部会话条高度收紧：智能体选择框、新会话按钮与会话标题卡片统一 38px 高
+- 输入框上方根据当前对话上下文列出 3 条可能的后续提问（配置了 LLM 供应商时由模型生成，否则使用本地启发式建议）；每条后跟 `→` 箭头按钮，点击后内容填入输入框（不自动发送）；不点击箭头可直接自行输入
 
 ### v1.3.2 — 2026-12-22
 - 单聊切换智能体后的提示条 10 秒后自动关闭（也可手动点击关闭）

@@ -113,6 +113,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   const [contextFiles, setContextFiles] = useState<string[]>([]);
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
   const [suggest, setSuggest] = useState<Suggest | null>(null);
+  const [promptSuggestions, setPromptSuggestions] = useState<string[]>([]);
   const [agentId, setAgentId] = useState<string>(agents[0]?.id || "echo");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -121,6 +122,8 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   const [rollbacks, setRollbacks] = useState<any[]>([]);
   const esRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
+  const suggestionsKeyRef = useRef("");
+  const suggestionsReqRef = useRef(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -149,6 +152,9 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     setAttachments([]);
     setContextFiles([]);
     setSuggest(null);
+    setPromptSuggestions([]);
+    suggestionsKeyRef.current = "";
+    suggestionsReqRef.current++;
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
@@ -245,6 +251,25 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
 
   const activeSession = sessions.find((s) => s.id === selectedId);
   const activeAgentId = activeSession?.agentId || agentId;
+  const lastMessage = messages[messages.length - 1];
+  const suggestionKey = selectedId && !running && !sending
+    ? `${selectedId}:${activeAgentId}:${messages.length}:${lastMessage?.id || ""}:${lastMessage?.status || ""}`
+    : "";
+  useEffect(() => {
+    if (!selectedId || !suggestionKey) return;
+    if (suggestionsKeyRef.current === suggestionKey) return;
+    suggestionsKeyRef.current = suggestionKey;
+    const reqId = ++suggestionsReqRef.current;
+    const timer = setTimeout(() => {
+      api<{ suggestions: string[] }>(`/api/v1/chat/sessions/${selectedId}/suggestions`)
+        .then((res) => {
+          if (suggestionsReqRef.current !== reqId || selectedRef.current !== selectedId) return;
+          setPromptSuggestions(Array.isArray(res.suggestions) ? res.suggestions.filter((x) => typeof x === "string" && x.trim()).slice(0, 3) : []);
+        })
+        .catch(() => { if (suggestionsReqRef.current === reqId) setPromptSuggestions([]); });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [suggestionKey, selectedId]);
 
   const slashItems: SlashItem[] = useMemo(() => {
     const items: SlashItem[] = [];
@@ -305,6 +330,8 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       setAgentId(nextAgentId);
       setRunning(false);
       setLive(null);
+      setPromptSuggestions([]);
+      suggestionsKeyRef.current = "";
       setSessions((cur) => cur.map((s) => s.id === selectedId ? { ...s, agentId: res.session.agentId, agentName: res.session.agentName || a?.name || nextAgentId } : s));
       setNotice(`当前对话已切换智能体：${a?.name || nextAgentId}，原有消息与上下文已保留，可直接继续聊天，此提示 10 秒后自动关闭`);
       await refreshSessions();
@@ -353,6 +380,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       setAttachments([]);
       setContextFiles([]);
       setSuggest(null);
+      setPromptSuggestions([]);
       setMessages((cur) => cur.some((m) => m.id === res.message.id) ? cur : [...cur, res.message]);
       if (res.queued) {
         // remains queued; live run will pick it up after current run finishes
@@ -418,6 +446,17 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+    });
+  }
+
+  function applyPromptSuggestion(text: string) {
+    setDraft(text);
+    setSuggest(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      try { el.setSelectionRange(text.length, text.length); } catch { /* ignore */ }
     });
   }
 
@@ -533,6 +572,22 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   ))}
                   {contextFiles.map((p) => (
                     <span className="file-chip context-chip" key={p}># {p}<button type="button" className="chip-x" onClick={() => setContextFiles((cur) => cur.filter((x) => x !== p))}>×</button></span>
+                  ))}
+                </div>
+              )}
+              {!draft.trim() && !running && !sending && promptSuggestions.length > 0 && (
+                <div className="prompt-suggestions" aria-label="可能的后续提问">
+                  {promptSuggestions.map((text, idx) => (
+                    <div className="prompt-suggestion" key={`${idx}:${text}`}>
+                      <span className="prompt-suggestion-text">{text}</span>
+                      <button
+                        type="button"
+                        className="prompt-suggestion-arrow"
+                        title="填入输入框"
+                        aria-label={`填入输入框：${text}`}
+                        onClick={() => applyPromptSuggestion(text)}
+                      >→</button>
+                    </div>
                   ))}
                 </div>
               )}

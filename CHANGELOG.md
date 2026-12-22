@@ -2,6 +2,17 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.3] - 2026-12-22
+
+### Added
+- Direct chat suggests 3 possible follow-up questions based on conversation context (via configured LLM provider, with a local heuristic fallback) above the composer. Each suggestion has a `→` arrow button that fills the input box (does not auto-send); typing manually works as before.
+- New endpoint `GET /api/v1/chat/sessions/:id/suggestions` and integration test `tests/phase11.integration.test.mjs`.
+
+### Changed
+- Reduced direct-chat composer textarea and placeholder font size on desktop and mobile.
+- Mobile direct-chat composer textarea and send/stop/attach buttons share a consistent 38px height (textarea still auto-grows for multiline input).
+- Mobile top session strip compacted: agent select, 新会话 button and session title cards are all 38px high.
+
 ## [1.3.2] - 2026-12-22
 
 ### Changed
@@ -101,6 +112,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.3.3]: https://github.com/lisheng76/nexus/releases/tag/v1.3.3
 [1.3.2]: https://github.com/lisheng76/nexus/releases/tag/v1.3.2
 [1.3.1]: https://github.com/lisheng76/nexus/releases/tag/v1.3.1
 [1.3.0]: https://github.com/lisheng76/nexus/releases/tag/v1.3.0

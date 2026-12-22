@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import net from "node:net";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(__dirname, "..");
+
+async function freePort() {
+  return await new Promise((resolvePort, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const port = srv.address().port;
+      srv.close(() => resolvePort(port));
+    });
+  });
+}
+async function waitFor(url, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+      last = new Error(`HTTP ${res.status}`);
+    } catch (e) { last = e; }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw last || new Error("timeout");
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-fill UX support and heuristic fallback", async (t) => {
+  const calls = [];
+  const mock = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      const auth = String(req.headers.authorization || "");
+      if (req.url === "/v1/chat/completions" && req.method === "POST") {
+        let parsed = {};
+        try { parsed = JSON.parse(body); } catch { /* ignore */ }
+        calls.push({ auth, model: parsed.model, stream: parsed.stream, messages: parsed.messages });
+        if (auth !== "Bearer sk-test") { res.writeHead(401, { "content-type": "application/json" }); res.end(JSON.stringify({ error: "bad key" })); return; }
+        const content = JSON.stringify(["地球为什么会有四季？", "请给出地球公转的示意图说明", "还有哪些有趣的地球知识？"]);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content } }] }));
+        return;
+      }
+      res.writeHead(404); res.end("not found");
+    });
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  const mockPort = mock.address().port;
+  const mockBase = `http://127.0.0.1:${mockPort}/v1`;
+
+  const port = await freePort();
+  const dataDir = await mkdtemp(join(tmpdir(), "nexus-phase11-"));
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ["--import", "tsx", "apps/gateway/src/main.ts"], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      NEXUS_PORT: String(port),
+      NEXUS_HOST: "127.0.0.1",
+      NEXUS_DATA_DIR: dataDir,
+      NEXUS_ADMIN_USER: "admin",
+      NEXUS_ADMIN_PASSWORD: "admin12345",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+  t.after(async () => {
+    try { child.kill(); } catch { /* ignore */ }
+    await new Promise((r) => mock.close(r));
+    await sleep(300);
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  await waitFor(`${base}/api/v1/health`);
+
+  let cookie = "";
+  async function api(method, path, body) {
+    const headers = { "content-type": "application/json" };
+    if (cookie) headers.cookie = cookie;
+    const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const sc = res.headers.get("set-cookie");
+    if (sc) cookie = sc.split(";")[0];
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    return { status: res.status, data };
+  }
+
+  assert.equal((await api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+
+  // Session + user message exist before any LLM provider: heuristic fallback is returned.
+  const sess = await api("POST", "/api/v1/chat/sessions", { agentId: "echo" });
+  assert.equal(sess.status, 201);
+  const sid = sess.data.session.id;
+  assert.equal((await api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "请介绍一下地球" })).status, 201);
+  for (let i = 0; i < 60; i++) {
+    await sleep(150);
+    const d = (await api("GET", `/api/v1/chat/sessions/${sid}`)).data;
+    if (!d.running) break;
+  }
+  const fallback = await api("GET", `/api/v1/chat/sessions/${sid}/suggestions`);
+  assert.equal(fallback.status, 200);
+  assert.equal(fallback.data.source, "fallback");
+  assert.ok(Array.isArray(fallback.data.suggestions) && fallback.data.suggestions.length >= 1);
+
+  // Add an OpenAI-compatible provider -> suggestions are generated from conversation context.
+  const prov = await api("POST", "/api/v1/providers", { name: "mock-llm", baseUrl: mockBase, apiKey: "sk-test", models: ["model-a"], defaultModel: "model-a" });
+  assert.equal(prov.status, 201);
+  const llm = await api("GET", `/api/v1/chat/sessions/${sid}/suggestions`);
+  assert.equal(llm.status, 200);
+  assert.equal(llm.data.source, "llm");
+  assert.deepEqual(llm.data.suggestions, ["地球为什么会有四季？", "请给出地球公转的示意图说明", "还有哪些有趣的地球知识？"]);
+  const call = calls.at(-1);
+  assert.ok(call, "LLM suggestion request should be made");
+  assert.equal(call.auth, "Bearer sk-test");
+  assert.equal(call.model, "model-a");
+  assert.equal(call.stream, false);
+  assert.ok(call.messages.some((m) => String(m.content || "").includes("请介绍一下地球")), "suggestion prompt should include conversation context");
+});

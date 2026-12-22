@@ -27,6 +27,10 @@ interface AuthLike {
 interface RbacLike {
   canUseAgent(user: UserPublic, agentId: string): boolean;
 }
+interface ProvidersLike {
+  getProviderById(id: string): { id: string; scope: string; ownerUserId: string | null; enabled: boolean } | null;
+  resolveRunConfig(providerId: string, modelOverride?: string): { providerId: string; providerName: string; baseUrl: string; apiKey: string; model: string } | null;
+}
 
 type ContentBlock =
   | { type: "text"; text: string }
@@ -83,6 +87,67 @@ function rowToMessage(r: any) {
   };
 }
 
+function extractChatContent(text: string): string {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const j: any = JSON.parse(trimmed);
+      const content = j?.choices?.[0]?.message?.content ?? j?.choices?.[0]?.text ?? j?.content;
+      if (typeof content === "string") return content;
+    } catch { /* fall through to SSE parsing */ }
+  }
+  let out = "";
+  for (const line of trimmed.split(/\r?\n/)) {
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const j: any = JSON.parse(payload);
+      const piece = j?.choices?.[0]?.delta?.content ?? j?.choices?.[0]?.message?.content ?? j?.choices?.[0]?.text ?? "";
+      if (typeof piece === "string") out += piece;
+    } catch { /* ignore malformed chunk */ }
+  }
+  return out;
+}
+
+function parseSuggestionList(raw: string): string[] {
+  const text = String(raw || "").trim();
+  if (!text) return [];
+  const cleaned = text.replace(/```(?:json)?/gi, "").trim();
+  const tryParse = (s: string): unknown => { try { return JSON.parse(s); } catch { return null; } };
+  let parsed = tryParse(cleaned);
+  if (!parsed) {
+    const start = cleaned.indexOf("[");
+    const end = cleaned.lastIndexOf("]");
+    if (start >= 0 && end > start) parsed = tryParse(cleaned.slice(start, end + 1));
+  }
+  let candidates: unknown[] = [];
+  if (Array.isArray(parsed)) candidates = parsed;
+  else if (parsed && typeof parsed === "object") {
+    const obj = parsed as any;
+    const list = obj.suggestions || obj.questions || obj.items;
+    if (Array.isArray(list)) candidates = list;
+  }
+  let fromLines = false;
+  if (!candidates.length) {
+    const lines = cleaned.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) return [];
+    candidates = lines;
+    fromLines = true;
+  }
+  const out: string[] = [];
+  for (const c of candidates) {
+    let s = typeof c === "string" ? c : (c && typeof c === "object" && typeof (c as any).question === "string" ? String((c as any).question) : "");
+    s = s.trim().replace(/^[-*•]\s*/, "").replace(/^\d+[.)、]\s*/, "").replace(/^["'“”]+|["'“”]+$/g, "").trim();
+    if (!s || s.length > 120) continue;
+    if (fromLines && !/[?？]/.test(s) && out.length < 2) { /* numbered/plain lines still accepted below */ }
+    if (!out.includes(s)) out.push(s);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
 function rowToSession(r: any) {
   return {
     id: String(r.id),
@@ -95,7 +160,7 @@ function rowToSession(r: any) {
 }
 
 export class ChatService extends Service {
-  static inject = ["db", "http", "auth", "rbac", "agents", "files"] as string[];
+  static inject = ["db", "http", "auth", "rbac", "agents", "files", "providers"] as string[];
   private activeRuns = new Map<string, ActiveRun>();
   private subscribers = new Map<string, Set<any>>();
 
@@ -204,6 +269,12 @@ export class ChatService extends Service {
       const user = await this.requireUser(rc);
       const session = this.getSessionForUser(rc.params.id, user.id);
       rc.sendJson(200, { messages: this.listMessages(session.id, user.id), running: this.activeRuns.has(session.id) });
+    });
+
+    http.get("/api/v1/chat/sessions/:id/suggestions", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      rc.sendJson(200, await this.generateSuggestions(user, session));
     });
 
     http.post("/api/v1/chat/sessions/:id/abort", async (rc) => {
@@ -378,6 +449,113 @@ export class ChatService extends Service {
   private get rbac(): RbacLike {
     return (this.ctx as any).rbac as RbacLike;
   }
+  private get providers(): ProvidersLike | null {
+    const p = (this.ctx as any).providers;
+    return p ? p as ProvidersLike : null;
+  }
+  private resolveSuggestionLlm(user: UserPublic, agent: AgentDefinition | null): { baseUrl: string; apiKey: string; model: string } | null {
+    const providers = this.providers;
+    if (!providers) return null;
+    const cfg = (agent?.config || {}) as Record<string, unknown>;
+    let providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
+    let model = typeof cfg.llmModel === "string" ? cfg.llmModel.trim() : "";
+    const settings = agent && typeof (this.agents as any).getUserAgentSettings === "function"
+      ? (this.agents as any).getUserAgentSettings(user.id, agent.id)
+      : null;
+    if (settings?.llmProviderId && settings?.llmModel) {
+      providerId = String(settings.llmProviderId).trim();
+      model = String(settings.llmModel).trim();
+    }
+    const accessible = (p: { scope: string; ownerUserId: string | null; enabled: boolean } | null) =>
+      !!p && p.enabled !== false && (user.role === "superadmin" || p.scope === "system" || p.ownerUserId === user.id);
+    const tryProvider = (id: string, override: string) => {
+      if (!id) return null;
+      const provider = providers.getProviderById(id);
+      if (!accessible(provider)) return null;
+      const resolved = providers.resolveRunConfig(id, override);
+      if (!resolved || !resolved.baseUrl || !resolved.model) return null;
+      return { baseUrl: resolved.baseUrl, apiKey: resolved.apiKey, model: resolved.model };
+    };
+    const preferred = tryProvider(providerId, model);
+    if (preferred) return preferred;
+    const inlineBase = typeof cfg.baseUrl === "string" ? cfg.baseUrl.trim() : "";
+    const inlineModel = typeof cfg.model === "string" ? cfg.model.trim() : "";
+    if (inlineBase && inlineModel) {
+      return { baseUrl: inlineBase, apiKey: typeof cfg.apiKey === "string" ? cfg.apiKey : "", model: inlineModel };
+    }
+    const row = this.db.get<any>(
+      "SELECT id FROM llm_providers WHERE enabled = 1 AND (scope = 'system' OR owner_user_id = ?) ORDER BY CASE scope WHEN 'system' THEN 0 ELSE 1 END, created_at ASC LIMIT 1",
+      user.id,
+    );
+    return row?.id ? tryProvider(String(row.id), "") : null;
+  }
+
+  private async askLlmForSuggestions(user: UserPublic, agent: AgentDefinition | null, contextText: string): Promise<string[] | null> {
+    const llm = this.resolveSuggestionLlm(user, agent);
+    if (!llm) return null;
+    const url = llm.baseUrl.endsWith("/chat/completions") ? llm.baseUrl : `${llm.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+    const systemPrompt = "你是对话助手。根据下面的对话上下文，用对话所使用的语言，提出 3 条用户接下来最可能输入的简短问题或指令（每条不超过 40 字），不要编号。只返回 JSON 字符串数组，例如 [\"...\", \"...\", \"...\"]。";
+    const userPrompt = contextText
+      ? `对话上下文：\n${contextText}\n\n请输出 3 条可能的后续提问的 JSON 数组。`
+      : `当前还没有对话。智能体名称：${agent?.name || "智能体"}；简介：${agent?.description || "无"}。请提出 3 条用户可以先问的简短问题/指令的 JSON 数组。`;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(llm.apiKey ? { authorization: `Bearer ${llm.apiKey}` } : {}) },
+        body: JSON.stringify({
+          model: llm.model,
+          stream: false,
+          temperature: 0.3,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      const text = await res.text();
+      if (!res.ok) return null;
+      const content = extractChatContent(text);
+      const list = parseSuggestionList(content);
+      return list.length ? list : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private fallbackSuggestions(agent: AgentDefinition | null, recent: Array<{ role: string; text: string }>): string[] {
+    if (!recent.length) return ["你能做什么？", "请介绍你的能力", "我有个问题想咨询"];
+    const last = [...recent].reverse().find((m) => m.role === "assistant")?.text || recent[recent.length - 1].text;
+    if (/```|代码|函数|脚本|接口|class |function |code/i.test(last)) return ["解释一下这段代码", "能给出完整可运行的示例吗？", "还有哪些需要注意的地方？"];
+    if (/错误|失败|报错|异常|error|exception|failed/i.test(last)) return ["如何修复这个问题？", "请给出具体排查步骤", "能提供一个修复示例吗？"];
+    if (/步骤|首先|接下来|1[.、)]/.test(last)) return ["请详细展开第一步", "能举一个实际例子吗？", "下一步应该怎么做？"];
+    return ["请继续展开说明", "能给出具体步骤或示例吗？", "还有哪些注意事项？"];
+  }
+
+  private async generateSuggestions(user: UserPublic, session: any): Promise<{ suggestions: string[]; source: "llm" | "fallback" }> {
+    const agent = this.agents.getAgent(session.agentId) || null;
+    const rows = this.db.all<any>(
+      "SELECT role, content_json FROM chat_messages WHERE session_id = ? AND active = 1 AND ((role = 'user' AND status IN ('sent','done','error','aborted')) OR (role = 'assistant' AND status IN ('done','error','aborted'))) ORDER BY created_at ASC, rowid ASC LIMIT 200",
+      session.id,
+    );
+    const recent = rows.slice(-8).map((r) => {
+      const text = parseBlocks(r.content_json)
+        .map((b) => {
+          if (b.type === "text") return b.text || "";
+          if (b.type === "file") return `[文件: ${b.name || b.path || b.id}]`;
+          return "";
+        })
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+      return { role: String(r.role), text: text.slice(0, 1200) };
+    }).filter((m) => m.text);
+    const contextText = recent.map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.text}`).join("\n");
+    const llm = await this.askLlmForSuggestions(user, agent, contextText);
+    if (llm && llm.length) return { suggestions: llm, source: "llm" };
+    return { suggestions: this.fallbackSuggestions(agent, recent), source: "fallback" };
+  }
+
   private async requireUser(rc: RouteContext): Promise<UserPublic> {
     return await ((this.ctx as any).auth as AuthLike).requireUser(rc);
   }
