@@ -65,6 +65,8 @@ export interface UserPreferences {
   locale: string;
   ttsVoice: string;
   ttsProvider: string;
+  promptSuggestionsEnabled: boolean;
+  promptSuggestionsCount: number;
 }
 
 export interface PluginManifest {

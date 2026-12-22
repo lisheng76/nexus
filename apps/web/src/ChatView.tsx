@@ -112,7 +112,9 @@ function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMess
   );
 }
 
-export default function ChatView({ agents }: { agents: Agent[] }) {
+type ChatPreferences = { promptSuggestionsEnabled?: boolean; promptSuggestionsCount?: number };
+
+export default function ChatView({ agents, preferences }: { agents: Agent[]; preferences: ChatPreferences }) {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -264,11 +266,19 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
 
   const activeSession = sessions.find((s) => s.id === selectedId);
   const activeAgentId = activeSession?.agentId || agentId;
+  const promptSuggestionsEnabled = preferences.promptSuggestionsEnabled !== false;
+  const promptSuggestionsCount = Math.min(5, Math.max(1, Math.trunc(Number(preferences.promptSuggestionsCount) || 1)));
   const lastMessage = messages[messages.length - 1];
-  const suggestionKey = selectedId && !running && !sending
-    ? `${selectedId}:${activeAgentId}:${messages.length}:${lastMessage?.id || ""}:${lastMessage?.status || ""}`
+  const suggestionKey = promptSuggestionsEnabled && selectedId && !running && !sending
+    ? `${selectedId}:${activeAgentId}:${messages.length}:${lastMessage?.id || ""}:${lastMessage?.status || ""}:${promptSuggestionsCount}`
     : "";
   useEffect(() => {
+    if (!promptSuggestionsEnabled) {
+      suggestionsKeyRef.current = "";
+      suggestionsReqRef.current++;
+      setPromptSuggestions([]);
+      return;
+    }
     if (!selectedId || !suggestionKey) return;
     if (suggestionsKeyRef.current === suggestionKey) return;
     suggestionsKeyRef.current = suggestionKey;
@@ -277,12 +287,12 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       api<{ suggestions: string[] }>(`/api/v1/chat/sessions/${selectedId}/suggestions`)
         .then((res) => {
           if (suggestionsReqRef.current !== reqId || selectedRef.current !== selectedId) return;
-          setPromptSuggestions(Array.isArray(res.suggestions) ? res.suggestions.filter((x) => typeof x === "string" && x.trim()).slice(0, 3) : []);
+          setPromptSuggestions(Array.isArray(res.suggestions) ? res.suggestions.filter((x) => typeof x === "string" && x.trim()).slice(0, promptSuggestionsCount) : []);
         })
         .catch(() => { if (suggestionsReqRef.current === reqId) setPromptSuggestions([]); });
     }, 200);
     return () => clearTimeout(timer);
-  }, [suggestionKey, selectedId]);
+  }, [suggestionKey, selectedId, promptSuggestionsEnabled, promptSuggestionsCount]);
 
   const slashItems: SlashItem[] = useMemo(() => {
     const items: SlashItem[] = [];
@@ -593,7 +603,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   ))}
                 </div>
               )}
-              {composerFocused && !draft.trim() && !running && !sending && promptSuggestions.length > 0 && (
+              {promptSuggestionsEnabled && composerFocused && !draft.trim() && !running && !sending && promptSuggestions.length > 0 && (
                 <div className="prompt-suggestions" aria-label="可能的后续提问">
                   {promptSuggestions.map((text, idx) => (
                     <div className="prompt-suggestion" key={`${idx}:${text}`}>

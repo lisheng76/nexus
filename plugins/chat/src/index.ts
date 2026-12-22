@@ -143,7 +143,7 @@ function parseSuggestionList(raw: string): string[] {
     if (!s || s.length > 120) continue;
     if (fromLines && !/[?？]/.test(s) && out.length < 2) { /* numbered/plain lines still accepted below */ }
     if (!out.includes(s)) out.push(s);
-    if (out.length >= 3) break;
+    if (out.length >= 5) break;
   }
   return out;
 }
@@ -494,10 +494,10 @@ export class ChatService extends Service {
     const llm = this.resolveSuggestionLlm(user, agent);
     if (!llm) return null;
     const url = llm.baseUrl.endsWith("/chat/completions") ? llm.baseUrl : `${llm.baseUrl.replace(/\/+$/, "")}/chat/completions`;
-    const systemPrompt = "你是对话助手。根据下面的对话上下文，用对话所使用的语言，提出 3 条用户接下来最可能输入的简短问题或指令（每条不超过 40 字），不要编号。只返回 JSON 字符串数组，例如 [\"...\", \"...\", \"...\"]。";
+    const systemPrompt = "你是对话助手。根据下面的对话上下文，用对话所使用的语言，提出 5 条用户接下来最可能输入的简短问题或指令（每条不超过 40 字），不要编号。只返回 JSON 字符串数组，例如 [\"...\", \"...\", \"...\"]。";
     const userPrompt = contextText
-      ? `对话上下文：\n${contextText}\n\n请输出 3 条可能的后续提问的 JSON 数组。`
-      : `当前还没有对话。智能体名称：${agent?.name || "智能体"}；简介：${agent?.description || "无"}。请提出 3 条用户可以先问的简短问题/指令的 JSON 数组。`;
+      ? `对话上下文：\n${contextText}\n\n请输出 5 条可能的后续提问的 JSON 数组。`
+      : `当前还没有对话。智能体名称：${agent?.name || "智能体"}；简介：${agent?.description || "无"}。请提出 5 条用户可以先问的简短问题/指令的 JSON 数组。`;
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -524,12 +524,12 @@ export class ChatService extends Service {
   }
 
   private fallbackSuggestions(agent: AgentDefinition | null, recent: Array<{ role: string; text: string }>): string[] {
-    if (!recent.length) return ["你能做什么？", "请介绍你的能力", "我有个问题想咨询"];
+    if (!recent.length) return ["你能做什么？", "请介绍你的能力", "我有个问题想咨询", "你能帮我处理哪些任务？", "先给我一个使用示例"];
     const last = [...recent].reverse().find((m) => m.role === "assistant")?.text || recent[recent.length - 1].text;
-    if (/```|代码|函数|脚本|接口|class |function |code/i.test(last)) return ["解释一下这段代码", "能给出完整可运行的示例吗？", "还有哪些需要注意的地方？"];
-    if (/错误|失败|报错|异常|error|exception|failed/i.test(last)) return ["如何修复这个问题？", "请给出具体排查步骤", "能提供一个修复示例吗？"];
-    if (/步骤|首先|接下来|1[.、)]/.test(last)) return ["请详细展开第一步", "能举一个实际例子吗？", "下一步应该怎么做？"];
-    return ["请继续展开说明", "能给出具体步骤或示例吗？", "还有哪些注意事项？"];
+    if (/```|代码|函数|脚本|接口|class |function |code/i.test(last)) return ["解释一下这段代码", "能给出完整可运行的示例吗？", "还有哪些需要注意的地方？", "请逐行解释关键逻辑", "能帮我优化这段代码吗？"];
+    if (/错误|失败|报错|异常|error|exception|failed/i.test(last)) return ["如何修复这个问题？", "请给出具体排查步骤", "能提供一个修复示例吗？", "这个错误可能由什么引起？", "如何避免再次出现？"];
+    if (/步骤|首先|接下来|1[.、)]/.test(last)) return ["请详细展开第一步", "能举一个实际例子吗？", "下一步应该怎么做？", "有哪些常见坑需要注意？", "请给出完整操作命令"];
+    return ["请继续展开说明", "能给出具体步骤或示例吗？", "还有哪些注意事项？", "能再详细解释一下吗？", "请给出一个实际例子"];
   }
 
   private async generateSuggestions(user: UserPublic, session: any): Promise<{ suggestions: string[]; source: "llm" | "fallback" }> {

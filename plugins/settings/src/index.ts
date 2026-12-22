@@ -30,6 +30,8 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   locale: "zh-CN",
   ttsVoice: "zh-CN-XiaoxiaoNeural",
   ttsProvider: "edge-tts",
+  promptSuggestionsEnabled: true,
+  promptSuggestionsCount: 1,
 };
 
 export class SettingsService extends Service {
@@ -134,8 +136,14 @@ export class SettingsService extends Service {
     if (patch.locale !== undefined) next.locale = asString(patch.locale, "locale", { min: 2, max: 20 });
     if (patch.ttsVoice !== undefined) next.ttsVoice = asString(patch.ttsVoice, "ttsVoice", { min: 1, max: 120 });
     if (patch.ttsProvider !== undefined) next.ttsProvider = asString(patch.ttsProvider, "ttsProvider", { min: 1, max: 60 });
+    if (patch.promptSuggestionsEnabled !== undefined) next.promptSuggestionsEnabled = asBoolean(patch.promptSuggestionsEnabled, "promptSuggestionsEnabled");
+    if (patch.promptSuggestionsCount !== undefined) {
+      const n = typeof patch.promptSuggestionsCount === "number" ? patch.promptSuggestionsCount : Number(patch.promptSuggestionsCount);
+      if (!Number.isInteger(n) || n < 1 || n > 5) throw new HttpError(400, "VALIDATION_ERROR", "promptSuggestionsCount must be an integer between 1 and 5");
+      next.promptSuggestionsCount = n;
+    }
     const now = nowIso();
-    for (const key of ["theme", "locale", "ttsVoice", "ttsProvider"] as (keyof UserPreferences)[]) {
+    for (const key of ["theme", "locale", "ttsVoice", "ttsProvider", "promptSuggestionsEnabled", "promptSuggestionsCount"] as (keyof UserPreferences)[]) {
       if (patch[key] === undefined) continue;
       this.db.run(
         "INSERT INTO user_preferences (user_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",

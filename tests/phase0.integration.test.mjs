@@ -81,7 +81,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   const health = await api("GET", "/api/v1/health", undefined, { cookie: false });
   assert.equal(health.status, 200);
   assert.equal(health.data.name, "nexus");
-  assert.equal(health.data.version, "1.4.8");
+  assert.equal(health.data.version, "1.4.9");
   assert.equal(health.data.phase, 3);
 
   const setup = await api("GET", "/api/v1/auth/setup", undefined, { cookie: false });
@@ -158,9 +158,15 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   assert.equal(bearerMe.data.user.username, "alice");
 
   // Preferences
-  const prefs = await api("PUT", "/api/v1/settings/preferences", { theme: "dark", ttsVoice: "zh-CN-YunxiNeural" });
+  const prefsDefault = await api("GET", "/api/v1/settings");
+  assert.equal(prefsDefault.data.preferences.promptSuggestionsEnabled, true);
+  assert.equal(prefsDefault.data.preferences.promptSuggestionsCount, 1);
+  const prefs = await api("PUT", "/api/v1/settings/preferences", { theme: "dark", ttsVoice: "zh-CN-YunxiNeural", promptSuggestionsEnabled: false, promptSuggestionsCount: 3 });
   assert.equal(prefs.status, 200);
   assert.equal(prefs.data.preferences.theme, "dark");
+  assert.equal(prefs.data.preferences.promptSuggestionsEnabled, false);
+  assert.equal(prefs.data.preferences.promptSuggestionsCount, 3);
+  assert.equal((await api("PUT", "/api/v1/settings/preferences", { promptSuggestionsCount: 6 })).status, 400);
 
   // Plugins list + toggle placeholder
   cookie = "";

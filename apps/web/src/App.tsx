@@ -51,7 +51,7 @@ type SystemSettings = {
   defaultLocale: string;
   telemetryEnabled: boolean;
 };
-type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string };
+type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number };
 type ApiToken = { id: string; name: string; prefix: string; createdAt: string; lastUsedAt?: string | null };
 type AuditLog = { id: number; actorUsername?: string | null; action: string; targetType: string; targetId: string; detail: Record<string, unknown>; createdAt: string };
 type SetupInfo = { needsSetup: boolean; registrationEnabled: boolean; registrationRequiresApproval: boolean };
@@ -235,6 +235,12 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
           <label>语言<input value={prefs.locale} onChange={(e) => setPrefs({ ...prefs, locale: e.target.value })} /></label>
           <label>TTS 供应商<input value={prefs.ttsProvider} onChange={(e) => setPrefs({ ...prefs, ttsProvider: e.target.value })} placeholder="edge-tts / openai-tts" /></label>
           <label>默认音色<input value={prefs.ttsVoice} onChange={(e) => setPrefs({ ...prefs, ttsVoice: e.target.value })} /></label>
+          <label className="check-row"><input type="checkbox" checked={prefs.promptSuggestionsEnabled} onChange={(e) => setPrefs({ ...prefs, promptSuggestionsEnabled: e.target.checked })} />显示单聊待选信息</label>
+          <label>单聊待选信息显示条数
+            <select value={prefs.promptSuggestionsCount} onChange={(e) => setPrefs({ ...prefs, promptSuggestionsCount: Number(e.target.value) })} disabled={!prefs.promptSuggestionsEnabled}>
+              {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} 条</option>)}
+            </select>
+          </label>
           <div className="form-actions"><button className="primary" type="submit">保存偏好</button></div>
         </form>
       </section>
@@ -601,7 +607,7 @@ export default function App() {
   const [setup, setSetup] = useState<SetupInfo>({ needsSetup: false, registrationEnabled: false, registrationRequiresApproval: false });
   const [user, setUser] = useState<User | null>(null);
   const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false });
-  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "edge-tts" });
+  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "edge-tts", promptSuggestionsEnabled: true, promptSuggestionsCount: 1 });
   const [view, setView] = useState("chat");
   const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
   const [error, setError] = useState("");
@@ -680,7 +686,7 @@ export default function App() {
           ))}
         </aside>
         <main className="main">
-          {view === "chat" && <ChatView agents={availableAgents} />}
+          {view === "chat" && <ChatView agents={availableAgents} preferences={preferences} />}
           {view === "files" && <FilesView />}
           {view === "settings" && (
             <SettingsView
