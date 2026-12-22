@@ -6,6 +6,7 @@ import GroupView from "./GroupView";
 import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsPhase2";
 import AgentsTab from "./AgentsTab";
 import SystemUpdatePanel from "./SystemUpdatePanel";
+import { copyText } from "./clipboard";
 
 type Role = "superadmin" | "user";
 type User = {
@@ -246,7 +247,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
         {newToken && (
           <div className="banner ok">
             新 Token 仅显示一次：<code>{newToken}</code>
-            <button className="small-btn" type="button" onClick={() => navigator.clipboard?.writeText(newToken)}>复制</button>
+            <button className="small-btn" type="button" onClick={() => void copyText(newToken)}>复制</button>
           </div>
         )}
         <table className="table">

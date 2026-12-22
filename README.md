@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.4.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.4.1 — 2026-12-22
+- 修复 Aider 适配器在 Windows 下因 GBK 编码无法输出 `►` 等字符而报 `UnicodeEncodeError` 的问题：强制 `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1` / `TERM=xterm-256color`
+- Aider 运行在临时 `subst` 虚拟盘根目录（工作区内容原样映射），避免其向上发现 Nexus 应用仓库 `.git` 而误用仓库根目录；其历史文件改写到临时目录并在运行后清理
+- 过滤 Aider 启动提示与思考块，只输出 `ANSWER` 后的回答内容
+- 修复单聊/群聊回复旁复制按钮无法复制的问题：新增 `clipboard.ts`，在非安全上下文（HTTP 局域网/手机浏览器）下自动回退到隐藏 textarea + `execCommand('copy')`，并在复制成功/失败时显示对应状态
 
 ### v1.4.0 — 2026-12-22
 - 智能体设置界面新增「别名」设置（仅对当前用户生效）：在单聊智能体选择器、会话列表、`/agent` 列表、消息发送者标题、群成员标签、`@` 补全与群聊智能体回复名称中优先显示用户设置的别名

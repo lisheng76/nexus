@@ -1,8 +1,8 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
-import { delimiter, extname, isAbsolute, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, dirname, extname, isAbsolute, join } from "node:path";
 import type { AgentDefinition } from "@nexus/contracts";
 
 export type AgentStreamEvent =
@@ -119,6 +119,29 @@ export function resolveBin(command: string): string | null {
     }
   }
   return null;
+}
+
+const usedSubstDrives = new Set<string>();
+
+/** Map a workspace directory to a temporary drive root so Git/aider cannot discover a parent .git repo. */
+function mapWorkspaceDrive(cwd: string): { drive: string; cwd: string } | null {
+  if (!IS_WINDOWS) return null;
+  for (const letter of "ZYXWVUTSRQPONMLKJIHG") {
+    const drive = `${letter}:`;
+    if (usedSubstDrives.has(drive) || existsSync(`${drive}\\`)) continue;
+    usedSubstDrives.add(drive);
+    try {
+      const res = spawnSync("subst", [drive, cwd], { windowsHide: true, encoding: "utf8" });
+      if (res.status === 0 && existsSync(`${drive}\\`)) return { drive, cwd: `${drive}\\` };
+    } catch { /* try next letter */ }
+    usedSubstDrives.delete(drive);
+  }
+  return null;
+}
+
+function unmapWorkspaceDrive(drive: string): void {
+  try { spawnSync("subst", [drive, "/D"], { windowsHide: true, encoding: "utf8" }); } catch { /* ignore */ }
+  usedSubstDrives.delete(drive);
 }
 
 function quoteCmdArg(value: string): string {
@@ -283,6 +306,7 @@ async function runStreamingProcess(
     textMode?: boolean;
     timeoutMs?: number;
     extraEnv?: Record<string, string>;
+    cwdOverride?: string;
   },
 ): Promise<AgentRunResult> {
   const bin = resolveBin(opts.command);
@@ -292,7 +316,7 @@ async function runStreamingProcess(
   const args = [...opts.args];
   if (opts.promptVia === "arg") args.push(input.prompt);
   const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", CI: "1", ...(opts.extraEnv || {}) };
-  const proc = spawnProcess(bin, args, { cwd: input.cwd, env });
+  const proc = spawnProcess(bin, args, { cwd: opts.cwdOverride || input.cwd, env });
   let stderr = "";
   let finished = false;
   let abortListener: (() => void) | null = null;
@@ -507,20 +531,61 @@ async function runAider(input: AgentRunInput, col: ProcCollector, cfg: Record<st
   const args = ["--no-pretty", "--no-stream", "--no-git", "--no-auto-commits", "--no-check-update", "--no-show-model-warnings", "--yes-always"];
   if (typeof cfg.model === "string" && cfg.model && cfg.model !== "default") args.push("--model", cfg.model);
   args.push("--message");
-  const ignored = /^(Detected dumb terminal|Git repository created|Added \.aider|Warning:|Repo-map|Aider v|Model:|Main model:|Weak model:|Editor model:|Git repo:|Using git|Aider is|Creating empty|Adding .*to the repo|Open file|Tokens:|Cost:|Cache|Total|Sent |Applied edit|Commit |You can skip this|Use \/help|^$)/i;
-  return await runStreamingProcess(input, col, {
-    command,
-    args,
-    promptVia: "arg",
-    textMode: true,
-    parseTextLine: (line) => {
-      const clean = String(line || "").replace(/\s+$/, "");
-      if (!clean || ignored.test(clean.trim())) return;
-      emitText(input, col, clean + "\n");
-    },
-    timeoutMs: agentTimeoutMs(cfg),
-    extraEnv: llmEnv(cfg),
-  });
+  const ignored = /^(Detected dumb terminal|Note: in-chat filenames|Cur working dir:|Git working dir:|^-{3,}|Git repository created|Added \.aider|Warning:|Repo-map|Aider v|Model:|Main model:|Weak model:|Editor model:|Git repo:|Using git|Aider is|Creating empty|Adding .*to the repo|Open file|Tokens:|Cost:|Cache|Total|Sent |Applied edit|Commit |You can skip this|Use \/help|^$)/i;
+  const collected: string[] = [];
+  const historyBase = join(tmpdir(), `nexus-aider-${randomUUID()}`);
+  const inputHistoryFile = `${historyBase}.input.history`;
+  const chatHistoryFile = `${historyBase}.chat.history.md`;
+  const historyArgs = ["--input-history-file", inputHistoryFile, "--chat-history-file", chatHistoryFile];
+  // Insert history args before --message (which must be immediately followed by the prompt).
+  const messageIdx = args.indexOf("--message");
+  args.splice(messageIdx, 0, ...historyArgs);
+  const mapped = mapWorkspaceDrive(input.cwd);
+  try {
+    const res = await runStreamingProcess(input, col, {
+      command,
+      args,
+      promptVia: "arg",
+      textMode: true,
+      parseTextLine: (line) => {
+        const clean = String(line || "").replace(/\s+$/, "");
+        if (clean) collected.push(clean);
+      },
+      timeoutMs: agentTimeoutMs(cfg),
+      cwdOverride: mapped?.cwd,
+      extraEnv: {
+        ...llmEnv(cfg),
+        // Aider uses Python/Rich; force UTF-8 stdio so characters like "►" do not crash with GBK errors.
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUTF8: "1",
+        TERM: "xterm-256color",
+        COLUMNS: "120",
+        GIT_CEILING_DIRECTORIES: dirname(input.cwd),
+        AIDER_GIT: "false",
+      },
+    });
+    if (res.stopReason === "stop") {
+      const bullet = /^[\s\u25A0-\u25FF\u2190-\u21FF\u2B00-\u2BFF]+/;
+      const cleaned = collected
+        .map((line) => line.replace(bullet, ""))
+        .filter((line) => line.trim() && !ignored.test(line.trim()));
+      const answerIdx = cleaned.findIndex((line) => /^\*{0,2}\s*ANSWER\s*\*{0,2}\s*$/i.test(line.trim()));
+      const answerLines = answerIdx >= 0 ? cleaned.slice(answerIdx + 1) : cleaned;
+      const outLines = answerLines.length ? answerLines : cleaned;
+      const text = outLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      if (text) {
+        const delta = `${text}\n`;
+        col.text += delta;
+        input.onEvent({ type: "text_delta", delta });
+        res.text = col.text;
+      }
+    }
+    return res;
+  } finally {
+    if (mapped) unmapWorkspaceDrive(mapped.drive);
+    try { rmSync(inputHistoryFile, { force: true }); } catch { /* ignore */ }
+    try { rmSync(chatHistoryFile, { force: true }); } catch { /* ignore */ }
+  }
 }
 
 async function runDsh(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {

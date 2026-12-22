@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.4.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,12 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.4.1 — 2026-12-22
+- Fixed Aider on Windows crashing with `UnicodeEncodeError` on `►`/GBK stdout by forcing `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1` and `TERM=xterm-256color`
+- Aider now runs under a temporary `subst` drive root mapping the workspace (so GitPython cannot discover the parent Nexus `.git`); its history files go to temp paths and are cleaned up
+- Filtered Aider startup lines and thinking block, emitting only the content after `ANSWER`
+- Fixed copy buttons next to the speaker in direct and group chat: new `clipboard.ts` falls back to a hidden textarea + `execCommand('copy')` in non-secure HTTP contexts, with copied/failed status feedback
 
 ### v1.4.0 — 2026-12-22
 - Agent alias setting (per current user) in the agent settings panel: the alias takes precedence in the direct-chat agent selector, session list, `/agent` suggestions, message sender headers, group member chips, `@` completion and group reply sender names

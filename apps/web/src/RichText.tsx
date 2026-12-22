@@ -7,6 +7,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import "katex/contrib/mhchem";
 import "katex/dist/katex.min.css";
+import { copyText } from "./clipboard";
 
 /** Wrap bare \ce{...}/\pu{...} chemistry outside math delimiters; normalize \(...\)/\[...\]. */
 function transformOutsideMath(s: string): string {
@@ -106,7 +107,8 @@ function CodeBlock({ children, raw, language }: { children: ReactNode; raw: stri
   const [copied, setCopied] = useState(false);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(raw);
+      const ok = await copyText(raw);
+      if (!ok) return;
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch { /* ignore clipboard failures */ }

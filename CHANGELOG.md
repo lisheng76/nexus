@@ -2,6 +2,14 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.4.1] - 2026-12-22
+
+### Fixed
+- Aider adapter on Windows failed with `UnicodeEncodeError: 'gbk' codec can't encode character '\u25ba'`; now sets `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1`, `TERM=xterm-256color`, `COLUMNS=120`.
+- Aider adapter sets `GIT_CEILING_DIRECTORIES` (parent of workspace cwd) and `AIDER_GIT=false`, and on Windows maps the workspace to a temporary `subst` drive root so GitPython cannot find the parent Nexus `.git`; history files use temp paths and are removed after the run.
+- Aider output buffers and filters startup/working-dir notes, bullet/thinking blocks; extracts text after `ANSWER` when present. Live verification returned clean `AIDER_OK_NEXUS`.
+- Copy buttons (next to the speaker in direct/group chat, code block copy and token copy) now use `apps/web/src/clipboard.ts` with a `textarea` + `document.execCommand('copy')` fallback when `navigator.clipboard` is unavailable or fails (non-secure HTTP LAN/mobile); CopyButton shows ✅ on success and ❌ + failure tooltip otherwise. Added `.aider*` to `.gitignore`.
+
 ## [1.4.0] - 2026-12-22
 
 ### Added
@@ -167,6 +175,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.4.1]: https://github.com/lisheng76/nexus/releases/tag/v1.4.1
 [1.4.0]: https://github.com/lisheng76/nexus/releases/tag/v1.4.0
 [1.3.9]: https://github.com/lisheng76/nexus/releases/tag/v1.3.9
 [1.3.8]: https://github.com/lisheng76/nexus/releases/tag/v1.3.8
