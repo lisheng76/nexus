@@ -5,6 +5,7 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import type { PluginManifest, UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
+import { DshMarketController } from "./dsh-market";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -95,6 +96,13 @@ export class PluginManagerService extends Service {
       await this.uninstall(rc.params.id);
       this.audit?.log(actor, "plugin.uninstall", "plugin", rc.params.id);
       rc.sendNoContent();
+    });
+
+    new DshMarketController({
+      db: ctx.db as SqliteDatabase,
+      http,
+      auth: (ctx as any).auth as AuthLike,
+      audit: this.audit,
     });
 
     this.preparePluginsRoot();

@@ -2,6 +2,18 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.4.3] - 2026-12-22
+
+### Added
+- DeepSeek Harness plugin market in Settings › Plugins: browse/search the community DSH Plugin Hub catalog (`https://api.dsh-plugin.org/plugins.zh.json`) and official format 1 indexes; filter by category and sort by relevance/stars/updated/name; one-click install into a DSH profile (default `headless`, consumed by Nexus's DeepSeek Harness agent).
+- Admin APIs: `GET /api/v1/admin/plugins/dsh/status`, `GET /api/v1/admin/plugins/dsh/market`, `POST /api/v1/admin/plugins/dsh/install`, `POST /api/v1/admin/plugins/dsh/uninstall`, `POST /api/v1/admin/plugins/dsh/toggle`, `PUT /api/v1/admin/plugins/dsh/config`; detects `dsh` CLI/profiles, proxy (`NEXUS_DSH_PROXY`, env proxy, local 7897/7890 fallback, or configured proxy), and supports `NEXUS_DSH_HOME` / `NEXUS_DSH_BIN` overrides.
+- DSH plugin management UI: installed plugin list per profile with enable/disable bundle toggle, uninstall, repository link, and compatibility explanation.
+
+### Notes
+- Nexus external plugins and DSH bundle plugins both use Cordis but are not fully compatible: DSH plugins rely on `@deepseek-ai/dsh-*` host services (`webServer`/`tools`/`sessions`/`settings`/`llm`, etc.) and a `dsh.client` browser half. They are installed into the DSH profile and loaded by the DeepSeek Harness agent rather than loaded directly as native Nexus plugins.
+- Verified `superpowers-dsh@0.5.0` installed in the `headless` profile and its skills (`brainstorming`, `test-driven-development`, `systematic-debugging`) visible through the DeepSeek Harness agent.
+- Added `tests/phase18.integration.test.mjs`; suite now 20/20 passing.
+
 ## [1.4.2] - 2026-12-22
 
 ### Fixed
@@ -182,6 +194,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.4.3]: https://github.com/lisheng76/nexus/releases/tag/v1.4.3
 [1.4.2]: https://github.com/lisheng76/nexus/releases/tag/v1.4.2
 [1.4.1]: https://github.com/lisheng76/nexus/releases/tag/v1.4.1
 [1.4.0]: https://github.com/lisheng76/nexus/releases/tag/v1.4.0
