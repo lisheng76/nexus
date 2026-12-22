@@ -401,7 +401,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
           <>
             <div className="group-head">
               <div className="group-title-row">
-                <div className="group-title-text"><b>{detail.group.title}</b> <span className="muted small">{detail.group.shareContext ? "共享上下文" : "独立上下文"}</span></div>
+                <div className="group-title-text"><b>{detail.group.title}</b>{running && <span className="running-dot" title="运行中" aria-label="运行中" />} <span className="muted small">{detail.group.shareContext ? "共享上下文" : "独立上下文"}</span></div>
                 <div className="group-head-actions">
                   <CompactSelect
                     className="group-mode-compact"

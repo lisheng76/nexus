@@ -216,7 +216,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 /* Group header */
 .group-head { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .group-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.group-title-text { min-width: 0; overflow-wrap: anywhere; }
+.group-title-text { min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 5px; }
+.group-title-text b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .group-mode-select { padding: 5px 10px; font-size: 0.78rem; min-height: 34px; background: var(--panel2); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 8px; font-weight: 600; }
 .group-head-actions .group-mode-compact { width: auto; flex-shrink: 0; }
