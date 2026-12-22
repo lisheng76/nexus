@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.3.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.3.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.3.4 — 2026-12-22
+- Superadmins can check for updates in Settings → System (current/latest version, commits, release page and change list) and upgrade to the latest version in one click (fetch latest Git tag, install deps when needed, build frontend, auto-restart)
+- Superadmins can restart the Nexus service in Settings → System (brief interruption, then automatic recovery)
+- New endpoints `GET /api/v1/admin/system/update`, `POST /api/v1/admin/system/upgrade`, `POST /api/v1/admin/system/restart` and integration test `tests/phase12.integration.test.mjs`
 
 ### v1.3.3 — 2026-12-22
 - Smaller direct-chat input font and placeholder text; unified mobile direct-chat composer controls at 38px height (textarea still auto-grows for multi-line input)

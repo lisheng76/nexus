@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.3.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.3.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.3.4 — 2026-12-22
+- 系统管理员在「设置 → 系统设置」中可检查版本更新（显示当前/最新版本、提交、发布页与更新内容），并一键升级到最新版本（拉取最新 Git 标签、按需安装依赖、构建前端后自动重启）
+- 系统管理员可在「设置 → 系统设置」中一键重启 Nexus 服务（短暂中断后自动恢复）
+- 新增接口 `GET /api/v1/admin/system/update`、`POST /api/v1/admin/system/upgrade`、`POST /api/v1/admin/system/restart` 及集成测试 `tests/phase12.integration.test.mjs`
 
 ### v1.3.3 — 2026-12-22
 - 单聊输入框字体与占位提示字号缩小；手机端单聊输入框与发送/停止/附件按钮统一为 38px 高（多行输入时仍自动增高）

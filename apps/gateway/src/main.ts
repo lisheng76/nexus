@@ -6,6 +6,7 @@ import Loader from "@deepseek-ai/cordis-plugin-loader";
 import type { HealthResponse } from "@nexus/contracts";
 import { HttpServer, NEXUS_PHASE, NEXUS_VERSION, errorBody } from "@nexus/core";
 import type { CatalogEntry } from "@nexus/plugin-manager";
+import { registerSystemRoutes } from "./system";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -141,6 +142,15 @@ async function main(): Promise<void> {
     await root.loader.create({ id: entry.id, name: entry.name, config: entry.config } as any);
   }
   await root.loader.await();
+
+  registerSystemRoutes({
+    http,
+    auth: (root as any).auth as any,
+    audit: (root as any).audit || null,
+    rootDir: REPO_ROOT,
+    repoRoot: REPO_ROOT,
+    version: NEXUS_VERSION,
+  });
 
   const address = await http.listen();
   root.logger.info("Nexus gateway listening on http://%s:%d (data: %s)", address.host, address.port, DATA_DIR);

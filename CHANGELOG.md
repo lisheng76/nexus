@@ -2,6 +2,16 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.4] - 2026-12-22
+
+### Added
+- Superadmin system update management in Settings → 系统设置:
+  - `GET /api/v1/admin/system/update` fetches tags and reports current/latest version, commit info, release URL and recent changes.
+  - `POST /api/v1/admin/system/upgrade` fast-forwards to the latest semver tag, runs `pnpm install --frozen-lockfile` when manifests changed, builds the web frontend (with backup/rollback on build failure), audits the update and restarts automatically.
+  - `POST /api/v1/admin/system/restart` restarts the gateway via detached `scripts/restart-nexus.mjs` and `scripts/run-nexus.ps1`.
+  - New `SystemUpdatePanel` in the admin System tab with "检查更新", "升级到 vX", release link/changelog and "重启系统" actions, polling `/api/v1/health` while the service restarts.
+- Integration test `tests/phase12.integration.test.mjs` (fake bare Git remote, dirty-tree guard, upgrade pull/build, admin-only permissions, restart response).
+
 ## [1.3.3] - 2026-12-22
 
 ### Added
@@ -112,6 +122,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.3.4]: https://github.com/lisheng76/nexus/releases/tag/v1.3.4
 [1.3.3]: https://github.com/lisheng76/nexus/releases/tag/v1.3.3
 [1.3.2]: https://github.com/lisheng76/nexus/releases/tag/v1.3.2
 [1.3.1]: https://github.com/lisheng76/nexus/releases/tag/v1.3.1

@@ -5,6 +5,7 @@ import FilesView from "./FilesView";
 import GroupView from "./GroupView";
 import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsPhase2";
 import AgentsTab from "./AgentsTab";
+import SystemUpdatePanel from "./SystemUpdatePanel";
 
 type Role = "superadmin" | "user";
 type User = {
@@ -510,6 +511,7 @@ function SystemTab({ system, onSaved }: { system: SystemSettings; onSaved: (s: S
           <div className="form-actions"><button className="primary" type="submit">保存系统设置</button></div>
         </form>
       </section>
+      <SystemUpdatePanel />
     </div>
   );
 }
