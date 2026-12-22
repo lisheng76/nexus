@@ -114,6 +114,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
   const [suggest, setSuggest] = useState<Suggest | null>(null);
   const [promptSuggestions, setPromptSuggestions] = useState<string[]>([]);
+  const [composerFocused, setComposerFocused] = useState(false);
   const [agentId, setAgentId] = useState<string>(agents[0]?.id || "echo");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -154,6 +155,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     setContextFiles([]);
     setSuggest(null);
     setPromptSuggestions([]);
+    setComposerFocused(false);
     suggestionsKeyRef.current = "";
     suggestionsReqRef.current++;
     if (esRef.current) {
@@ -579,7 +581,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   ))}
                 </div>
               )}
-              {!draft.trim() && !running && !sending && promptSuggestions.length > 0 && (
+              {composerFocused && !draft.trim() && !running && !sending && promptSuggestions.length > 0 && (
                 <div className="prompt-suggestions" aria-label="可能的后续提问">
                   {promptSuggestions.map((text, idx) => (
                     <div className="prompt-suggestion" key={`${idx}:${text}`}>
@@ -604,6 +606,8 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   ref={textareaRef}
                   value={draft}
                   onChange={(e) => { setDraft(e.target.value); detectSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
+                  onFocus={() => setComposerFocused(true)}
+                  onBlur={() => setComposerFocused(false)}
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   placeholder="输入消息…（/ 命令，# 文件）"
