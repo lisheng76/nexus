@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.4.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -115,7 +115,8 @@ Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and
 - External plugins persist in SQLite and reload on startup; example: `examples/plugins/hello-nexus`
 - **DeepSeek Harness plugin market** (Settings › Plugins › DeepSeek Harness plugin market): browse/search the community DSH Plugin Hub (`https://api.dsh-plugin.org/plugins.zh.json`) and official format 1 indexes, then install/enable/disable/uninstall DSH plugins into a DSH profile (default `headless`, the profile used by Nexus's DeepSeek Harness agent)
   - Compatibility note: Nexus external plugins and DSH plugins both run on Cordis, but they are **not fully compatible**. DSH plugins depend on `@deepseek-ai/dsh-*` host services (`webServer`/`tools`/`sessions`/`settings`/`llm`, etc.) and a `dsh.client` browser half, so they are installed into a DSH profile and loaded by the DeepSeek Harness agent rather than loaded directly as native Nexus plugins
-  - Admin APIs: `GET /api/v1/admin/plugins/dsh/status`, `GET /api/v1/admin/plugins/dsh/market`, `POST /api/v1/admin/plugins/dsh/install`, `POST /api/v1/admin/plugins/dsh/uninstall`, `POST /api/v1/admin/plugins/dsh/toggle`, `PUT /api/v1/admin/plugins/dsh/config`
+  - **Pre-install compatibility preflight and filtering** (v1.4.4): reads the plugin npm manifest (or GitHub `package.json`) and checks `dsh.bundle`, `engines.dsh`/DSH peer dependencies, `engines.node`, `dsh.bundle.platforms`, DSH web-only host dependencies (`dsh-host-webserver`/`dsh-web-app`/`dsh-api-gateway`/`dsh-client-modules`), the `interface` category and `dsh.client` UI declarations; the market shows and allows installing only plugins compatible with the current system by default, warns when a compatible plugin contains a DSH Web UI, disables installation for incompatible/unverifiable plugins, and the install API enforces the same preflight, re-checks the installed manifest and verifies `dsh --dump-config` composition with automatic rollback on failure
+  - Admin APIs: `GET /api/v1/admin/plugins/dsh/status`, `GET /api/v1/admin/plugins/dsh/market` (`compat=compatible|all`), `POST /api/v1/admin/plugins/dsh/install`, `POST /api/v1/admin/plugins/dsh/uninstall`, `POST /api/v1/admin/plugins/dsh/toggle`, `PUT /api/v1/admin/plugins/dsh/config` (supports `npmRegistry`)
 
 ---
 
@@ -327,6 +328,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.4.4 — 2026-12-22
+- DeepSeek Harness plugin market now runs a **pre-install compatibility preflight and filter**: reads the plugin npm manifest (or GitHub `package.json`) and checks `dsh.bundle`, `engines.dsh`/DSH peers, `engines.node`, `dsh.bundle.platforms`, DSH web-only host dependencies, `interface` category and `dsh.client` UI declarations
+- The market shows compatible plugins by default with per-card compatibility badges and reasons; a compatibility selector can show all plugins with disabled install buttons for incompatible ones; compatible plugins with a DSH Web UI show a warning that the UI is not available in Nexus while host tools/skills remain usable
+- The install API enforces the preflight (`DSH_PLUGIN_INCOMPATIBLE` without invoking `dsh plugin add`), re-evaluates the installed manifest and verifies `dsh --profile <profile> --dump-config`, rolling back automatically on failure
+- Added `npmRegistry` config (private/mirror registries) for preflight and installation; added the `semver` dependency
+- Updated `tests/phase18.integration.test.mjs` for compatibility markers, default filtering, engine/interface rejection, preflight install and rollback verification; suite 20/20 passing
 
 ### v1.4.3 — 2026-12-22
 - Settings › Plugins now includes the DeepSeek Harness plugin market: supports the DSH Plugin Hub catalog and official format 1 indexes, search, category/relevance/stars/updated sorting, and one-click installation into a DSH profile (default `headless`)

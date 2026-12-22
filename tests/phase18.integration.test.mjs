@@ -60,6 +60,13 @@ function startCatalogServer() {
       ic: "dsh plugin --profile web add fail-plugin", igc: "dsh plugin --profile web add github:tester/fail-plugin",
       v: "verified", u: "2026-12-19", a: "2026-08-03", sg: 1, fk: 0,
     },
+    {
+      s: "too-new-plugin", o: "tester", n: "Too New Plugin", vr: "v2.0.0", c: "tools",
+      t: ["future"], f: [], d: "Requires a future DSH",
+      r: { repo: "tester/too-new-plugin", npmPackage: "too-new-plugin" },
+      ic: "dsh plugin --profile web add too-new-plugin", igc: "dsh plugin --profile web add github:tester/too-new-plugin",
+      v: "verified", u: "2026-12-19", a: "2026-08-04", sg: 2, fk: 0,
+    },
   ];
   const format1 = {
     format: 1,
@@ -82,11 +89,50 @@ function startCatalogServer() {
       },
     ],
   };
+  const manifests = {
+    "superpowers-dsh@0.5.0": {
+      name: "superpowers-dsh", version: "0.5.0", main: "lib/index.js",
+      engines: { node: ">=22" },
+      dsh: { bundle: { patch: "./cordis.patch.yml" } },
+    },
+    "dsh-better-sidebar@0.35.1": {
+      name: "dsh-better-sidebar", version: "0.35.1", main: "lib/index.js",
+      peerDependencies: { "@deepseek-ai/dsh-host-webserver": "*" },
+      dsh: { bundle: { patch: "./cordis.patch.yml" }, client: { platform: "web" } },
+    },
+    "fail-plugin@1.0.0": {
+      name: "fail-plugin", version: "1.0.0", main: "index.js",
+      dsh: { bundle: { patch: "./cordis.patch.yml" } },
+    },
+    "too-new-plugin@2.0.0": {
+      name: "too-new-plugin", version: "2.0.0", main: "index.js",
+      engines: { dsh: ">=9.0.0" },
+      dsh: { bundle: { patch: "./cordis.patch.yml" } },
+    },
+    "@kangyishuai/dsh-advisor@0.6.8": {
+      name: "@kangyishuai/dsh-advisor", version: "0.6.8", main: "dist/index.js",
+      engines: { dsh: ">=0.2.0" },
+      dsh: { bundle: { patch: "./cordis.patch.yml" } },
+    },
+    "@kangyishuai/dsh-advisor@0.6.9": {
+      name: "@kangyishuai/dsh-advisor", version: "0.6.9", main: "dist/index.js",
+      engines: { dsh: ">=0.2.0" },
+      dsh: { bundle: { patch: "./cordis.patch.yml" } },
+    },
+  };
   const server = http.createServer((req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     if (req.url === "/hub.json") res.end(JSON.stringify(hub));
     else if (req.url === "/index.json") res.end(JSON.stringify(format1));
-    else { res.statusCode = 404; res.end(JSON.stringify({ error: "not found" })); }
+    else if (req.url && req.url.startsWith("/registry/")) {
+      const rest = req.url.slice("/registry/".length);
+      const slash = rest.lastIndexOf("/");
+      const pkg = decodeURIComponent(rest.slice(0, slash));
+      const version = decodeURIComponent(rest.slice(slash + 1));
+      const manifest = manifests[`${pkg}@${version}`];
+      if (manifest) res.end(JSON.stringify(manifest));
+      else { res.statusCode = 404; res.end(JSON.stringify({ error: "not found" })); }
+    } else { res.statusCode = 404; res.end(JSON.stringify({ error: "not found" })); }
   });
   return new Promise((resolveServer) => {
     server.listen(0, "127.0.0.1", () => resolveServer({ server, base: `http://127.0.0.1:${server.address().port}` }));
@@ -100,6 +146,17 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 const args = process.argv.slice(2);
 if (args.includes("--version")) { console.log("0.3.0-test"); process.exit(0); }
+const pi0 = args.indexOf("--profile");
+const profile0 = pi0 >= 0 ? args[pi0 + 1] : "headless";
+if (args.includes("--dump-config")) {
+  const home0 = process.env.NEXUS_DSH_HOME;
+  const manifestPath0 = join(home0, "profiles", profile0, "package.json");
+  const m0 = existsSync(manifestPath0) ? JSON.parse(readFileSync(manifestPath0, "utf8")) : { dependencies: {}, dsh: { profile: { bundles: [] } } };
+  const bundles0 = m0.dsh?.profile?.bundles || [];
+  console.log("# composed profile " + profile0);
+  for (const b of bundles0) console.log("# == " + b + "\\n- id: " + b + "\\n  name: " + b);
+  process.exit(0);
+}
 if (args[0] !== "plugin") { console.error("unsupported args: " + args.join(" ")); process.exit(1); }
 const pi = args.indexOf("--profile");
 const profile = pi >= 0 ? args[pi + 1] : "headless";
@@ -213,28 +270,53 @@ test("Phase 18: DeepSeek Harness plugin market browse, install to DSH profile, t
   assert.match(st1.data.compatibility.dshPlugins, /不是完全兼容|并非完全兼容|兼容/);
 
   // Config validation and update.
+  assert.equal(st1.data.config.npmRegistry, "https://registry.npmjs.org/");
   assert.equal((await api("PUT", "/api/v1/admin/plugins/dsh/config", { sources: ["ftp://bad"] })).status, 400);
+  assert.equal((await api("PUT", "/api/v1/admin/plugins/dsh/config", { npmRegistry: "ftp://bad" })).status, 400);
   const cfg = await api("PUT", "/api/v1/admin/plugins/dsh/config", {
     profile: "headless",
     sources: [`${catalog.base}/hub.json`, `${catalog.base}/index.json`],
     proxy: "",
+    npmRegistry: `${catalog.base}/registry/`,
   });
   assert.equal(cfg.status, 200);
   assert.deepEqual(cfg.data.config.sources, [`${catalog.base}/hub.json`, `${catalog.base}/index.json`]);
+  assert.equal(cfg.data.config.npmRegistry, `${catalog.base}/registry/`);
 
-  // Hub catalog search.
+  // Hub catalog search: default compat filter returns only compatible plugins with markers.
   const search1 = await api("GET", `/api/v1/admin/plugins/dsh/market?source=${encodeURIComponent(catalog.base + "/hub.json")}&q=superpowers`);
   assert.equal(search1.status, 200);
   assert.equal(search1.data.format, "hub");
+  assert.equal(search1.data.compatFilter, "compatible");
   assert.equal(search1.data.total, 1);
   assert.equal(search1.data.entries[0].name, "superpowers-dsh");
   assert.equal(search1.data.entries[0].installSpec, "superpowers-dsh@0.5.0");
   assert.equal(search1.data.entries[0].installed, false);
+  assert.equal(search1.data.entries[0].compatibility.level, "compatible");
+  assert.equal(search1.data.entries[0].compatibility.installable, true);
 
-  const catSearch = await api("GET", `/api/v1/admin/plugins/dsh/market?source=${encodeURIComponent(catalog.base + "/hub.json")}&category=interface`);
-  assert.equal(catSearch.status, 200);
-  assert.equal(catSearch.data.total, 1);
-  assert.equal(catSearch.data.entries[0].name, "dsh-better-sidebar");
+  // Interface category plugin is marked incompatible and filtered out by default.
+  const catCompat = await api("GET", `/api/v1/admin/plugins/dsh/market?source=${encodeURIComponent(catalog.base + "/hub.json")}&category=interface`);
+  assert.equal(catCompat.status, 200);
+  assert.equal(catCompat.data.total, 1);
+  assert.equal(catCompat.data.entries.length, 0);
+  assert.equal(catCompat.data.scanned, 1);
+  const catAll = await api("GET", `/api/v1/admin/plugins/dsh/market?source=${encodeURIComponent(catalog.base + "/hub.json")}&category=interface&compat=all`);
+  assert.equal(catAll.status, 200);
+  assert.equal(catAll.data.total, 1);
+  assert.equal(catAll.data.entries[0].name, "dsh-better-sidebar");
+  assert.equal(catAll.data.entries[0].compatibility.level, "incompatible");
+  assert.equal(catAll.data.entries[0].compatibility.installable, false);
+  assert.match(catAll.data.entries[0].compatibility.reasons.join(" "), /interface|Web/);
+
+  // Engine mismatch is detected before install.
+  const tooNew = await api("GET", `/api/v1/admin/plugins/dsh/market?source=${encodeURIComponent(catalog.base + "/hub.json")}&q=too-new&compat=all`);
+  assert.equal(tooNew.status, 200);
+  assert.equal(tooNew.data.entries[0].name, "too-new-plugin");
+  assert.equal(tooNew.data.entries[0].compatibility.level, "incompatible");
+  assert.match(tooNew.data.entries[0].compatibility.reasons.join(" "), /engines\.dsh/);
+  const tooNewFiltered = await api("GET", `/api/v1/admin/plugins/dsh/market?source=${encodeURIComponent(catalog.base + "/hub.json")}&q=too-new`);
+  assert.equal(tooNewFiltered.data.entries.length, 0);
 
   // Official format 1 index.
   const fmt1 = await api("GET", `/api/v1/admin/plugins/dsh/market?source=${encodeURIComponent(catalog.base + "/index.json")}&q=advisor`);
@@ -244,16 +326,34 @@ test("Phase 18: DeepSeek Harness plugin market browse, install to DSH profile, t
   assert.equal(fmt1.data.entries[0].title, "顾问");
   assert.equal(fmt1.data.entries[0].version, "0.6.9");
   assert.equal(fmt1.data.entries[0].installSpec, "@kangyishuai/dsh-advisor@0.6.9");
+  assert.equal(fmt1.data.entries[0].compatibility.level, "compatible");
 
   // Unknown source rejected.
   assert.equal((await api("GET", `/api/v1/admin/plugins/dsh/market?source=${encodeURIComponent("https://example.invalid/index.json")}`)).status, 400);
 
-  // Install into DSH profile.
-  const inst = await api("POST", "/api/v1/admin/plugins/dsh/install", { name: "superpowers-dsh", version: "0.5.0", spec: "superpowers-dsh@0.5.0" });
+  // Incompatible plugins are rejected before invoking dsh.
+  const rejectedSidebar = await api("POST", "/api/v1/admin/plugins/dsh/install", {
+    name: "dsh-better-sidebar", version: "0.35.1", spec: "dsh-better-sidebar@0.35.1", category: "interface", source: "hub",
+  });
+  assert.equal(rejectedSidebar.status, 400);
+  assert.equal(rejectedSidebar.data.error.code, "DSH_PLUGIN_INCOMPATIBLE");
+  const rejectedTooNew = await api("POST", "/api/v1/admin/plugins/dsh/install", {
+    name: "too-new-plugin", version: "2.0.0", spec: "too-new-plugin@2.0.0", category: "tools", source: "hub",
+  });
+  assert.equal(rejectedTooNew.status, 400);
+  assert.equal(rejectedTooNew.data.error.code, "DSH_PLUGIN_INCOMPATIBLE");
+  let manifest = JSON.parse(await readFile(join(profileDir, "package.json"), "utf8"));
+  assert.equal(manifest.dependencies["dsh-better-sidebar"], undefined);
+
+  // Install into DSH profile after passing compatibility preflight.
+  const inst = await api("POST", "/api/v1/admin/plugins/dsh/install", {
+    name: "superpowers-dsh", version: "0.5.0", spec: "superpowers-dsh@0.5.0", category: "agent", source: "hub",
+  });
   assert.equal(inst.status, 201);
   assert.equal(inst.data.ok, true);
+  assert.equal(inst.data.compatibility.level, "compatible");
   assert.ok(inst.data.status.installed.some((p) => p.name === "superpowers-dsh" && p.enabled && p.hasBundle));
-  let manifest = JSON.parse(await readFile(join(profileDir, "package.json"), "utf8"));
+  manifest = JSON.parse(await readFile(join(profileDir, "package.json"), "utf8"));
   assert.equal(manifest.dependencies["superpowers-dsh"], "0.5.0");
   assert.ok(manifest.dsh.profile.bundles.includes("superpowers-dsh"));
   assert.ok(existsSync(join(profileDir, "node_modules", "superpowers-dsh", "package.json")));
@@ -263,8 +363,10 @@ test("Phase 18: DeepSeek Harness plugin market browse, install to DSH profile, t
   assert.equal(searchAfter.data.entries[0].installed, true);
   assert.equal(searchAfter.data.entries[0].installedVersion, "0.5.0");
 
-  // Failed install returns clear error.
-  const failed = await api("POST", "/api/v1/admin/plugins/dsh/install", { name: "fail-plugin", version: "1.0.0", spec: "fail-plugin@1.0.0" });
+  // Failed install returns clear error after compatibility passes.
+  const failed = await api("POST", "/api/v1/admin/plugins/dsh/install", {
+    name: "fail-plugin", version: "1.0.0", spec: "fail-plugin@1.0.0", category: "tools", source: "hub",
+  });
   assert.equal(failed.status, 502);
   assert.equal(failed.data.error.code, "DSH_PLUGIN_INSTALL_FAILED");
 

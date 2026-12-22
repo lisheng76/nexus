@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileS
 import net from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import semver from "semver";
 import type { UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
@@ -18,6 +19,7 @@ export interface DshMarketConfig {
   profile: string;
   sources: string[];
   proxy: string;
+  npmRegistry: string;
 }
 
 export interface DshMarketPluginVersion {
@@ -29,6 +31,25 @@ export interface DshMarketPluginVersion {
   registry?: string;
   commit?: string;
   path?: string;
+  gitUrl?: string;
+}
+
+export type DshCompatibilityLevel = "compatible" | "incompatible" | "unknown";
+
+export interface DshCompatibility {
+  level: DshCompatibilityLevel;
+  installable: boolean;
+  summary: string;
+  reasons: string[];
+  warnings: string[];
+  runtimeVersion?: string;
+  packageName?: string;
+  packageVersion?: string;
+  hasBundle?: boolean;
+  hasClient?: boolean;
+  category?: string;
+  enginesDsh?: string;
+  platforms?: string[];
 }
 
 export interface DshMarketPlugin {
@@ -52,8 +73,11 @@ export interface DshMarketPlugin {
   updatedAt?: string;
   addedAt?: string;
   source: "hub" | "format1";
+  npmPackage?: string;
+  registry?: string;
   installed?: boolean;
   installedVersion?: string;
+  compatibility?: DshCompatibility;
 }
 
 interface MarketCatalog {
@@ -69,7 +93,16 @@ interface MarketCatalog {
 const CONFIG_KEY = "dsh_market_config";
 const DEFAULT_SOURCE = "https://api.dsh-plugin.org/plugins.zh.json";
 const DEFAULT_PROFILE = "headless";
+const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org/";
 const CATALOG_TTL_MS = 10 * 60 * 1000;
+const MANIFEST_TTL_MS = 30 * 60 * 1000;
+const MANIFEST_ERROR_TTL_MS = 2 * 60 * 1000;
+const WEB_ONLY_DSH_PACKAGES = new Set([
+  "@deepseek-ai/dsh-host-webserver",
+  "@deepseek-ai/dsh-web-app",
+  "@deepseek-ai/dsh-api-gateway",
+  "@deepseek-ai/dsh-client-modules",
+]);
 const HUB_CATEGORY_TITLES: Record<string, string> = {
   interface: "界面与体验",
   session: "会话与消息",
@@ -370,6 +403,7 @@ function normalizedHubCatalog(source: string, payload: any[], fetchedAt: number)
       updatedAt: typeof raw.u === "string" ? raw.u : undefined,
       addedAt: typeof raw.a === "string" ? raw.a : undefined,
       source: "hub",
+      npmPackage: pkg || undefined,
     });
   }
   const categories = Object.entries(HUB_CATEGORY_TITLES)
@@ -408,10 +442,12 @@ function normalizedFormat1Catalog(source: string, payload: any, fetchedAt: numbe
       let registry = "";
       let commit = "";
       let path = "";
+      let gitUrl = "";
       if (sourceType === "npm") {
         installSpec = `${name}@${v.version}`;
         registry = typeof src.registry === "string" ? src.registry : "";
       } else if (sourceType === "git" && typeof src.url === "string") {
+        gitUrl = src.url;
         const url = src.url.endsWith(".git") ? src.url : `${src.url}.git`;
         commit = typeof src.commit === "string" ? src.commit : "";
         path = typeof src.path === "string" ? src.path : "";
@@ -426,6 +462,7 @@ function normalizedFormat1Catalog(source: string, payload: any, fetchedAt: numbe
         registry: registry || undefined,
         commit: commit || undefined,
         path: path || undefined,
+        gitUrl: gitUrl || undefined,
       });
     }
     versions.sort((a, b) => compareVersions(b.version, a.version));
@@ -450,6 +487,7 @@ function normalizedFormat1Catalog(source: string, payload: any, fetchedAt: numbe
       homepage: typeof raw.homepage === "string" ? raw.homepage : undefined,
       icon: typeof raw.icon === "string" ? raw.icon : undefined,
       source: "format1",
+      npmPackage: best?.sourceType === "npm" || !best?.sourceType ? name : undefined,
     });
   }
   return {
@@ -463,6 +501,185 @@ function normalizedFormat1Catalog(source: string, payload: any, fetchedAt: numbe
   };
 }
 
+function semverSatisfies(version: string, range: string): boolean {
+  if (!range || !range.trim()) return false;
+  try {
+    return semver.satisfies(version, range, { includePrerelease: true });
+  } catch {
+    return false;
+  }
+}
+
+function manifestHasHostEntry(manifest: any): boolean {
+  if (typeof manifest?.main === "string" && manifest.main.trim()) return true;
+  const exp = manifest?.exports;
+  if (typeof exp === "string" && exp.trim()) return true;
+  if (isRecord(exp)) {
+    if (exp["."] !== undefined) return true;
+    for (const key of ["import", "default", "require", "node"]) {
+      if (typeof exp[key] === "string" && exp[key].trim()) return true;
+    }
+  }
+  return false;
+}
+
+function evaluateDshManifest(manifest: any, opts: { runtimeVersion: string; category?: string }): DshCompatibility {
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+  const result: DshCompatibility = {
+    level: "incompatible",
+    installable: false,
+    summary: "",
+    reasons,
+    warnings,
+    runtimeVersion: opts.runtimeVersion,
+    category: opts.category,
+  };
+  if (!isRecord(manifest)) {
+    result.level = "unknown";
+    reasons.push("无法读取插件 package.json 清单");
+    result.summary = "无法验证兼容性";
+    return result;
+  }
+  result.packageName = typeof manifest.name === "string" ? manifest.name : undefined;
+  result.packageVersion = typeof manifest.version === "string" ? manifest.version : undefined;
+  const dsh = isRecord(manifest.dsh) ? manifest.dsh : {};
+  const bundle = isRecord(dsh.bundle) ? dsh.bundle : null;
+  const patch = bundle?.patch;
+  const hasBundle = !!bundle && (typeof patch === "string" ? patch.trim() !== "" : Array.isArray(patch) && patch.length > 0 && patch.every((x: any) => typeof x === "string" && x.trim()));
+  result.hasBundle = hasBundle;
+  if (!hasBundle) reasons.push("不是有效的 DSH bundle 插件（缺少 dsh.bundle.patch）");
+  const platforms = Array.isArray(bundle?.platforms) ? bundle!.platforms.filter((x: any) => typeof x === "string") : undefined;
+  if (platforms) {
+    result.platforms = platforms;
+    if (platforms.length === 0 || !platforms.includes(process.platform)) {
+      reasons.push(`插件仅支持平台 ${platforms.join(", ") || "(空)"}，当前平台为 ${process.platform}`);
+    }
+  }
+  const engines = isRecord(manifest.engines) ? manifest.engines : {};
+  if (typeof engines.dsh === "string") {
+    result.enginesDsh = engines.dsh;
+    if (!semverSatisfies(opts.runtimeVersion, engines.dsh)) reasons.push(`engines.dsh 要求 ${engines.dsh}，当前 DSH ${opts.runtimeVersion}`);
+  } else if (engines.dsh !== undefined) {
+    reasons.push("engines.dsh 字段格式无效");
+  } else if (isRecord(manifest.peerDependencies)) {
+    const unmet: string[] = [];
+    for (const [name, rangeRaw] of Object.entries(manifest.peerDependencies)) {
+      if (name !== "@deepseek-ai/dsh" && !name.startsWith("@deepseek-ai/dsh-")) continue;
+      if (typeof rangeRaw !== "string") { reasons.push(`peerDependencies[${name}] 格式无效`); continue; }
+      const range = ["workspace:^", "workspace:~", "workspace:*"].includes(rangeRaw) ? opts.runtimeVersion : rangeRaw;
+      if (!semverSatisfies(opts.runtimeVersion, range)) unmet.push(`${name}@${rangeRaw}`);
+    }
+    if (unmet.length > 0) reasons.push(`DSH 版本不满足 peer 依赖：${unmet.join(", ")}（当前 ${opts.runtimeVersion}）`);
+  }
+  if (typeof engines.node === "string" && !semverSatisfies(process.versions.node, engines.node)) {
+    reasons.push(`Node 版本要求 ${engines.node}，当前 ${process.versions.node}`);
+  }
+  const peerNames = isRecord(manifest.peerDependencies) ? Object.keys(manifest.peerDependencies) : [];
+  const depNames = isRecord(manifest.dependencies) ? Object.keys(manifest.dependencies) : [];
+  const allDepNames = [...new Set([...peerNames, ...depNames])];
+  const webHost = allDepNames.filter((name) => WEB_ONLY_DSH_PACKAGES.has(name));
+  if (webHost.length > 0) reasons.push(`依赖 DSH Web 宿主服务（${webHost.join(", ")}），headless profile 不提供`);
+  const dshRuntimeDeps = depNames.filter((name) => name === "@deepseek-ai/dsh" || name.startsWith("@deepseek-ai/dsh-"));
+  if (dshRuntimeDeps.length > 0) warnings.push(`包含 @deepseek-ai/dsh-* 运行时依赖（${dshRuntimeDeps.slice(0, 4).join(", ")}），可能与宿主内置包重复`);
+  const hasClient = isRecord(dsh.client);
+  result.hasClient = hasClient;
+  if (hasClient) {
+    if (!manifestHasHostEntry(manifest)) reasons.push("仅包含 DSH Web 客户端（dsh.client），没有宿主入口，Nexus 中无法使用");
+    else warnings.push("包含 DSH Web 界面（dsh.client）：界面不会在 Nexus 显示，宿主侧工具/技能仍可用");
+  }
+  if (opts.category === "interface") reasons.push("界面类插件（interface）依赖 DSH Web UI，Nexus 中无法显示");
+  if (reasons.length > 0) {
+    result.level = "incompatible";
+    result.installable = false;
+    result.summary = reasons[0];
+    return result;
+  }
+  result.level = "compatible";
+  result.installable = true;
+  result.summary = warnings.length > 0 ? `兼容（${warnings[0]}）` : "兼容当前系统";
+  return result;
+}
+
+function unknownCompatibility(reason: string, runtimeVersion: string, category?: string): DshCompatibility {
+  return {
+    level: "unknown",
+    installable: false,
+    summary: `无法验证兼容性：${reason}`,
+    reasons: [reason],
+    warnings: [],
+    runtimeVersion,
+    category,
+  };
+}
+
+function parseNpmSpec(spec: string): { name: string; version: string } | null {
+  const s = String(spec || "").trim();
+  if (!s || s.startsWith("-")) return null;
+  if (s.startsWith("@")) {
+    const slash = s.indexOf("/");
+    if (slash < 0) return null;
+    const at = s.indexOf("@", slash + 1);
+    return { name: at >= 0 ? s.slice(0, at) : s, version: at >= 0 ? s.slice(at + 1) : "" };
+  }
+  const at = s.indexOf("@");
+  return { name: at >= 0 ? s.slice(0, at) : s, version: at >= 0 ? s.slice(at + 1) : "" };
+}
+
+function parseGitSpec(spec: string): { gitUrl: string; commit: string; path: string } | null {
+  const s = String(spec || "").trim();
+  if (s.startsWith("github:")) {
+    const rest = s.slice("github:".length);
+    const hash = rest.indexOf("#");
+    const repo = hash >= 0 ? rest.slice(0, hash) : rest;
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return null;
+    return { gitUrl: `https://github.com/${repo}`, commit: hash >= 0 ? rest.slice(hash + 1) : "", path: "" };
+  }
+  if (!s.startsWith("git+https://")) return null;
+  const raw = s.slice(4);
+  const hashIdx = raw.indexOf("#");
+  const base = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+  const fragment = hashIdx >= 0 ? raw.slice(hashIdx + 1) : "";
+  const pathMarker = fragment.indexOf("&path:/");
+  const commit = pathMarker >= 0 ? fragment.slice(0, pathMarker) : fragment;
+  const path = pathMarker >= 0 ? fragment.slice(pathMarker + "&path:/".length) : "";
+  return { gitUrl: base.replace(/\.git$/i, ""), commit, path };
+}
+
+function githubRawPackageUrl(gitUrl: string, commit: string, path: string): string | null {
+  let parsed: URL;
+  try { parsed = new URL(gitUrl.replace(/^git\+/, "")); } catch { return null; }
+  if (parsed.hostname.toLowerCase() !== "github.com" && parsed.hostname.toLowerCase() !== "www.github.com") return null;
+  const parts = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/");
+  if (parts.length < 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, "");
+  const ref = commit || "HEAD";
+  const cleanPath = path.replace(/^\/+|\/+$/g, "");
+  return `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${cleanPath ? `${cleanPath}/` : ""}package.json`;
+}
+
+function repoShorthandToGitUrl(repo: string): string | null {
+  const clean = String(repo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "");
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean)) return `https://github.com/${clean}`;
+  if (/^https?:\/\//i.test(repo)) return repo;
+  return null;
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (true) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index], index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return results;
+}
+
 export class DshMarketController {
   private readonly db: SqliteDatabase;
   private readonly http: HttpServer;
@@ -470,6 +687,8 @@ export class DshMarketController {
   private readonly audit: AuditLike | null;
   private readonly catalogCache = new Map<string, MarketCatalog>();
   private readonly inflight = new Map<string, Promise<MarketCatalog>>();
+  private readonly manifestCache = new Map<string, { at: number; manifest: any | null; error?: string }>();
+  private readonly manifestInflight = new Map<string, Promise<{ manifest: any | null; error?: string }>>();
   private dshVersionCache: { bin: string; at: number; version: string } | null = null;
   private profileQueue: Promise<unknown> = Promise.resolve();
 
@@ -548,6 +767,7 @@ export class DshMarketController {
       profile: typeof parsed?.profile === "string" && /^[a-zA-Z0-9_.-]{1,40}$/.test(parsed.profile) ? parsed.profile : DEFAULT_PROFILE,
       sources: sources.length > 0 ? sources : [DEFAULT_SOURCE],
       proxy: typeof parsed?.proxy === "string" ? parsed.proxy : "",
+      npmRegistry: typeof parsed?.npmRegistry === "string" && parsed.npmRegistry.trim() ? parsed.npmRegistry.trim() : DEFAULT_NPM_REGISTRY,
     };
   }
 
@@ -561,6 +781,18 @@ export class DshMarketController {
         throw new HttpError(400, "DSH_INVALID_PROXY", "代理地址格式无效，例如 http://127.0.0.1:7897");
       }
       next.proxy = proxy;
+    }
+    if (body.npmRegistry !== undefined) {
+      const raw = String(body.npmRegistry ?? "").trim();
+      if (!raw) next.npmRegistry = DEFAULT_NPM_REGISTRY;
+      else {
+        let parsed: URL;
+        try { parsed = new URL(raw); } catch { throw new HttpError(400, "DSH_INVALID_REGISTRY", "npm registry 必须是有效的 URL"); }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new HttpError(400, "DSH_INVALID_REGISTRY", "npm registry 仅支持 http(s)");
+        if (parsed.username || parsed.password) throw new HttpError(400, "DSH_INVALID_REGISTRY", "npm registry 不能包含用户名或密码");
+        if (raw.length > 500) throw new HttpError(400, "DSH_INVALID_REGISTRY", "npm registry 地址过长");
+        next.npmRegistry = raw.endsWith("/") ? raw : `${raw}/`;
+      }
     }
     if (body.sources !== undefined) {
       let list: string[];
@@ -663,6 +895,139 @@ export class DshMarketController {
     }
   }
 
+  private async fetchManifestCached(url: string, proxy: string, key: string): Promise<{ manifest: any | null; error?: string }> {
+    const cached = this.manifestCache.get(key);
+    if (cached) {
+      const ttl = cached.manifest ? MANIFEST_TTL_MS : MANIFEST_ERROR_TTL_MS;
+      if (Date.now() - cached.at < ttl) return { manifest: cached.manifest, error: cached.error };
+    }
+    const running = this.manifestInflight.get(key);
+    if (running) return running;
+    const task = (async () => {
+      try {
+        const text = await this.fetchText(url, { proxy, timeoutMs: 12000, maxBytes: 2 * 1024 * 1024 });
+        const parsed = JSON.parse(text);
+        if (!isRecord(parsed)) throw new Error("包清单不是 JSON 对象");
+        const result = { manifest: parsed };
+        this.manifestCache.set(key, { at: Date.now(), ...result });
+        return result;
+      } catch (error) {
+        const message = error instanceof HttpError ? error.message : String((error as Error)?.message || error);
+        const clean = clampString(message.replace(/^插件市场索引获取失败[:：]\s*/, "").replace(/^插件市场索引获取失败:\s*/, ""), 240);
+        const result = { manifest: null, error: clean };
+        this.manifestCache.set(key, { at: Date.now(), ...result });
+        return result;
+      }
+    })();
+    this.manifestInflight.set(key, task);
+    try {
+      return await task;
+    } finally {
+      this.manifestInflight.delete(key);
+    }
+  }
+
+  private async loadManifestForEntry(entry: DshMarketPlugin, versionInfo: DshMarketPluginVersion | null, config: DshMarketConfig, proxy: string): Promise<{ manifest: any | null; error?: string }> {
+    const spec = versionInfo?.installSpec || entry.installSpec || "";
+    const sourceType = versionInfo?.sourceType || "";
+    const gitSpec = sourceType === "git" || spec.startsWith("git+") || spec.startsWith("github:") || !!versionInfo?.gitUrl ? parseGitSpec(spec) : null;
+    if (sourceType === "git" || gitSpec) {
+      const gitUrl = versionInfo?.gitUrl || gitSpec?.gitUrl || (entry.repo ? repoShorthandToGitUrl(entry.repo) : null);
+      const commit = versionInfo?.commit || gitSpec?.commit || "";
+      const path = versionInfo?.path || gitSpec?.path || "";
+      if (!gitUrl) return { manifest: null, error: "缺少 Git 仓库地址" };
+      const rawUrl = githubRawPackageUrl(gitUrl, commit, path);
+      if (!rawUrl) return { manifest: null, error: "无法从该 Git 主机读取 package.json（仅支持 GitHub）" };
+      return await this.fetchManifestCached(rawUrl, proxy, `git:${rawUrl}`);
+    }
+    const npmName = entry.npmPackage || entry.name;
+    const version = versionInfo?.version || entry.version;
+    if (!npmName || !version || !parseSemver(version)) {
+      if (entry.repo) {
+        const gitUrl = repoShorthandToGitUrl(entry.repo);
+        if (gitUrl) {
+          const rawUrl = githubRawPackageUrl(gitUrl, "", "");
+          if (rawUrl) return await this.fetchManifestCached(rawUrl, proxy, `git:${rawUrl}`);
+        }
+      }
+      return { manifest: null, error: "缺少可查询的 npm 包名或有效版本号" };
+    }
+    const registry = (versionInfo?.registry || config.npmRegistry || DEFAULT_NPM_REGISTRY).trim();
+    const base = registry.endsWith("/") ? registry : `${registry}/`;
+    const encodedName = npmName.startsWith("@") ? npmName.replace("/", "%2f") : encodeURIComponent(npmName);
+    const url = `${base}${encodedName}/${encodeURIComponent(version)}`;
+    return await this.fetchManifestCached(url, proxy, `npm:${base}|${npmName}@${version}`);
+  }
+
+  private selectVersion(entry: DshMarketPlugin, runtimeVersion: string): { versionInfo: DshMarketPluginVersion | null; indexIncompatible: boolean } {
+    const versions = entry.versions && entry.versions.length > 0
+      ? entry.versions
+      : (entry.version ? [{ version: entry.version, installSpec: entry.installSpec }] : []);
+    if (entry.source === "format1" && versions.length > 1) {
+      const validRuntime = !!runtimeVersion && semver.valid(runtimeVersion) !== null;
+      const compatible = versions.find((v) => !v.enginesDsh || (validRuntime && semverSatisfies(runtimeVersion, v.enginesDsh)));
+      if (compatible) return { versionInfo: compatible, indexIncompatible: false };
+      return { versionInfo: null, indexIncompatible: true };
+    }
+    return { versionInfo: versions[0] || null, indexIncompatible: false };
+  }
+
+  private readInstalledPackageManifest(profile: string, name: string): any | null {
+    try {
+      const file = join(this.profileDir(profile), "node_modules", ...name.split("/"), "package.json");
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async compatibilityForEntry(
+    entry: DshMarketPlugin,
+    versionInfo: DshMarketPluginVersion | null,
+    indexIncompatible: boolean,
+    config: DshMarketConfig,
+    proxy: string,
+    runtimeVersion: string,
+  ): Promise<DshCompatibility> {
+    if (indexIncompatible || (!versionInfo && entry.source === "format1")) {
+      const reason = `索引中列出的版本均不支持当前 DSH ${runtimeVersion}`;
+      return {
+        level: "incompatible",
+        installable: false,
+        summary: reason,
+        reasons: [reason],
+        warnings: [],
+        runtimeVersion,
+        category: entry.category,
+        enginesDsh: entry.versions.map((v) => v.enginesDsh).filter(Boolean).join(" | ") || undefined,
+      };
+    }
+    if (!runtimeVersion || semver.valid(runtimeVersion) === null) return unknownCompatibility("无法检测当前 DSH 版本", runtimeVersion || "", entry.category);
+    if (versionInfo?.enginesDsh && !semverSatisfies(runtimeVersion, versionInfo.enginesDsh)) {
+      const reason = `engines.dsh 要求 ${versionInfo.enginesDsh}，当前 DSH ${runtimeVersion}`;
+      return {
+        level: "incompatible",
+        installable: false,
+        summary: reason,
+        reasons: [reason],
+        warnings: [],
+        runtimeVersion,
+        category: entry.category,
+        enginesDsh: versionInfo.enginesDsh,
+        packageName: entry.npmPackage || entry.name,
+        packageVersion: versionInfo.version,
+      };
+    }
+    if (entry.installed) {
+      const local = this.readInstalledPackageManifest(config.profile, entry.name);
+      if (local) return evaluateDshManifest(local, { runtimeVersion, category: entry.category });
+    }
+    const loaded = await this.loadManifestForEntry(entry, versionInfo, config, proxy);
+    if (!loaded.manifest) return unknownCompatibility(loaded.error || "无法获取包清单", runtimeVersion, entry.category);
+    return evaluateDshManifest(loaded.manifest, { runtimeVersion, category: entry.category });
+  }
+
   private readProfileManifest(profile: string): any {
     const file = join(this.profileDir(profile), "package.json");
     try {
@@ -673,7 +1038,7 @@ export class DshMarketController {
     }
   }
 
-  private readInstalled(profile: string): any[] {
+  private readInstalled(profile: string, runtimeVersion = ""): any[] {
     const dir = this.profileDir(profile);
     const manifest = this.readProfileManifest(profile);
     const deps = isRecord(manifest.dependencies) ? manifest.dependencies : {};
@@ -691,6 +1056,9 @@ export class DshMarketController {
       const isCore = PROTECTED_DSH_PACKAGES.has(name);
       const installed = Object.prototype.hasOwnProperty.call(deps, name);
       const selected = bundles.includes(name);
+      const compatibility = meta && !isCore && runtimeVersion && semver.valid(runtimeVersion) !== null
+        ? evaluateDshManifest(meta, { runtimeVersion })
+        : undefined;
       out.push({
         name,
         version: String(meta?.version || (typeof deps[name] === "string" ? deps[name] : "") || ""),
@@ -706,6 +1074,7 @@ export class DshMarketController {
         protected: isCore || !installed,
         hasClient: !!(meta?.dsh && isRecord(meta.dsh.client)),
         availability: meta ? "installed" : "missing",
+        compatibility,
       });
     }
     out.sort((a, b) => Number(a.core) - Number(b.core) || a.name.localeCompare(b.name));
@@ -746,8 +1115,8 @@ export class DshMarketController {
       manifestPath: join(this.profileDir(config.profile), "package.json"),
       exists: existsSync(join(this.profileDir(config.profile), "package.json")),
     };
-    const installed = this.readInstalled(config.profile);
     const version = bin ? await this.dshVersion(bin) : "";
+    const installed = this.readInstalled(config.profile, version);
     const proxy = await this.resolveProxy();
     return {
       available: !!bin,
@@ -764,6 +1133,7 @@ export class DshMarketController {
         nexusPlugins: "Cordis 模块（apply(ctx, config)），可直接加载到 Nexus 网关。",
         dshPlugins: "DSH bundle 插件依赖 @deepseek-ai/dsh-* 宿主服务（webServer/tools/sessions/settings/llm 等）及 dsh.client 浏览器半部，与 Nexus 插件不是完全兼容。",
         usage: "此处安装的 DSH 插件会进入所选 DSH profile，由 Nexus 内的 DeepSeek Harness 智能体（dsh 适配器）加载使用。",
+        preflight: "安装前会检查插件 package.json：DSH 版本/Node 版本/平台要求、dsh.bundle、headless 宿主服务依赖与 Web UI 情况；默认只允许兼容当前系统的插件安装。",
       },
     };
   }
@@ -809,11 +1179,23 @@ export class DshMarketController {
       }
       scored.push({ plugin, score, index: currentIndex });
     }
-    const installed = this.readInstalled(config.profile);
+    const compatFilter = String(rc.query.get("compat") || "compatible").trim() === "all" ? "all" : "compatible";
+    const bin = resolveDshBinary();
+    const runtimeVersion = bin ? await this.dshVersion(bin) : "";
+    const installed = this.readInstalled(config.profile, runtimeVersion);
     const installedMap = new Map(installed.map((row) => [row.name, row.version]));
-    const decorate = (plugin: DshMarketPlugin): DshMarketPlugin => {
+    const decorate = async (plugin: DshMarketPlugin): Promise<DshMarketPlugin> => {
       const installedVersion = installedMap.get(plugin.name);
-      return { ...plugin, installed: installedVersion !== undefined, installedVersion: installedVersion || undefined };
+      const withInstalled: DshMarketPlugin = { ...plugin, installed: installedVersion !== undefined, installedVersion: installedVersion || undefined };
+      const { versionInfo, indexIncompatible } = this.selectVersion(withInstalled, runtimeVersion);
+      const compatibility = await this.compatibilityForEntry(withInstalled, versionInfo, indexIncompatible, config, proxy, runtimeVersion);
+      return {
+        ...withInstalled,
+        version: versionInfo?.version || withInstalled.version,
+        installSpec: versionInfo?.installSpec || withInstalled.installSpec,
+        registry: versionInfo?.registry || withInstalled.registry,
+        compatibility,
+      };
     };
     let ordered: DshMarketPlugin[];
     if (sort === "relevance") {
@@ -831,8 +1213,45 @@ export class DshMarketController {
       ordered = scored.slice().sort((a, b) => (b.plugin.stars ?? 0) - (a.plugin.stars ?? 0) || a.index - b.index).map((entry) => entry.plugin);
     }
     const total = ordered.length;
-    const entries = ordered.slice(offset, offset + limit).map(decorate);
-    const nextOffset = offset + entries.length < total ? offset + entries.length : null;
+    if (compatFilter === "all") {
+      const rawPage = ordered.slice(offset, offset + limit);
+      const entries = await mapLimit(rawPage, 8, decorate);
+      const nextOffset = offset + rawPage.length < total ? offset + rawPage.length : null;
+      return {
+        source,
+        format: catalog.format,
+        title: catalog.title,
+        description: catalog.description,
+        categories: catalog.categories,
+        fetchedAt: catalog.fetchedAt,
+        total,
+        offset,
+        limit,
+        nextOffset,
+        compatFilter,
+        scanned: rawPage.length,
+        matched: entries.length,
+        entries,
+        sources: config.sources,
+      };
+    }
+    let cursor = offset;
+    let scanned = 0;
+    const collected: DshMarketPlugin[] = [];
+    const maxScan = Math.min(240, Math.max(limit * 4, 96));
+    while (collected.length < limit && cursor < total && scanned < maxScan) {
+      const batchSize = Math.min(24, limit - collected.length);
+      const batch = ordered.slice(cursor, cursor + batchSize);
+      if (batch.length === 0) break;
+      const results = await mapLimit(batch, 8, decorate);
+      cursor += batch.length;
+      scanned += batch.length;
+      for (const item of results) {
+        if (item.compatibility?.level === "compatible") collected.push(item);
+      }
+    }
+    const entries = collected.slice(0, limit);
+    const nextOffset = cursor < total ? cursor : null;
     return {
       source,
       format: catalog.format,
@@ -844,6 +1263,9 @@ export class DshMarketController {
       offset,
       limit,
       nextOffset,
+      compatFilter,
+      scanned,
+      matched: entries.length,
       entries,
       sources: config.sources,
     };
@@ -882,6 +1304,26 @@ export class DshMarketController {
     return clampString(stripAnsi((result.stderr || "") + "\n" + (result.stdout || "")).trim(), 4000);
   }
 
+  private async verifyProfileBundle(profile: string, name: string, proxy: string): Promise<{ ok: boolean; error?: string }> {
+    const bin = resolveDshBinary();
+    if (!bin) return { ok: false, error: "未检测到 dsh" };
+    const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" };
+    if (proxy) {
+      env.HTTPS_PROXY = proxy;
+      env.HTTP_PROXY = proxy;
+      env.https_proxy = proxy;
+      env.http_proxy = proxy;
+    }
+    const result = await runProcess(bin, ["--profile", profile, "--dump-config"], { cwd: this.dshHome, env, timeoutMs: 20000 });
+    const output = stripAnsi(result.stdout + "\n" + result.stderr).trim();
+    if (result.code !== 0) return { ok: false, error: clampString(output, 600) || `dump-config exit ${result.code}` };
+    const shortName = name.split("/").pop() || name;
+    if (!output.includes(name) && !output.includes(shortName)) {
+      return { ok: false, error: `组合配置中未发现 ${name}，插件可能被 DSH 跳过（版本/平台不兼容）` };
+    }
+    return { ok: true };
+  }
+
   async installPlugin(body: Record<string, unknown>): Promise<any> {
     return await this.serialize(async () => {
       const config = this.getConfig();
@@ -895,16 +1337,92 @@ export class DshMarketController {
         if (version && !/^[0-9A-Za-z.+_-]+$/.test(version)) throw new HttpError(400, "DSH_INVALID_VERSION", "版本号无效");
         spec = version ? `${name}@${version}` : name;
       }
+      const bin = resolveDshBinary();
+      if (!bin) throw new HttpError(503, "DSH_NOT_FOUND", "未检测到 DeepSeek Harness CLI（dsh），请先安装并确保在 PATH 或 npm 全局目录中");
+      const runtimeVersion = await this.dshVersion(bin);
+      if (!runtimeVersion || semver.valid(runtimeVersion) === null) {
+        throw new HttpError(502, "DSH_VERSION_UNKNOWN", "无法检测当前 DeepSeek Harness 版本，无法进行安装前兼容性预检");
+      }
+      const proxy = await this.resolveProxy();
+      const category = typeof body.category === "string" ? body.category.trim() : "";
+      const requestedName = typeof body.name === "string" ? body.name.trim() : "";
+      let requestedVersion = typeof body.version === "string" ? body.version.trim() : "";
+      const gitSpec = parseGitSpec(spec);
+      let npmName = "";
+      let sourceType = "";
+      let gitUrl = "";
+      let commit = "";
+      let path = "";
+      if (gitSpec) {
+        sourceType = spec.startsWith("github:") ? "github" : "git";
+        gitUrl = gitSpec.gitUrl;
+        commit = gitSpec.commit;
+        path = gitSpec.path;
+        if (!requestedVersion) requestedVersion = commit;
+      } else {
+        const parsed = parseNpmSpec(spec);
+        if (parsed) {
+          npmName = parsed.name;
+          if (!requestedVersion) requestedVersion = parsed.version;
+        }
+      }
+      if (!requestedVersion) throw new HttpError(400, "DSH_VERSION_REQUIRED", "安装前兼容性预检需要明确的插件版本号，请从插件市场选择具体版本");
+      const manifestName = npmName || requestedName || validatePluginName(String(body.package || ""));
+      const pseudoEntry: DshMarketPlugin = {
+        name: npmName || manifestName,
+        title: requestedName || manifestName,
+        description: "",
+        author: "",
+        category,
+        version: requestedVersion,
+        versions: [{
+          version: requestedVersion,
+          installSpec: spec,
+          sourceType: sourceType || (npmName ? "npm" : undefined),
+          registry: typeof body.registry === "string" ? body.registry : undefined,
+          commit: commit || undefined,
+          path: path || undefined,
+          gitUrl: gitUrl || undefined,
+        }],
+        installSpec: spec,
+        tags: [],
+        features: [],
+        source: body.source === "format1" ? "format1" : "hub",
+        npmPackage: npmName || undefined,
+      };
+      const preflight = await this.compatibilityForEntry(pseudoEntry, pseudoEntry.versions[0], false, config, proxy, runtimeVersion);
+      if (!preflight.installable) {
+        throw new HttpError(400, "DSH_PLUGIN_INCOMPATIBLE", `插件不兼容当前系统：${preflight.reasons.join("；") || preflight.summary}`, { compatibility: preflight });
+      }
+      const beforeDeps = new Set(Object.keys(isRecord(this.readProfileManifest(profile).dependencies) ? this.readProfileManifest(profile).dependencies : {}));
       const result = await this.dshPluginCommand(profile, ["add", spec], 300000);
       if (result.code !== 0) {
         const output = this.summarizeOutput(result);
         throw new HttpError(result.timedOut ? 504 : 502, "DSH_PLUGIN_INSTALL_FAILED", output ? `DSH 插件安装失败: ${clampString(output, 1000)}` : `DSH 插件安装失败 (exit ${result.code})`);
       }
+      const afterManifest = this.readProfileManifest(profile);
+      const afterDeps = Object.keys(isRecord(afterManifest.dependencies) ? afterManifest.dependencies : {});
+      const installedName = afterDeps.find((name) => !beforeDeps.has(name)) || afterDeps.find((name) => name === manifestName || name === requestedName) || manifestName;
+      const rollback = async (reason: string, code: string): Promise<never> => {
+        try { await this.dshPluginCommand(profile, ["remove", installedName], 180000); } catch { /* best effort */ }
+        throw new HttpError(502, code, reason);
+      };
+      const installedManifest = this.readInstalledPackageManifest(profile, installedName);
+      if (!installedManifest) await rollback(`安装后无法读取 ${installedName} 的 package.json，已回滚`, "DSH_PLUGIN_VERIFY_FAILED");
+      const postCompat = evaluateDshManifest(installedManifest, { runtimeVersion, category });
+      if (!postCompat.installable) {
+        await rollback(`安装后复核不兼容：${postCompat.reasons.join("；") || postCompat.summary}（已自动回滚）`, "DSH_PLUGIN_VERIFY_FAILED");
+      }
+      const verify = await this.verifyProfileBundle(profile, installedName, proxy);
+      if (!verify.ok) {
+        await rollback(`安装后 DSH profile 组合校验失败：${verify.error || "未知错误"}（已自动回滚）`, "DSH_PLUGIN_VERIFY_FAILED");
+      }
       return {
         ok: true,
-        name: body.name ? String(body.name) : spec,
+        name: installedName,
         spec,
         profile,
+        compatibility: postCompat,
         output: this.summarizeOutput(result),
         status: await this.status(),
       };
