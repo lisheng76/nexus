@@ -133,7 +133,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .compact-select-trigger { width: 100%; height: 32px; padding: 3px 6px; font-size: 0.78rem; display: flex; align-items: center; justify-content: space-between; gap: 4px; text-align: left; min-width: 0; }
 .compact-select-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact-select-caret { flex: none; font-size: 0.62rem; line-height: 1; color: var(--muted); }
-.compact-select-menu { position: fixed; z-index: 2000; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); padding: 3px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; overscroll-behavior: contain; }
+.compact-select-menu { position: fixed; z-index: 2000; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); padding: 3px; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 1px; }
 .compact-select-option { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; min-height: 26px; padding: 4px 7px; font-size: 0.78rem; line-height: 1.25; text-align: left; background: transparent; border: 0; border-radius: 5px; color: var(--text); }
 .compact-select-option:hover, .compact-select-option:active { background: var(--panel2); border-color: transparent; }
 .compact-select-option.selected { background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); color: var(--accent); }
