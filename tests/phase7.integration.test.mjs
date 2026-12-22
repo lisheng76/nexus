@@ -184,7 +184,7 @@ test("# workspace file context, generated file blocks, chat agent switching, gro
   assert.equal(gRaw.status, 200);
   assert.equal(await gRaw.text(), "GROUP_SECRET_456");
 
-  const gSend = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "请参考文件并生成", contextFiles: ["group-secret.md"] });
+  const gSend = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@echo @gen-media 请参考文件并生成", contextFiles: ["group-secret.md"] });
   assert.equal(gSend.status, 201);
   let gDetail = null;
   for (let i = 0; i < 100; i++) {

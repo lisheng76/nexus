@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.9] - 2026-12-22
+
+### Changed
+- Group chat only runs agents that are `@mentioned` in the trigger message (`isAgentMentioned` matches display name, whitespace-stripped display name, agent name or agent id with word boundaries). Messages without an agent mention end the run with no agent replies; mentioning several agents runs only those agents.
+- Group composer placeholder now hints that `@` is required for an agent to reply.
+- Updated existing group-chat integration tests to mention their target agents and added `tests/phase15.integration.test.mjs` for no-mention / single-mention / stripped-name / multi-mention behavior.
+
 ## [1.3.8] - 2026-12-22
 
 ### Changed
@@ -151,6 +158,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.3.9]: https://github.com/lisheng76/nexus/releases/tag/v1.3.9
 [1.3.8]: https://github.com/lisheng76/nexus/releases/tag/v1.3.8
 [1.3.7]: https://github.com/lisheng76/nexus/releases/tag/v1.3.7
 [1.3.6]: https://github.com/lisheng76/nexus/releases/tag/v1.3.6

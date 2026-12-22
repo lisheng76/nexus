@@ -190,7 +190,7 @@ test("Remote agents: pick a friend's agent, delegate runs in single chat and gro
   const grp = await bob.api("POST", "/api/v1/groups", { title: "远程智能体群", mode: "sequential", members: [{ type: "agent", id: "alice-remote" }] });
   assert.equal(grp.status, 201);
   const gid = grp.data.group.group.id;
-  assert.equal((await bob.api("POST", `/api/v1/groups/${gid}/messages`, { content: "群聊远程测试" })).status, 201);
+  assert.equal((await bob.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@alice-remote 群聊远程测试" })).status, 201);
   let gmsg = null;
   for (let i = 0; i < 80; i++) {
     await sleep(200);

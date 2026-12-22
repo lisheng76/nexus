@@ -253,7 +253,7 @@ process.stdin.on("end", () => {
   const grp = await alice.api("POST", "/api/v1/groups", { title: "LLM 群聊", mode: "sequential", members: [{ type: "agent", id: "mock-llm" }] });
   assert.equal(grp.status, 201);
   const gid = grp.data.group.group.id;
-  const gsend = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "群聊测试" });
+  const gsend = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@mock-llm 群聊测试" });
   assert.equal(gsend.status, 201);
   let gAgentMsg = null;
   for (let i = 0; i < 80; i++) {

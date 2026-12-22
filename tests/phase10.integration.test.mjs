@@ -190,7 +190,7 @@ test("Shared agent management: regular users create/manage local and remote pers
   const grp = await alice.api("POST", "/api/v1/groups", { title: "Alice 远程群", mode: "sequential", members: [{ type: "agent", id: remoteId }] });
   assert.equal(grp.status, 201);
   const gid = grp.data.group.group.id;
-  assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "group remote hello" })).status, 201);
+  assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: `@${remoteId} group remote hello` })).status, 201);
   let gmsg = null;
   for (let i = 0; i < 80; i++) {
     await sleep(150);

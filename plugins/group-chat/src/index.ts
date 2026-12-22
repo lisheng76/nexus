@@ -73,6 +73,31 @@ function rowToMember(r: any) {
     addedAt: String(r.added_at),
   };
 }
+/** True when the trigger text @mentions this agent (by display name, agent name or id). */
+function isAgentMentioned(text: string, member: any, agent?: AgentDefinition | null): boolean {
+  const hay = String(text || "").toLowerCase();
+  if (!hay.includes("@")) return false;
+  const names = new Set<string>();
+  for (const raw of [member?.displayName, agent?.name, member?.id, agent?.id]) {
+    if (!raw) continue;
+    const name = String(raw).trim();
+    if (!name) continue;
+    names.add(name.toLowerCase());
+    const compact = name.replace(/\s+/g, "");
+    if (compact) names.add(compact.toLowerCase());
+  }
+  for (const name of names) {
+    const token = `@${name}`;
+    let idx = hay.indexOf(token);
+    while (idx >= 0) {
+      const after = hay[idx + token.length] || "";
+      if (!after || !/[a-z0-9_\u4e00-\u9fa5]/i.test(after)) return true;
+      idx = hay.indexOf(token, idx + 1);
+    }
+  }
+  return false;
+}
+
 function rowToGroupMessage(r: any) {
   return {
     id: String(r.id),
@@ -577,10 +602,12 @@ export class GroupChatService extends Service {
       const owner = this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
       if (!owner) throw new Error("Group owner not found");
       const members = this.db.all<any>("SELECT * FROM group_members WHERE group_id = ? ORDER BY order_index ASC, added_at ASC", group.id).map(rowToMember);
-      const agentMembers = members.filter((m: any) => m.type === "agent");
-      const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
       const trigger = this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", triggerMessageId);
       const promptTrigger = trigger ? blocksText(parseBlocks(trigger.content_json)) : "";
+      const allAgentMembers = members.filter((m: any) => m.type === "agent");
+      // Only agents explicitly @mentioned in the trigger message should reply.
+      const agentMembers = allAgentMembers.filter((m: any) => isAgentMentioned(promptTrigger, m, this.agents.getAgent(m.id)));
+      const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
       let triggerContext = "";
       if (trigger) {
         for (const b of parseBlocks(trigger.content_json)) {

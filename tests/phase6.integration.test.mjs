@@ -110,7 +110,7 @@ test("Group chat: generated files are pushed to every member workspace and versi
   });
   assert.equal(grp.status, 201);
   const gid = grp.data.group.group.id;
-  assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "讲个笑话" })).status, 201);
+  assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@file-writer 讲个笑话" })).status, 201);
   let detail = null;
   for (let i = 0; i < 100; i++) {
     await sleep(200);

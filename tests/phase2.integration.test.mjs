@@ -115,7 +115,7 @@ test("Phase 2: friends, group chat (agents + users + channel webhook), providers
   const gid = grp.data.group.group.id;
   assert.ok((await bob.api("GET", "/api/v1/groups")).data.groups.some((g) => g.id === gid));
   assert.equal((await charlie.api("GET", `/api/v1/groups/${gid}`)).status, 403);
-  const gmsg = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "群聊你好" });
+  const gmsg = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@echo 群聊你好" });
   assert.equal(gmsg.status, 201);
   let gd;
   for (let i = 0; i < 60; i++) {
@@ -157,7 +157,7 @@ test("Phase 2: friends, group chat (agents + users + channel webhook), providers
   assert.ok(contacts.data.contacts.some((c) => c.displayName === "微信用户"));
   // Group rollback (owner only): restore workspace snapshot & hide messages, then restore branch
   await alice.api("POST", "/api/v1/files/write", { path: "group-base.txt", content: "base" });
-  const gsend = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "group rollback test" });
+  const gsend = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@echo group rollback test" });
   assert.equal(gsend.status, 201);
   let lastAgentMsg = null;
   for (let i = 0; i < 60; i++) {

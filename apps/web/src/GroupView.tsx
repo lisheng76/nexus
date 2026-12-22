@@ -508,7 +508,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   rows={1}
-                  placeholder="输入群聊消息…（@ #）"
+                  placeholder="发送群消息（@ 智能体才会回复，# 文件）"
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {
                       if (e.key === "ArrowDown") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index + 1) % suggestionItems.length } : s); return; }

@@ -115,7 +115,7 @@ test("Rollback from user messages: chat and group hide the user turn + reply and
   const grp = await api("POST", "/api/v1/groups", { title: "撤回测试群", mode: "sequential", members: [{ type: "agent", id: "echo" }] });
   assert.equal(grp.status, 201);
   const gid = grp.data.group.group.id;
-  const gsend = await api("POST", `/api/v1/groups/${gid}/messages`, { content: "群撤回用户消息测试" });
+  const gsend = await api("POST", `/api/v1/groups/${gid}/messages`, { content: "@echo 群撤回用户消息测试" });
   assert.equal(gsend.status, 201);
   const groupUserMsgId = gsend.data.message.id;
   let gdetail = null;

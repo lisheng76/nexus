@@ -189,7 +189,7 @@ test("Per-user agent settings: granted agents configurable per user only (model 
 
   const grp = await alice.api("POST", "/api/v1/groups", { title: "个人设置群", mode: "sequential", members: [{ type: "agent", id: "ctx-probe" }] });
   const gid = grp.data.group.group.id;
-  assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "群消息" })).status, 201);
+  assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@ctx-probe 群消息" })).status, 201);
   let groupReply = null;
   for (let i = 0; i < 80; i++) {
     await sleep(150);
