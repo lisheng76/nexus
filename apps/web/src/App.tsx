@@ -611,6 +611,7 @@ export default function App() {
   const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "edge-tts", promptSuggestionsEnabled: true, promptSuggestionsCount: 1 });
   const [view, setView] = useState("chat");
   const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
+  const [runningActivity, setRunningActivity] = useState({ chat: false, group: false });
   const [error, setError] = useState("");
   const isAdmin = user?.role === "superadmin";
 
@@ -643,6 +644,29 @@ export default function App() {
   }, []);
 
   useEffect(() => { void refreshAll(); }, [refreshAll]);
+  useEffect(() => {
+    if (!user) {
+      setRunningActivity({ chat: false, group: false });
+      return;
+    }
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const [chatRes, groupRes] = await Promise.all([
+          api<{ sessions: Array<{ running?: boolean }> }>("/api/v1/chat/sessions").catch(() => ({ sessions: [] })),
+          api<{ groups: Array<{ running?: boolean }> }>("/api/v1/groups").catch(() => ({ groups: [] })),
+        ]);
+        if (cancelled) return;
+        setRunningActivity({
+          chat: (chatRes.sessions || []).some((s) => !!s.running),
+          group: (groupRes.groups || []).some((g) => !!g.running),
+        });
+      } catch { /* ignore polling errors */ }
+    };
+    void check();
+    const timer = window.setInterval(check, 1500);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [user?.id]);
   useEffect(() => {
     document.documentElement.dataset.theme = preferences.theme;
   }, [preferences.theme]);
@@ -685,7 +709,10 @@ export default function App() {
             { id: "settings", label: "设置", icon: "⚙️", phase: "Phase 3" },
           ].map((item) => (
             <button key={item.id} type="button" className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>
-              <span className="nav-label"><span className="nav-icon" aria-hidden="true">{item.icon}</span><span>{item.label}</span></span>
+              <span className="nav-label">
+                <span className={`nav-icon${(item.id === "chat" && runningActivity.chat) || (item.id === "group" && runningActivity.group) ? " nav-icon-running" : ""}`} aria-hidden="true">{item.icon}</span>
+                <span>{item.label}</span>
+              </span>
               <span className="muted small">{item.phase}</span>
             </button>
           ))}

@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.5.2] - 2026-12-22
+
+### Added
+- Navigation icons for "聊天" and "群聊" blink while any direct chat session or group is running, driven by lightweight 1.5s polling of sessions/groups running state; animation stops when no runs are active.
+
 ## [1.5.1] - 2026-12-22
 
 ### Fixed
@@ -226,6 +231,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.5.2]: https://github.com/lisheng76/nexus/releases/tag/v1.5.2
 [1.5.1]: https://github.com/lisheng76/nexus/releases/tag/v1.5.1
 [1.5.0]: https://github.com/lisheng76/nexus/releases/tag/v1.5.0
 [1.4.9]: https://github.com/lisheng76/nexus/releases/tag/v1.4.9
