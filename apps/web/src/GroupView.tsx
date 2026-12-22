@@ -403,10 +403,17 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
               <div className="group-title-row">
                 <div className="group-title-text"><b>{detail.group.title}</b> <span className="muted small">{detail.group.shareContext ? "共享上下文" : "独立上下文"}</span></div>
                 <div className="group-head-actions">
-                  <select className="group-mode-select" value={detail.group.mode} onChange={(e) => void changeMode(e.target.value as "sequential" | "parallel")} title="切换群聊发言方式" aria-label="群聊发言方式">
-                    <option value="sequential">顺序发言</option>
-                    <option value="parallel">并行回答</option>
-                  </select>
+                  <CompactSelect
+                    className="group-mode-compact"
+                    value={detail.group.mode}
+                    options={[
+                      { value: "sequential", label: "顺序发言" },
+                      { value: "parallel", label: "并行回答" },
+                    ]}
+                    onChange={(value) => void changeMode(value as "sequential" | "parallel")}
+                    ariaLabel="群聊发言方式"
+                    title="切换群聊发言方式"
+                  />
                   {isOwner && (
                     <button type="button" className={`small-btn group-admin-toggle${showAddMember ? " active" : ""}`} onClick={() => setShowAddMember((v) => !v)} title="管理群成员">
                       {showAddMember ? "收起" : "＋成员"}
