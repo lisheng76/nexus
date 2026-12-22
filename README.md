@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.4.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -113,9 +113,6 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
 - 第三方插件安装：上传单文件（`.mjs`/`.js`）、本地目录、URL、npm 包（`--ignore-scripts`）
 - 运行时 `loader.create/remove` 加载/卸载，路由通过 `ctx.effect` 随插件生命周期注销
 - 外部插件持久化到 SQLite，重启后自动加载启用项；示例：`examples/plugins/hello-nexus`
-- **DeepSeek Harness 插件市场**（设置 › 插件 › DeepSeek Harness 插件市场）：支持浏览/搜索社区 DSH Plugin Hub（`https://api.dsh-plugin.org/plugins.zh.json`）与官方 format 1 索引，安装/启用/停用/卸载 DSH 插件到指定 DSH profile（默认 `headless`，即 Nexus 内 DeepSeek Harness 智能体使用的 profile）
-  - 兼容性说明：Nexus 外部插件与 DSH 插件同基于 Cordis，但**不完全兼容**；DSH 插件依赖 `@deepseek-ai/dsh-*` 宿主服务（`webServer`/`tools`/`sessions`/`settings`/`llm` 等）及 `dsh.client` 浏览器半部，因此通过 DSH profile 安装并由 DeepSeek Harness 智能体加载使用，而不是直接作为 Nexus 原生插件加载
-  - 管理接口：`GET /api/v1/admin/plugins/dsh/status`、`GET /api/v1/admin/plugins/dsh/market`、`POST /api/v1/admin/plugins/dsh/install`、`POST /api/v1/admin/plugins/dsh/uninstall`、`POST /api/v1/admin/plugins/dsh/toggle`、`PUT /api/v1/admin/plugins/dsh/config`
 
 ---
 
@@ -313,10 +310,10 @@ export default {
 ```bash
 pnpm typecheck     # 全 workspace TypeScript 检查
 pnpm build         # 前端 Vite 构建 + 网关检查
-pnpm test          # 20 个集成测试文件（phase0–phase18）
+pnpm test          # 11 个集成测试文件（phase0–phase10）
 ```
 
-测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、DeepSeek Harness 插件市场（目录搜索/安装到 DSH profile/启停/卸载）、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换、切换智能体时的上下文承接、普通用户个人智能体设置隔离、共用的智能体管理接口与普通用户本地/远程 Agent 创建及单聊群聊使用。
+测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换、切换智能体时的上下文承接、普通用户个人智能体设置隔离、共用的智能体管理接口与普通用户本地/远程 Agent 创建及单聊群聊使用。
 
 ## 安全说明
 
@@ -328,12 +325,6 @@ pnpm test          # 20 个集成测试文件（phase0–phase18）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
-
-### v1.4.3 — 2026-12-22
-- 设置 › 插件新增「DeepSeek Harness 插件市场」：支持 DSH Plugin Hub 目录与官方 format 1 索引源，可搜索、按分类/相关度/星标/更新排序，并一键安装到 DSH profile（默认 `headless`）
-- 新增 DSH 插件管理接口与面板：检测本机 `dsh` 与 profiles、查看已安装 DSH 插件、启用/停用 bundle、卸载；自动检测本机代理（7897/7890）或通过 `NEXUS_DSH_HOME` / `NEXUS_DSH_BIN` / 市场设置覆盖
-- 明确兼容性：Nexus 插件（`apply(ctx, config)`）与 DSH bundle 插件同基于 Cordis 但并非完全兼容；DSH 插件安装到 DSH profile 后由 Nexus 内的 DeepSeek Harness 智能体加载使用
-- 实测在 `headless` profile 安装 `superpowers-dsh@0.5.0` 并通过 DeepSeek Harness 智能体验证技能列表生效；新增 `tests/phase18.integration.test.mjs`（20/20 通过）
 
 ### v1.4.2 — 2026-12-22
 - 单聊/群聊复制按钮：确保只复制当前这一条智能体回复的正文（不包含思考/工具调用，也不包含其他消息），并优化手机端非安全 HTTP 环境下的复制回退（固定 1px 透明 textarea + `execCommand('copy')`）

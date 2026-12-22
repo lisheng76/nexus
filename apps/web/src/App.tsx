@@ -5,7 +5,6 @@ import FilesView from "./FilesView";
 import GroupView from "./GroupView";
 import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsPhase2";
 import AgentsTab from "./AgentsTab";
-import DshMarketPanel from "./DshMarketPanel";
 import SystemUpdatePanel from "./SystemUpdatePanel";
 import { copyText } from "./clipboard";
 
@@ -388,7 +387,6 @@ function UsersTab({ currentUser, agents, onChanged }: { currentUser: User; agent
 }
 
 function PluginsTab() {
-  const [section, setSection] = useState<"nexus" | "dsh">("nexus");
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const [source, setSource] = useState<"local" | "upload" | "url" | "npm">("upload");
@@ -431,12 +429,6 @@ function PluginsTab() {
   }
   return (
     <div className="stack">
-      <div className="tabs compact">
-        <button type="button" className={section === "nexus" ? "active" : ""} onClick={() => setSection("nexus")}>Nexus 插件</button>
-        <button type="button" className={section === "dsh" ? "active" : ""} onClick={() => setSection("dsh")}>DeepSeek Harness 插件市场</button>
-      </div>
-      {section === "dsh" ? <DshMarketPanel /> : (
-        <>
       {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
       {msg && <div className="banner ok">{msg}</div>}
       <section className="card">
@@ -473,7 +465,7 @@ function PluginsTab() {
           {(source === "local" || source === "npm") && <label>自定义插件 ID（可选）<input value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })} placeholder="留空自动使用包名" /></label>}
           <div className="form-actions"><button className="primary" type="submit" disabled={busy}>{busy ? "安装中…" : "安装插件"}</button></div>
         </form>
-        <p className="muted small">第三方插件为 Cordis 插件模块，默认导出函数/对象：<code>export default function (ctx, config) {"{ ... }"}</code>。本地示例位于仓库 <code>examples/plugins/hello-nexus</code>。DeepSeek Harness 插件（DSH bundle）请使用「DeepSeek Harness 插件市场」标签页安装。</p>
+        <p className="muted small">第三方插件为 Cordis 插件模块，默认导出函数/对象：<code>export default function (ctx, config) {"{ ... }"}</code>。本地示例位于仓库 <code>examples/plugins/hello-nexus</code>。</p>
       </section>
       <section className="card">
         <h3>插件列表（{plugins.length}）</h3>
@@ -491,8 +483,6 @@ function PluginsTab() {
           </tbody>
         </table>
       </section>
-        </>
-      )}
     </div>
   );
 }

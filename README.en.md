@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.4.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -113,9 +113,6 @@ Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and
 - Third-party plugin installation: upload a module (`.mjs`/`.js`), local directory, URL, or npm package (`--ignore-scripts`)
 - Runtime `loader.create/remove`; routes are tied to plugin lifetime via `ctx.effect`
 - External plugins persist in SQLite and reload on startup; example: `examples/plugins/hello-nexus`
-- **DeepSeek Harness plugin market** (Settings › Plugins › DeepSeek Harness plugin market): browse/search the community DSH Plugin Hub (`https://api.dsh-plugin.org/plugins.zh.json`) and official format 1 indexes, then install/enable/disable/uninstall DSH plugins into a DSH profile (default `headless`, the profile used by Nexus's DeepSeek Harness agent)
-  - Compatibility note: Nexus external plugins and DSH plugins both run on Cordis, but they are **not fully compatible**. DSH plugins depend on `@deepseek-ai/dsh-*` host services (`webServer`/`tools`/`sessions`/`settings`/`llm`, etc.) and a `dsh.client` browser half, so they are installed into a DSH profile and loaded by the DeepSeek Harness agent rather than loaded directly as native Nexus plugins
-  - Admin APIs: `GET /api/v1/admin/plugins/dsh/status`, `GET /api/v1/admin/plugins/dsh/market`, `POST /api/v1/admin/plugins/dsh/install`, `POST /api/v1/admin/plugins/dsh/uninstall`, `POST /api/v1/admin/plugins/dsh/toggle`, `PUT /api/v1/admin/plugins/dsh/config`
 
 ---
 
@@ -312,7 +309,7 @@ export default {
 ```bash
 pnpm typecheck     # TypeScript checks across the workspace
 pnpm build         # Vite frontend build + gateway check
-pnpm test          # 20 integration test files (phase 0–18)
+pnpm test          # 11 integration test files (phase 0–10)
 ```
 
 Tests use temporary data directories and local mocks. Coverage includes: gateway/auth/RBAC/plugins, streaming chat/attachments/adapters/isolation, friends/group chat/channels/providers/TTS/rollback/steer, third-party plugin install and persistence, provider default models and remote agents, group generated-file sync, workspace context/media file blocks, session/group fork, group mode switching, agent switching that carries conversation context, per-user agent settings isolation, and shared agent management with user-created local/remote agents in direct and group chat.
@@ -327,12 +324,6 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
-
-### v1.4.3 — 2026-12-22
-- Settings › Plugins now includes the DeepSeek Harness plugin market: supports the DSH Plugin Hub catalog and official format 1 indexes, search, category/relevance/stars/updated sorting, and one-click installation into a DSH profile (default `headless`)
-- DSH plugin management APIs and panel: detects local `dsh` and profiles, lists installed DSH plugins, enables/disables bundles and uninstalls; automatic proxy detection (7897/7890) with `NEXUS_DSH_HOME` / `NEXUS_DSH_BIN` / market settings overrides
-- Compatibility is explicit: Nexus plugins (`apply(ctx, config)`) and DSH bundle plugins both use Cordis but are not fully compatible; DSH plugins are installed into a DSH profile and loaded by Nexus's DeepSeek Harness agent
-- Verified `superpowers-dsh@0.5.0` installed in the `headless` profile and its skills visible through the DeepSeek Harness agent; added `tests/phase18.integration.test.mjs` (20/20 passing)
 
 ### v1.4.2 — 2026-12-22
 - Direct/group chat copy button now copies only the current agent reply text (excluding thinking/tool calls and other messages); improved mobile non-secure HTTP fallback (fixed 1px transparent textarea + `execCommand('copy')`)
