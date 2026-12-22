@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.4.7] - 2026-12-22
+
+### Changed
+- Group chat "成员已添加" (member added) success notice automatically closes after 5 seconds; manual close still works.
+
 ## [1.4.6] - 2026-12-22
 
 ### Changed
@@ -193,6 +198,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.4.7]: https://github.com/lisheng76/nexus/releases/tag/v1.4.7
 [1.4.6]: https://github.com/lisheng76/nexus/releases/tag/v1.4.6
 [1.4.5]: https://github.com/lisheng76/nexus/releases/tag/v1.4.5
 [1.4.2]: https://github.com/lisheng76/nexus/releases/tag/v1.4.2

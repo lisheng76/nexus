@@ -80,6 +80,12 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const speech = useSpeechState();
 
+  useEffect(() => {
+    if (msg !== "成员已添加") return;
+    const timer = window.setTimeout(() => setMsg((cur) => (cur === "成员已添加" ? "" : cur)), 5000);
+    return () => window.clearTimeout(timer);
+  }, [msg]);
+
   const loadGroups = useCallback(async () => {
     try {
       const r = await api<{ groups: Group[] }>("/api/v1/groups");
