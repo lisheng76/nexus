@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.4.5] - 2026-12-22
+
+### Changed
+- Rolled back to v1.4.2 feature set (reverts v1.4.3/v1.4.4 DeepSeek Harness plugin market).
+- Compacted agent-selection dropdowns: `.chat-sessions-head select` (direct chat, 32px desktop / 34px mobile, smaller font/padding), `.group-add-member select` (group add member, 30px / 32px), and `.suggest-menu` / `.suggest-item` candidate lists for `/` and `@` agent selection (smaller padding/font/min-height on desktop and mobile).
+
 ## [1.4.2] - 2026-12-22
 
 ### Fixed
@@ -182,6 +188,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.4.5]: https://github.com/lisheng76/nexus/releases/tag/v1.4.5
 [1.4.2]: https://github.com/lisheng76/nexus/releases/tag/v1.4.2
 [1.4.1]: https://github.com/lisheng76/nexus/releases/tag/v1.4.1
 [1.4.0]: https://github.com/lisheng76/nexus/releases/tag/v1.4.0

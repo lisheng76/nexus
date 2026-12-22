@@ -120,7 +120,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .chat-layout { display: flex; gap: 12px; flex: 1; min-height: 0; min-width: 0; }
 .chat-sessions { width: 230px; flex-shrink: 0; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; overflow: hidden; }
 .chat-sessions-head { padding: 10px; display: flex; flex-direction: column; gap: 8px; border-bottom: 1px solid var(--border); }
-.chat-sessions-head select { width: 100%; }
+.chat-sessions-head select { width: 100%; height: 32px; padding: 3px 6px; font-size: 0.78rem; }
+.chat-sessions-head select option { font-size: 0.78rem; }
 .chat-session-list { flex: 1; min-height: 0; overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
 .chat-session-item { display: flex; align-items: stretch; border-radius: 9px; border: 1px solid transparent; }
 .chat-session-item.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); }
@@ -190,6 +191,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .member-chip.agent { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .member-chip.channel_contact { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 .group-add-member { margin-top: 4px; margin-bottom: 0; }
+.group-add-member select { height: 30px; padding: 3px 6px; font-size: 0.78rem; }
+.group-add-member select option { font-size: 0.78rem; }
+.group-add-member button { min-height: 30px; padding: 4px 9px; font-size: 0.78rem; }
 .member-pick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .member-pick-grid > div { display: flex; flex-direction: column; gap: 4px; background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 8px; max-height: 200px; overflow: auto; }
 
@@ -209,9 +213,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .snapshot-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; padding: 8px; background: var(--panel2); border-radius: 8px; }
 
 /* Composer suggestion menu */
-.suggest-menu { position: absolute; left: 10px; right: 10px; bottom: 100%; margin-bottom: 4px; z-index: 40; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18); max-height: 260px; overflow: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
-.suggest-title { font-size: 0.72rem; color: var(--muted); padding: 4px 8px; }
-.suggest-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 7px; padding: 6px 8px; font-size: 0.84rem; color: var(--text); }
+.suggest-menu { position: absolute; left: 10px; right: 10px; bottom: 100%; margin-bottom: 3px; z-index: 40; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18); max-height: 230px; overflow: auto; padding: 3px; display: flex; flex-direction: column; gap: 1px; }
+.suggest-title { font-size: 0.68rem; color: var(--muted); padding: 3px 7px; }
+.suggest-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 4px 7px; font-size: 0.78rem; color: var(--text); }
 .suggest-item:hover, .suggest-item.active { background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); }
 .suggest-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .suggest-item .small { flex-shrink: 0; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -381,7 +385,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .chat-layout { flex-direction: column; gap: 6px; }
   .chat-sessions { width: 100%; flex-direction: row; align-items: center; border-radius: 10px; flex-shrink: 0; }
   .chat-sessions-head { flex-direction: row; align-items: center; padding: 5px 6px; gap: 4px; border-bottom: 0; border-right: 1px solid var(--border); flex-shrink: 0; align-self: stretch; }
-  .chat-sessions-head select { flex: 0 1 auto; width: auto; max-width: 92px; height: 38px; padding: 4px; font-size: 16px; }
+  .chat-sessions-head select { flex: 0 1 auto; width: auto; max-width: 92px; height: 34px; padding: 2px 4px; font-size: 14px; }
+  .chat-sessions-head select option { font-size: 14px; }
   .chat-sessions-head button { flex: 0 0 auto; white-space: nowrap; height: 38px; padding: 0 8px; min-height: 38px; font-size: 0.78rem; display: inline-flex; align-items: center; justify-content: center; }
   .chat-session-list { flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 4px; gap: 4px; -webkit-overflow-scrolling: touch; align-items: center; }
   .chat-session-item { flex: 0 0 auto; max-width: 150px; min-width: 96px; height: 38px; border: 1px solid var(--border); }
@@ -410,9 +415,10 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .prompt-suggestion-arrow { min-width: 30px; min-height: 28px; font-size: 0.95rem; }
   .composer-row .attach-btn { height: 38px; width: 38px; padding: 5px; font-size: 1rem; }
   .composer-row button.primary, .composer-row button.danger { height: 38px; min-height: 38px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; }
-  .suggest-menu { left: 7px; right: 7px; margin-bottom: 3px; max-height: min(42dvh, 240px); }
-  .suggest-item { padding: 9px 8px; min-height: 40px; font-size: 0.86rem; }
-  .suggest-title { padding: 5px 8px; }
+  .suggest-menu { left: 7px; right: 7px; margin-bottom: 2px; padding: 2px; max-height: min(36dvh, 210px); }
+  .suggest-item { padding: 5px 7px; min-height: 30px; font-size: 0.78rem; gap: 6px; }
+  .suggest-item .small { font-size: 0.64rem; }
+  .suggest-title { padding: 3px 6px; font-size: 0.66rem; }
   .tool-call pre { max-height: 150px; }
 
   /* Group header compact: title + mode select always visible; member chips scroll horizontally */
@@ -425,9 +431,10 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .group-members-row { flex-wrap: wrap; overflow: visible; padding-bottom: 0; }
   .member-chip { flex-shrink: 0; font-size: 0.72rem; white-space: nowrap; max-width: 100%; overflow: visible; }
   .member-chip-x { min-width: 24px; min-height: 24px; padding: 0 5px; color: var(--muted); }
-  .group-add-member { gap: 5px; }
-  .group-add-member select { flex: 1 1 100px; }
-  .group-add-member button { flex: 1 1 100%; min-height: 38px; }
+  .group-add-member { gap: 4px; }
+  .group-add-member select { flex: 1 1 88px; height: 32px; padding: 2px 5px; font-size: 14px; }
+  .group-add-member select option { font-size: 14px; }
+  .group-add-member button { flex: 1 1 100%; min-height: 34px; padding: 4px 8px; }
 
   /* Markdown / previews compact */
   .md-body { line-height: 1.56; }
@@ -476,7 +483,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .group-title-text .small { display: none; }
   .group-mode-select { max-width: 112px; padding: 4px 5px; }
   .group-admin-toggle { padding: 5px 5px; font-size: 0.7rem; }
-  .chat-sessions-head select { max-width: 80px; }
+  .chat-sessions-head select { max-width: 76px; height: 32px; padding: 1px 3px; font-size: 13px; }
   .chat-sessions-head button { padding: 6px 6px; }
   .chat-session-item { max-width: 132px; min-width: 88px; }
   .chat-session-open .title { max-width: 96px; }

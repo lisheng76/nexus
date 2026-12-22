@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.4.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.4.5 — 2026-12-22
+- 基于 v1.4.2 回退 v1.4.3/v1.4.4 的 DeepSeek Harness 插件市场相关功能
+- 单聊智能体下拉框、群聊添加成员下拉框，以及单聊 `/` 与群聊 `@` 智能体选择候选列表均更紧凑（更小字号/内边距/高度）
 
 ### v1.4.2 — 2026-12-22
 - 单聊/群聊复制按钮：确保只复制当前这一条智能体回复的正文（不包含思考/工具调用，也不包含其他消息），并优化手机端非安全 HTTP 环境下的复制回退（固定 1px 透明 textarea + `execCommand('copy')`）
