@@ -18,19 +18,6 @@ type DshInstalledPlugin = {
   availability: string;
 };
 
-type DshCompatibility = {
-  level: "compatible" | "incompatible" | "unknown";
-  installable: boolean;
-  summary: string;
-  reasons: string[];
-  warnings: string[];
-  runtimeVersion?: string;
-  packageVersion?: string;
-  enginesDsh?: string;
-  platforms?: string[];
-  category?: string;
-};
-
 type DshStatus = {
   available: boolean;
   bin: string | null;
@@ -38,10 +25,10 @@ type DshStatus = {
   dshHome: string;
   profile: string;
   profiles: string[];
-  config: { profile: string; sources: string[]; proxy: string; npmRegistry: string };
+  config: { profile: string; sources: string[]; proxy: string };
   proxyEffective: string;
-  installed: Array<DshInstalledPlugin & { compatibility?: DshCompatibility }>;
-  compatibility: { nexusPlugins: string; dshPlugins: string; usage: string; preflight?: string };
+  installed: DshInstalledPlugin[];
+  compatibility: { nexusPlugins: string; dshPlugins: string; usage: string };
 };
 
 type DshMarketEntry = {
@@ -53,7 +40,6 @@ type DshMarketEntry = {
   category: string;
   version: string;
   installSpec: string;
-  registry?: string;
   tags: string[];
   features: string[];
   repo?: string;
@@ -65,7 +51,6 @@ type DshMarketEntry = {
   installed?: boolean;
   installedVersion?: string;
   source?: "hub" | "format1";
-  compatibility?: DshCompatibility;
 };
 
 type MarketResponse = {
@@ -81,9 +66,6 @@ type MarketResponse = {
   nextOffset: number | null;
   entries: DshMarketEntry[];
   sources: string[];
-  compatFilter?: "compatible" | "all";
-  scanned?: number;
-  matched?: number;
 };
 
 const DEFAULT_SOURCE = "https://api.dsh-plugin.org/plugins.zh.json";
@@ -98,7 +80,6 @@ export default function DshMarketPanel() {
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("");
   const [sort, setSort] = useState("relevance");
-  const [compatFilter, setCompatFilter] = useState<"compatible" | "all">("compatible");
   const [source, setSource] = useState("");
   const [market, setMarket] = useState<MarketResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -110,7 +91,6 @@ export default function DshMarketPanel() {
   const [profileDraft, setProfileDraft] = useState("headless");
   const [sourcesDraft, setSourcesDraft] = useState(DEFAULT_SOURCE);
   const [proxyDraft, setProxyDraft] = useState("");
-  const [registryDraft, setRegistryDraft] = useState("https://registry.npmjs.org/");
   const marketRequest = useRef(0);
 
   const loadStatus = useCallback(async () => {
@@ -121,7 +101,6 @@ export default function DshMarketPanel() {
       setProfileDraft(res.config.profile);
       setSourcesDraft(res.config.sources.join("\n"));
       setProxyDraft(res.config.proxy);
-      setRegistryDraft(res.config.npmRegistry || "https://registry.npmjs.org/");
       setSource((cur) => (cur && res.config.sources.includes(cur) ? cur : res.config.sources[0] || ""));
     } catch (e) {
       setErr(errMessage(e));
@@ -130,7 +109,7 @@ export default function DshMarketPanel() {
     }
   }, []);
 
-  const loadMarket = useCallback(async (opts: { query?: string; category?: string; sort?: string; source?: string; compat?: "compatible" | "all"; refresh?: boolean } = {}) => {
+  const loadMarket = useCallback(async (opts: { query?: string; category?: string; sort?: string; source?: string; refresh?: boolean } = {}) => {
     const activeSource = opts.source ?? source;
     const requestId = ++marketRequest.current;
     setLoadingMarket(true);
@@ -142,7 +121,6 @@ export default function DshMarketPanel() {
       const cat = opts.category ?? category;
       if (cat) params.set("category", cat);
       params.set("sort", opts.sort ?? sort);
-      params.set("compat", opts.compat ?? compatFilter);
       params.set("limit", "24");
       if (opts.refresh) params.set("refresh", "1");
       const res = await api<MarketResponse>(`/api/v1/admin/plugins/dsh/market?${params.toString()}`);
@@ -152,7 +130,7 @@ export default function DshMarketPanel() {
     } finally {
       if (requestId === marketRequest.current) setLoadingMarket(false);
     }
-  }, [q, category, sort, source, compatFilter]);
+  }, [q, category, sort, source]);
 
   useEffect(() => { void loadStatus(); }, [loadStatus]);
 
@@ -160,7 +138,7 @@ export default function DshMarketPanel() {
     if (!source) return;
     const timer = setTimeout(() => { void loadMarket({ source }); }, 250);
     return () => clearTimeout(timer);
-  }, [source, q, category, sort, compatFilter, loadMarket]);
+  }, [source, q, category, sort, loadMarket]);
 
   async function saveConfig(e: React.FormEvent) {
     e.preventDefault();
@@ -168,7 +146,7 @@ export default function DshMarketPanel() {
     try {
       const res = await api<{ config: DshStatus["config"] }>("/api/v1/admin/plugins/dsh/config", {
         method: "PUT",
-        body: JSON.stringify({ profile: profileDraft, sources: sourcesDraft, proxy: proxyDraft, npmRegistry: registryDraft }),
+        body: JSON.stringify({ profile: profileDraft, sources: sourcesDraft, proxy: proxyDraft }),
       });
       setShowConfig(false);
       setMsg("DeepSeek Harness 插件市场设置已保存");
@@ -185,14 +163,7 @@ export default function DshMarketPanel() {
     try {
       const res = await api<{ status: DshStatus }>("/api/v1/admin/plugins/dsh/install", {
         method: "POST",
-        body: JSON.stringify({
-          name: entry.name,
-          version: entry.version,
-          spec: entry.installSpec,
-          source: entry.source,
-          category: entry.category,
-          registry: entry.registry,
-        }),
+        body: JSON.stringify({ name: entry.name, version: entry.version, spec: entry.installSpec, source: entry.source }),
       });
       setStatus(res.status);
       setMsg(`已安装 DSH 插件 ${entry.title || entry.name}，DeepSeek Harness 智能体下次运行即可加载使用`);
@@ -240,9 +211,6 @@ export default function DshMarketPanel() {
             <p className="muted small">
               <b>兼容性说明：</b>Nexus 外部插件与 DSH 插件都基于 Cordis，但并非完全兼容。{status?.compatibility?.dshPlugins || "DSH 插件依赖 @deepseek-ai/dsh-* 宿主服务及 dsh.client 浏览器半部，不能直接作为 Nexus 原生插件加载。"}
             </p>
-            <p className="muted small">
-              <b>安装前兼容性预检：</b>{status?.compatibility?.preflight || "安装前会检查插件 package.json 的 DSH 版本/Node 版本/平台要求、dsh.bundle、headless 宿主服务依赖与 Web UI 情况；默认只允许兼容当前系统的插件安装。"}
-            </p>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button type="button" className="small-btn" onClick={() => void loadStatus()} disabled={loadingStatus}>{loadingStatus ? "检测中…" : "重新检测"}</button>
@@ -271,9 +239,6 @@ export default function DshMarketPanel() {
             <label>网络代理（可选，用于拉取市场索引与安装插件）
               <input value={proxyDraft} onChange={(e) => setProxyDraft(e.target.value)} placeholder="http://127.0.0.1:7897（留空则自动检测/环境变量）" />
             </label>
-            <label>npm registry（可选，用于安装前读取插件 package.json 做兼容性预检）
-              <input value={registryDraft} onChange={(e) => setRegistryDraft(e.target.value)} placeholder="https://registry.npmjs.org/" />
-            </label>
             <label style={{ gridColumn: "1 / -1" }}>插件索引源（每行一个 URL；支持 DSH Plugin Hub 目录 JSON 与官方 format 1 索引 JSON）
               <textarea rows={3} value={sourcesDraft} onChange={(e) => setSourcesDraft(e.target.value)} placeholder={DEFAULT_SOURCE} required />
             </label>
@@ -298,8 +263,6 @@ export default function DshMarketPanel() {
                     <b>{p.name}</b>
                     {p.description && <div className="muted small">{p.description}</div>}
                     {p.repository && <div className="muted small"><a href={p.repository} target="_blank" rel="noreferrer">源码仓库</a></div>}
-                    {p.compatibility?.warnings?.map((w, i) => <div key={i} className="small" style={{ color: "#8a6d3b" }}>{w}</div>)}
-                    {p.compatibility?.reasons?.map((r, i) => <div key={i} className="small" style={{ color: "#b42318" }}>{r}</div>)}
                   </td>
                   <td>{p.version || "-"}</td>
                   <td className="small">
@@ -327,14 +290,7 @@ export default function DshMarketPanel() {
 
       <section className="card">
         <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-          <h3 style={{ margin: 0 }}>
-            发现插件
-            {market ? (
-              market.compatFilter === "all"
-                ? `（索引共 ${market.total} 个，当前显示 ${market.entries.length} 个）`
-                : `（已扫描 ${market.scanned ?? market.entries.length} 个，匹配兼容 ${market.entries.length} 个；索引共 ${market.total} 个）`
-            ) : ""}
-          </h3>
+          <h3 style={{ margin: 0 }}>发现插件{market ? `（${market.total}）` : ""}</h3>
           <div className="muted small">{market ? `${market.title}${market.format === "format1" ? " · 官方 format 1" : " · Hub 目录"}` : ""}</div>
         </div>
         <div className="form grid2" style={{ marginTop: 10 }}>
@@ -359,12 +315,6 @@ export default function DshMarketPanel() {
               <option value="index">索引默认顺序</option>
             </select>
           </label>
-          <label>兼容性
-            <select value={compatFilter} onChange={(e) => setCompatFilter(e.target.value as "compatible" | "all")}>
-              <option value="compatible">仅兼容当前系统（推荐）</option>
-              <option value="all">全部（显示不兼容标记，不可安装）</option>
-            </select>
-          </label>
           <div className="form-actions" style={{ gridColumn: "1 / -1", display: "flex", gap: 8 }}>
             <button className="primary" type="button" onClick={() => void loadMarket({ source, refresh: true })} disabled={loadingMarket || !source}>{loadingMarket ? "加载中…" : "刷新市场"}</button>
           </div>
@@ -383,14 +333,6 @@ export default function DshMarketPanel() {
                     <span className="muted small">{categoryTitle(entry.category)}</span>
                     {entry.verified && <span className="small" style={{ color: "#1f7a4d" }}>✓ 已验证</span>}
                     {entry.installed && <span className="small" style={{ color: "#1f7a4d" }}>已安装{entry.installedVersion ? ` (${entry.installedVersion})` : ""}</span>}
-                    {entry.compatibility && (
-                      <span
-                        className="small"
-                        style={{ color: entry.compatibility.level === "compatible" ? "#1f7a4d" : entry.compatibility.level === "incompatible" ? "#b42318" : "#8a6d3b" }}
-                      >
-                        {entry.compatibility.level === "compatible" ? "✓ 兼容当前系统" : entry.compatibility.level === "incompatible" ? "✗ 不兼容" : "? 无法验证"}
-                      </span>
-                    )}
                   </div>
                   <div className="muted small" style={{ marginTop: 4 }}>
                     {entry.author && <>作者 {entry.author} · </>}
@@ -399,11 +341,6 @@ export default function DshMarketPanel() {
                     {entry.repo && <a href={`https://github.com/${entry.repo}`} target="_blank" rel="noreferrer">{entry.repo}</a>}
                   </div>
                   <div style={{ marginTop: 6 }}>{entry.description}</div>
-                  {entry.compatibility && (entry.compatibility.reasons.length > 0 || entry.compatibility.warnings.length > 0) && (
-                    <div className="small" style={{ marginTop: 4, color: entry.compatibility.level === "compatible" ? "#8a6d3b" : "#b42318" }}>
-                      {[...entry.compatibility.reasons, ...entry.compatibility.warnings].join("；")}
-                    </div>
-                  )}
                   {entry.features.length > 0 && (
                     <div className="muted small" style={{ marginTop: 4 }}>功能：{entry.features.join("；")}</div>
                   )}
@@ -415,17 +352,10 @@ export default function DshMarketPanel() {
                   <button
                     className="primary small-btn"
                     type="button"
-                    disabled={busy || !status?.available || entry.installed || !entry.compatibility?.installable}
-                    title={entry.compatibility && !entry.compatibility.installable ? entry.compatibility.reasons.join("；") || entry.compatibility.summary : undefined}
+                    disabled={busy || !status?.available || entry.installed}
                     onClick={() => void install(entry)}
                   >
-                    {busyKey === `install:${entry.name}`
-                      ? "安装中…"
-                      : entry.installed
-                        ? "已安装"
-                        : entry.compatibility && !entry.compatibility.installable
-                          ? "不兼容"
-                          : "安装到 DSH"}
+                    {busyKey === `install:${entry.name}` ? "安装中…" : entry.installed ? "已安装" : "安装到 DSH"}
                   </button>
                   {entry.homepage && <a className="small" href={entry.homepage} target="_blank" rel="noreferrer">详情</a>}
                 </div>
@@ -442,16 +372,10 @@ export default function DshMarketPanel() {
                 if (q.trim()) params.set("q", q.trim());
                 if (category) params.set("category", category);
                 params.set("sort", sort);
-                params.set("compat", compatFilter);
                 params.set("offset", String(market.nextOffset));
                 params.set("limit", "24");
                 const next = await api<MarketResponse>(`/api/v1/admin/plugins/dsh/market?${params.toString()}`);
-                setMarket({
-                  ...next,
-                  entries: [...market.entries, ...next.entries],
-                  matched: [...market.entries, ...next.entries].length,
-                  scanned: (market.scanned || 0) + (next.scanned || 0),
-                });
+                setMarket({ ...next, entries: [...market.entries, ...next.entries] });
               } catch (e) { setErr(errMessage(e)); }
             }}>加载更多</button>
           </div>

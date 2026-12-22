@@ -2,17 +2,6 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
-## [1.4.4] - 2026-12-22
-
-### Added
-- Pre-install compatibility preflight and filtering for the DeepSeek Harness plugin market: fetches the plugin npm manifest (or GitHub `package.json`), checks `dsh.bundle.patch`, `engines.dsh`/DSH peer requirements against the local DSH version, `engines.node`, `dsh.bundle.platforms`, DSH web-only host service dependencies (`@deepseek-ai/dsh-host-webserver`, `dsh-web-app`, `dsh-api-gateway`, `dsh-client-modules`), `interface` category, and `dsh.client` browser halves.
-- Market UI compatibility badges (`✓ 兼容当前系统`, `✗ 不兼容`, `? 无法验证`), reasons/warnings, and a compatibility selector defaulting to compatible-only; incompatible/unknown plugins have install disabled. API `compat=compatible|all` query parameter.
-- Install API now enforces preflight (`400 DSH_PLUGIN_INCOMPATIBLE` before invoking `dsh plugin add`), re-evaluates the installed manifest after install, verifies `dsh --profile <profile> --dump-config` composition, and automatically rolls back on failure.
-- `npmRegistry` market setting (default `https://registry.npmjs.org/`) for private/mirror registries used by compatibility preflight; added `semver` dependency and `@types/semver` dev dependency.
-
-### Changed
-- Updated `tests/phase18.integration.test.mjs` with local npm-registry mocks and fake `dsh --dump-config` to cover compatibility markers, default filtering, engine/interface rejection, preflight install and rollback verification; 20/20 tests passing.
-
 ## [1.4.3] - 2026-12-22
 
 ### Added
@@ -205,7 +194,6 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
-[1.4.4]: https://github.com/lisheng76/nexus/releases/tag/v1.4.4
 [1.4.3]: https://github.com/lisheng76/nexus/releases/tag/v1.4.3
 [1.4.2]: https://github.com/lisheng76/nexus/releases/tag/v1.4.2
 [1.4.1]: https://github.com/lisheng76/nexus/releases/tag/v1.4.1

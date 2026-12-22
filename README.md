@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.4.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -115,8 +115,7 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
 - 外部插件持久化到 SQLite，重启后自动加载启用项；示例：`examples/plugins/hello-nexus`
 - **DeepSeek Harness 插件市场**（设置 › 插件 › DeepSeek Harness 插件市场）：支持浏览/搜索社区 DSH Plugin Hub（`https://api.dsh-plugin.org/plugins.zh.json`）与官方 format 1 索引，安装/启用/停用/卸载 DSH 插件到指定 DSH profile（默认 `headless`，即 Nexus 内 DeepSeek Harness 智能体使用的 profile）
   - 兼容性说明：Nexus 外部插件与 DSH 插件同基于 Cordis，但**不完全兼容**；DSH 插件依赖 `@deepseek-ai/dsh-*` 宿主服务（`webServer`/`tools`/`sessions`/`settings`/`llm` 等）及 `dsh.client` 浏览器半部，因此通过 DSH profile 安装并由 DeepSeek Harness 智能体加载使用，而不是直接作为 Nexus 原生插件加载
-  - **安装前兼容性预检与过滤**（v1.4.4）：读取插件 npm package.json 清单，检查 `dsh.bundle`、`engines.dsh`/DSH peer 依赖、`engines.node`、`dsh.bundle.platforms`、headless 不可用的 DSH Web 宿主服务依赖（`dsh-host-webserver`/`dsh-web-app`/`dsh-api-gateway`/`dsh-client-modules`）、`interface` 分类与 `dsh.client` Web UI；市场默认仅显示并只允许安装“兼容当前系统”的插件，含 Web UI 的宿主插件会给出警告，不兼容/无法验证的插件禁用安装；API 安装接口同样强制预检并在安装后复核、运行 `dsh --dump-config` 组合校验，失败自动回滚
-  - 管理接口：`GET /api/v1/admin/plugins/dsh/status`、`GET /api/v1/admin/plugins/dsh/market`（`compat=compatible|all`）、`POST /api/v1/admin/plugins/dsh/install`、`POST /api/v1/admin/plugins/dsh/uninstall`、`POST /api/v1/admin/plugins/dsh/toggle`、`PUT /api/v1/admin/plugins/dsh/config`（支持 `npmRegistry` 配置）
+  - 管理接口：`GET /api/v1/admin/plugins/dsh/status`、`GET /api/v1/admin/plugins/dsh/market`、`POST /api/v1/admin/plugins/dsh/install`、`POST /api/v1/admin/plugins/dsh/uninstall`、`POST /api/v1/admin/plugins/dsh/toggle`、`PUT /api/v1/admin/plugins/dsh/config`
 
 ---
 
@@ -329,13 +328,6 @@ pnpm test          # 20 个集成测试文件（phase0–phase18）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
-
-### v1.4.4 — 2026-12-22
-- DeepSeek Harness 插件市场新增**安装前兼容性预检与过滤**：读取插件 npm 清单（或 GitHub package.json），检查 `dsh.bundle`、`engines.dsh`/DSH peer、`engines.node`、`dsh.bundle.platforms`、DSH Web 宿主服务依赖、`interface` 分类与 `dsh.client` UI 情况
-- 市场页面默认仅显示“兼容当前系统”的插件，每张卡片显示兼容/不兼容/无法验证标记及原因；新增「兼容性」筛选可切换「全部（仅查看不兼容标记，不可安装）」；兼容但含 Web UI 的插件会提示界面在 Nexus 不可见、宿主侧工具/技能可用
-- 安装接口强制预检：不兼容/无法验证的插件返回 `DSH_PLUGIN_INCOMPATIBLE`，不会调用 `dsh plugin add`；安装后复核已装清单并运行 `dsh --profile <profile> --dump-config` 校验组合配置，失败自动回滚
-- 配置新增 `npmRegistry`（支持私有/镜像 registry）用于兼容性预检与安装；新增 `semver` 依赖
-- 更新 `tests/phase18.integration.test.mjs` 覆盖兼容性标记、默认过滤、engine/interface 拦截、兼容预检安装与失败回滚校验；测试 20/20 通过
 
 ### v1.4.3 — 2026-12-22
 - 设置 › 插件新增「DeepSeek Harness 插件市场」：支持 DSH Plugin Hub 目录与官方 format 1 索引源，可搜索、按分类/相关度/星标/更新排序，并一键安装到 DSH profile（默认 `headless`）
