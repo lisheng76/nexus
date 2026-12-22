@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.5.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.5.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.5.3 — 2026-12-22
+- 群聊「顺序发言 / 并行回答」下拉框字号与旁边「＋成员」按钮一致
+- 群聊中 `@` 指定智能体时仅被提及的智能体回复；未 `@` 任何智能体时按「顺序发言 / 并行回答」模式由全部智能体回复
 
 ### v1.5.2 — 2026-12-22
 - 聊天或群聊处于运行中时，侧边栏 / 底部导航中对应「聊天」或「群聊」按钮的图标闪烁提示；运行结束后自动停止闪烁

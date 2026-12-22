@@ -608,8 +608,9 @@ export class GroupChatService extends Service {
       const aliasUserId = trigger && trigger.sender_type === "user" && trigger.sender_id ? String(trigger.sender_id) : actor.id;
       const aliasRows = this.db.all<any>("SELECT agent_id, alias FROM user_agent_settings WHERE user_id = ? AND alias != ''", aliasUserId);
       const aliasByAgent = new Map<string, string>(aliasRows.map((r: any) => [String(r.agent_id), String(r.alias)]));
-      // Only agents explicitly @mentioned in the trigger message should reply (by original name or the user's alias).
-      const agentMembers = allAgentMembers.filter((m: any) => isAgentMentioned(promptTrigger, m, this.agents.getAgent(m.id), aliasByAgent.get(String(m.id))));
+      // @mentioned agents reply when any are mentioned; without @mentions all agents reply according to the group mode.
+      const mentionedAgents = allAgentMembers.filter((m: any) => isAgentMentioned(promptTrigger, m, this.agents.getAgent(m.id), aliasByAgent.get(String(m.id))));
+      const agentMembers = mentionedAgents.length ? mentionedAgents : allAgentMembers;
       const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
       let triggerContext = "";
       if (trigger) {

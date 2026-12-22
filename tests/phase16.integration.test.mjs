@@ -126,12 +126,12 @@ test("Per-user agent alias + superadmin project name (default Nexus)", async (t)
     }
     throw new Error("group did not become idle");
   }
-  assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@管理员助手 不应回复" })).status, 201);
+  assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@管理员助手 不应匹配管理员别名" })).status, 201);
   let detail = await waitIdle();
-  assert.equal(detail.messages.filter((m) => m.senderType === "agent").length, 0, "another user's alias must not trigger a reply");
+  assert.equal(detail.messages.filter((m) => m.senderType === "agent").length, 1, "unmatched alias falls back to all agents");
   assert.equal((await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@爱丽丝助手 请回复" })).status, 201);
   detail = await waitIdle();
-  assert.equal(detail.messages.filter((m) => m.senderType === "agent").length, 1, `${JSON.stringify(detail.messages.slice(-3))} ${stderr.slice(-200)}`);
+  assert.equal(detail.messages.filter((m) => m.senderType === "agent").length, 2, `${JSON.stringify(detail.messages.slice(-3))} ${stderr.slice(-200)}`);
 
   // Bob has no alias and cannot see Alice's.
   const bobId = (await admin.api("POST", "/api/v1/users", { username: "bob", password: "bob12345", displayName: "Bob" })).data.user.id;

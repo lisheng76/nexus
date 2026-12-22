@@ -35,7 +35,7 @@ async function waitFor(url, timeoutMs = 20000) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test("Group chat: only @mentioned agents reply", async (t) => {
+test("Group chat: @mentioned agents reply; no mention replies all by mode", async (t) => {
   const port = await freePort();
   const dataDir = await mkdtemp(join(tmpdir(), "nexus-phase15-"));
   const base = `http://127.0.0.1:${port}`;
@@ -104,26 +104,33 @@ test("Group chat: only @mentioned agents reply", async (t) => {
   const agentMsgs = (detail) => detail.messages.filter((m) => m.senderType === "agent");
   const agentIds = (detail) => agentMsgs(detail).map((m) => m.agentId || m.senderId);
 
-  // No @mention -> nobody replies.
+  // No @mention -> all agents reply according to the group mode (sequential order).
   assert.equal((await api("POST", `/api/v1/groups/${gid}/messages`, { content: "大家好，没有提及任何人" })).status, 201);
   let detail = await waitIdle();
   await sleep(300);
   detail = (await api("GET", `/api/v1/groups/${gid}`)).data;
-  assert.equal(agentMsgs(detail).length, 0, `no agent should reply without mention: ${JSON.stringify(agentMsgs(detail))}`);
+  assert.deepEqual(agentIds(detail), ["echo", "echo-two"], JSON.stringify(agentMsgs(detail)));
 
   // @echo by id -> only echo replies.
   assert.equal((await api("POST", `/api/v1/groups/${gid}/messages`, { content: "@echo 只回复我" })).status, 201);
   detail = await waitIdle();
-  assert.deepEqual(agentIds(detail), ["echo"], JSON.stringify(agentMsgs(detail)));
+  assert.deepEqual(agentIds(detail), ["echo", "echo-two", "echo"], JSON.stringify(agentMsgs(detail)));
 
   // @EchoTwo (display name with whitespace removed, as inserted by the UI) -> only echo-two replies.
   assert.equal((await api("POST", `/api/v1/groups/${gid}/messages`, { content: "@EchoTwo 请回复" })).status, 201);
   detail = await waitIdle();
-  assert.deepEqual(agentIds(detail), ["echo", "echo-two"], JSON.stringify(agentMsgs(detail)));
+  assert.deepEqual(agentIds(detail), ["echo", "echo-two", "echo", "echo-two"], JSON.stringify(agentMsgs(detail)));
 
   // Mention both -> both reply.
   assert.equal((await api("POST", `/api/v1/groups/${gid}/messages`, { content: "@echo @Echo Two 两位都来" })).status, 201);
   detail = await waitIdle();
-  assert.deepEqual(agentIds(detail), ["echo", "echo-two", "echo", "echo-two"], JSON.stringify(agentMsgs(detail)));
+  assert.deepEqual(agentIds(detail), ["echo", "echo-two", "echo", "echo-two", "echo", "echo-two"], JSON.stringify(agentMsgs(detail)));
+
+  // Parallel mode without @mention -> all agents still reply.
+  assert.equal((await api("PATCH", `/api/v1/groups/${gid}`, { mode: "parallel" })).status, 200);
+  assert.equal((await api("POST", `/api/v1/groups/${gid}/messages`, { content: "并行回答一下" })).status, 201);
+  detail = await waitIdle();
+  const lastTwo = agentIds(detail).slice(-2).sort();
+  assert.deepEqual(lastTwo, ["echo", "echo-two"], JSON.stringify(agentMsgs(detail)));
   assert.ok(stderr.length >= 0);
 });

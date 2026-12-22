@@ -218,7 +218,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .group-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .group-title-text { min-width: 0; overflow-wrap: anywhere; }
 .group-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.group-mode-select { padding: 5px 10px; font-size: 0.82rem; min-height: 34px; background: var(--panel2); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 8px; font-weight: 600; }
+.group-mode-select { padding: 5px 10px; font-size: 0.78rem; min-height: 34px; background: var(--panel2); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 8px; font-weight: 600; }
 .group-admin-toggle { min-height: 34px; }
 .group-members-row { display: flex; flex-wrap: wrap; gap: 4px; }
 .member-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 0.74rem; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel2); min-width: 0; }
@@ -492,7 +492,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .group-title-row { flex-wrap: nowrap; gap: 6px; align-items: center; }
   .group-title-text { flex: 1 1 auto; min-width: 0; font-size: 0.94rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .group-head-actions { gap: 4px; }
-  .group-mode-select { font-size: 16px !important; min-height: 38px; padding: 4px 7px; max-width: 122px; flex-shrink: 0; }
+  .group-mode-select { font-size: 0.74rem !important; min-height: 38px; padding: 4px 7px; max-width: 122px; flex-shrink: 0; }
   .group-admin-toggle { min-height: 38px; padding: 5px 7px; font-size: 0.74rem; flex-shrink: 0; }
   .group-members-row { flex-wrap: wrap; overflow: visible; padding-bottom: 0; }
   .member-chip { flex-shrink: 0; font-size: 0.72rem; white-space: nowrap; max-width: 100%; overflow: visible; }
@@ -547,7 +547,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .brand-row.small b { font-size: 0.95rem; }
   .user-pill { max-width: 27vw; font-size: 0.78rem; }
   .group-title-text .small { display: none; }
-  .group-mode-select { max-width: 112px; padding: 4px 5px; }
+  .group-mode-select { max-width: 112px; padding: 4px 5px; font-size: 0.7rem !important; }
   .group-admin-toggle { padding: 5px 5px; font-size: 0.7rem; }
   .chat-sessions-head .compact-select { max-width: 76px; }
   .chat-sessions-head .compact-select-trigger { height: 32px; padding: 1px 3px; font-size: 13px; }

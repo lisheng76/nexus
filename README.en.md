@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.5.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.5.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.5.3 — 2026-12-22
+- Group mode dropdown ("顺序发言 / 并行回答") font size now matches the adjacent "＋成员" button
+- In group chat, `@mentioned` agents reply when mentions are used; without any `@mention`, all agents reply according to the sequential/parallel mode
 
 ### v1.5.2 — 2026-12-22
 - While chat or group chat is running, the icon of the corresponding "聊天" / "群聊" navigation button blinks; blinking stops automatically when the run finishes
