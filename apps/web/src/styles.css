@@ -148,6 +148,25 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 @keyframes running-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 .chat-session-del { background: transparent; border: 0; color: var(--muted); padding: 0 8px; font-size: 1rem; }
 .chat-session-del:hover { color: var(--danger); }
+.chat-session-more { background: transparent; border: 0; color: var(--muted); padding: 0 8px; font-size: 1.05rem; line-height: 1; align-self: stretch; display: inline-flex; align-items: center; }
+.chat-session-more:hover { color: var(--accent); }
+.chat-session-item.archived { opacity: 0.78; }
+.session-pin, .session-shared-mark { flex: none; font-size: 0.68rem; line-height: 1; }
+.session-archived-tag { flex: none; font-size: 0.6rem; padding: 1px 4px; }
+.session-action-menu { position: fixed; z-index: 2100; width: 148px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); padding: 3px; display: flex; flex-direction: column; gap: 1px; }
+.session-action-menu button { width: 100%; text-align: left; padding: 5px 8px; min-height: 28px; font-size: 0.78rem; border: 0; border-radius: 5px; background: transparent; color: var(--text); }
+.session-action-menu button:hover { background: var(--panel2); border-color: transparent; }
+.session-action-menu button.danger { color: var(--danger); }
+.share-url-input { width: 100%; margin: 8px 0; font-size: 0.78rem; }
+.modal .form-label { display: flex; flex-direction: column; gap: 6px; font-size: 0.82rem; color: var(--muted); }
+.modal .form-label input { width: 100%; }
+.share-page { min-height: 100dvh; padding: 16px; background: var(--bg); color: var(--text); display: flex; justify-content: center; }
+.share-card { width: 100%; max-width: 760px; max-height: calc(100dvh - 32px); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; overflow: hidden; }
+.share-head { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.share-meta h1 { margin: 0 0 2px; font-size: 1.05rem; overflow-wrap: anywhere; }
+.share-thread { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.share-foot { padding: 10px 16px; border-top: 1px solid var(--border); text-align: center; }
+.share-msg-time { margin-top: 4px; }
 .chat-main { flex: 1; min-width: 0; min-height: 0; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; overflow: hidden; }
 .chat-main > .pad { flex: 1; min-height: 0; overflow: auto; }
 .chat-placeholder { margin: auto; padding: 24px; text-align: center; max-width: 440px; }
@@ -423,6 +442,12 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   /* Chat / group: compact single-row session strip on top, chat fills the rest */
   .chat-layout { flex-direction: column; gap: 6px; }
   .chat-sessions { width: 100%; flex-direction: row; align-items: center; border-radius: 10px; flex-shrink: 0; }
+  .session-action-menu { width: 136px; }
+  .session-action-menu button { min-height: 30px; font-size: 0.8rem; }
+  .share-page { padding: 0; }
+  .share-card { max-width: none; max-height: 100dvh; min-height: 100dvh; border: 0; border-radius: 0; }
+  .share-head, .share-thread, .share-foot { padding-left: 12px; padding-right: 12px; }
+
   .chat-sessions-head { flex-direction: row; align-items: center; padding: 5px 6px; gap: 4px; border-bottom: 0; border-right: 1px solid var(--border); flex-shrink: 0; align-self: stretch; }
   .chat-sessions-head .compact-select { flex: 0 1 auto; width: auto; max-width: 92px; }
   .chat-sessions-head .compact-select-trigger { height: 34px; padding: 2px 4px; font-size: 14px; }
@@ -432,7 +457,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .chat-session-open { padding: 2px 7px; gap: 0; justify-content: center; overflow: hidden; }
   .chat-session-open .title { max-width: 112px; font-size: 0.76rem; line-height: 1.2; }
   .chat-session-open .small { font-size: 0.62rem; line-height: 1.2; }
-  .chat-session-del { padding: 0 4px; align-self: stretch; display: inline-flex; align-items: center; }
+  .chat-session-del, .chat-session-more { padding: 0 4px; align-self: stretch; display: inline-flex; align-items: center; }
   .chat-main { flex: 1; min-height: 0; border-radius: 10px; }
   .chat-placeholder { padding: 16px; font-size: 0.88rem; }
   .chat-thread { padding: 8px; gap: 8px; }

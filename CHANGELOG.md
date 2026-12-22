@@ -2,6 +2,14 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-22
+
+### Added
+- Direct-chat session actions menu on each history item: pin/unpin, share, rename, archive/unarchive, delete.
+- Archived sessions toggle in the session list; pinned sessions sort first.
+- Anonymous read-only share links (`POST/DELETE /api/v1/chat/sessions/:id/share`, `GET /api/v1/share/chat/:token`) with a public share page at `/share/chat/<token>`; revoking or deleting invalidates the link.
+- SQLite migration adds `pinned`, `archived`, `share_token` columns to `chat_sessions`; integration test `phase19`.
+
 ## [1.4.9] - 2026-12-22
 
 ### Added
@@ -211,6 +219,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.5.0]: https://github.com/lisheng76/nexus/releases/tag/v1.5.0
 [1.4.9]: https://github.com/lisheng76/nexus/releases/tag/v1.4.9
 [1.4.8]: https://github.com/lisheng76/nexus/releases/tag/v1.4.8
 [1.4.7]: https://github.com/lisheng76/nexus/releases/tag/v1.4.7

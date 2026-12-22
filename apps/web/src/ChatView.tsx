@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ApiError, api } from "./api";
 import { blocksPlainText, blocksSpeechText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
 import RichText from "./RichText";
 import FilePreview, { fmtFileSize } from "./FilePreview";
 import CopyButton from "./CopyButton";
 import CompactSelect from "./CompactSelect";
+import { copyText } from "./clipboard";
 import { formatMessageTime } from "./time";
 
 type ContentBlock =
@@ -23,7 +25,7 @@ type ChatMessage = {
   agentId?: string | null;
   createdAt: string;
 };
-type ChatSession = { id: string; title: string; agentId: string; agentName?: string; createdAt: string; updatedAt: string; running?: boolean };
+type ChatSession = { id: string; title: string; agentId: string; agentName?: string; pinned?: boolean; archived?: boolean; shared?: boolean; shareToken?: string; createdAt: string; updatedAt: string; running?: boolean };
 type Agent = { id: string; name: string; alias?: string; description: string; kind: string; enabled: boolean };
 type Attachment = { id: string; name: string; mime: string; size: number; path: string };
 type WorkspaceFile = { name: string; path: string; size: number; mtimeMs?: number };
@@ -133,6 +135,11 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [rollbacks, setRollbacks] = useState<any[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [sessionMenu, setSessionMenu] = useState<{ session: ChatSession; left: number; top: number } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ChatSession | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [shareInfo, setShareInfo] = useState<{ session: ChatSession; url: string; copied: boolean } | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const selectedRef = useRef("");
   const suggestionsKeyRef = useRef("");
@@ -366,9 +373,118 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
     try {
       await api(`/api/v1/chat/sessions/${id}`, { method: "DELETE" });
       if (selectedId === id) setSelectedId("");
+      setNotice("会话已删除");
       await refreshSessions();
     } catch (e) { setError(errMessage(e)); }
   }
+
+  async function patchSession(s: ChatSession, patch: Record<string, unknown>): Promise<boolean> {
+    setError("");
+    try {
+      await api(`/api/v1/chat/sessions/${s.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+      if (patch.archived === true && selectedId === s.id) setSelectedId("");
+      await refreshSessions();
+      return true;
+    } catch (e) {
+      setError(errMessage(e));
+      return false;
+    }
+  }
+
+  function openSessionMenu(e: React.MouseEvent<HTMLButtonElement>, s: ChatSession) {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const width = 148;
+    const height = 178;
+    const left = Math.min(Math.max(8, rect.right - width), Math.max(8, window.innerWidth - width - 8));
+    const top = rect.bottom + 4 + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 4) : rect.bottom + 4;
+    setSessionMenu({ session: s, left, top });
+  }
+
+  async function togglePin(s: ChatSession) {
+    setSessionMenu(null);
+    if (await patchSession(s, { pinned: !s.pinned })) setNotice(s.pinned ? "已取消置顶" : "会话已置顶");
+  }
+
+  async function toggleArchive(s: ChatSession) {
+    setSessionMenu(null);
+    const next = !s.archived;
+    if (await patchSession(s, { archived: next })) setNotice(next ? "会话已归档" : "已取消归档");
+  }
+
+  function openRename(s: ChatSession) {
+    setSessionMenu(null);
+    setRenameTarget(s);
+    setRenameDraft(s.title || "");
+  }
+
+  async function submitRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (!renameTarget) return;
+    const title = renameDraft.trim();
+    if (!title) return;
+    setError("");
+    try {
+      await api(`/api/v1/chat/sessions/${renameTarget.id}`, { method: "PATCH", body: JSON.stringify({ title }) });
+      setRenameTarget(null);
+      await refreshSessions();
+      setNotice("会话已改名");
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function shareSession(s: ChatSession) {
+    setSessionMenu(null);
+    setError("");
+    try {
+      const res = await api<{ shareToken: string; shareUrl: string }>(`/api/v1/chat/sessions/${s.id}/share`, { method: "POST" });
+      const url = `${window.location.origin}${res.shareUrl}`;
+      const copied = await copyText(url);
+      setShareInfo({ session: s, url, copied });
+      if (copied) setNotice("分享链接已复制");
+      await refreshSessions();
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  async function unshareSession() {
+    if (!shareInfo) return;
+    setError("");
+    try {
+      await api(`/api/v1/chat/sessions/${shareInfo.session.id}/share`, { method: "DELETE" });
+      setShareInfo(null);
+      setNotice("已取消分享，链接已失效");
+      await refreshSessions();
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  function toggleArchivedView() {
+    const next = !showArchived;
+    setShowArchived(next);
+    if (!next) {
+      const current = sessions.find((s) => s.id === selectedId);
+      if (current?.archived) setSelectedId("");
+    }
+  }
+
+  useEffect(() => {
+    if (!sessionMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest?.(".session-action-menu") || target?.closest?.(".chat-session-more")) return;
+      setSessionMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape") setSessionMenu(null); };
+    const close = () => setSessionMenu(null);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [sessionMenu]);
 
   async function onPickFiles(files: FileList | null) {
     if (!files || !selectedId) return;
@@ -513,6 +629,8 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
   }
 
   const latestRollback = rollbacks.find((r) => !r.revertedAt);
+  const archivedCount = sessions.filter((s) => s.archived).length;
+  const visibleSessions = sessions.filter((s) => (showArchived ? !!s.archived : !s.archived));
 
   return (
     <div className="chat-layout">
@@ -530,21 +648,30 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
             title={selectedId ? "切换当前对话智能体（保留原上下文）" : "选择智能体"}
           />
           <button className="primary" type="button" onClick={newSession}>新会话</button>
+          <button
+            className={`small-btn${showArchived ? " active" : ""}`}
+            type="button"
+            onClick={toggleArchivedView}
+            title={showArchived ? "返回会话列表" : "查看已归档会话"}
+          >{showArchived ? "返回" : `已归档${archivedCount ? ` ${archivedCount}` : ""}`}</button>
         </div>
         <div className="chat-session-list">
-          {sessions.map((s) => (
-            <div key={s.id} className={`chat-session-item ${s.id === selectedId ? "active" : ""}`}>
+          {visibleSessions.map((s) => (
+            <div key={s.id} className={`chat-session-item${s.id === selectedId ? " active" : ""}${s.archived ? " archived" : ""}`}>
               <button type="button" className="chat-session-open" onClick={() => setSelectedId(s.id)}>
                 <span className="title-row">
+                  {s.pinned && <span className="session-pin" title="已置顶" aria-label="已置顶">📌</span>}
                   <span className="title">{s.title || "新会话"}</span>
+                  {s.archived && <span className="tag session-archived-tag">已归档</span>}
+                  {s.shared && <span className="session-shared-mark" title="已分享" aria-label="已分享">🔗</span>}
                   {s.running && <span className="running-dot" title="运行中" aria-label="运行中" />}
                 </span>
                 <span className="muted small">{agentLabelOf(agents.find((a) => a.id === s.agentId), s.agentName || s.agentId)}</span>
               </button>
-              <button type="button" className="chat-session-del" title="删除会话" onClick={() => deleteSession(s.id)}>×</button>
+              <button type="button" className="chat-session-more" title="会话操作" aria-label="会话操作" onClick={(e) => openSessionMenu(e, s)}>⋯</button>
             </div>
           ))}
-          {!sessions.length && <p className="muted small pad">还没有会话。选择智能体后点击「新会话」。</p>}
+          {!visibleSessions.length && <p className="muted small pad">{showArchived ? "没有已归档的会话。" : "还没有会话。选择智能体后点击「新会话」。"}</p>}
         </div>
       </aside>
       <section className="chat-main">
@@ -668,6 +795,45 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
           </>
         )}
       </section>
+      {sessionMenu && createPortal(
+        <div className="session-action-menu" role="menu" style={{ left: sessionMenu.left, top: sessionMenu.top }}>
+          <button type="button" role="menuitem" onClick={() => void togglePin(sessionMenu.session)}>{sessionMenu.session.pinned ? "取消置顶" : "置顶"}</button>
+          <button type="button" role="menuitem" onClick={() => void shareSession(sessionMenu.session)}>分享</button>
+          <button type="button" role="menuitem" onClick={() => openRename(sessionMenu.session)}>改名</button>
+          <button type="button" role="menuitem" onClick={() => void toggleArchive(sessionMenu.session)}>{sessionMenu.session.archived ? "取消归档" : "归档"}</button>
+          <button type="button" role="menuitem" className="danger" onClick={() => { const target = sessionMenu.session; setSessionMenu(null); void deleteSession(target.id); }}>删除</button>
+        </div>,
+        document.body,
+      )}
+      {renameTarget && (
+        <div className="modal-backdrop" onClick={() => setRenameTarget(null)}>
+          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={submitRename}>
+            <h3>会话改名</h3>
+            <label className="form-label">会话名称
+              <input autoFocus maxLength={120} value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} placeholder="输入会话名称" required />
+            </label>
+            <div className="modal-actions">
+              <button type="button" onClick={() => setRenameTarget(null)}>取消</button>
+              <button className="primary" type="submit" disabled={!renameDraft.trim()}>保存</button>
+            </div>
+          </form>
+        </div>
+      )}
+      {shareInfo && (
+        <div className="modal-backdrop" onClick={() => setShareInfo(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>分享会话</h3>
+            <p className="muted small">任何拿到链接的人都可以匿名只读查看此会话，无需登录。</p>
+            <input className="share-url-input" readOnly value={shareInfo.url} onFocus={(e) => e.currentTarget.select()} />
+            <div className="modal-actions">
+              <button type="button" onClick={() => { void (async () => { const ok = await copyText(shareInfo.url); setShareInfo((cur) => cur ? { ...cur, copied: ok } : cur); if (ok) setNotice("分享链接已复制"); })(); }}>{shareInfo.copied ? "已复制" : "复制链接"}</button>
+              <a className="button-link" href={shareInfo.url} target="_blank" rel="noreferrer">打开链接</a>
+              <button className="danger" type="button" onClick={() => void unshareSession()}>取消分享</button>
+              <button type="button" onClick={() => setShareInfo(null)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

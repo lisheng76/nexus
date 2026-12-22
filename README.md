@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.4.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.5.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.5.0 — 2026-12-22
+- 单聊历史会话标题支持操作菜单：置顶、分享、改名、归档、删除
+- 可切换查看已归档会话并取消归档
+- 分享会话生成匿名只读链接 `/share/chat/<token>`，无需登录即可查看；支持复制链接与取消分享（链接立即失效）
 
 ### v1.4.9 — 2026-12-22
 - 「常规与个人设置」新增单聊待选信息开关，可开启或关闭输入框聚焦时的推荐提问

@@ -6,6 +6,7 @@ import {
   isRecord,
   newId,
   nowIso,
+  randomToken,
   type HttpServer,
   type RouteContext,
 } from "@nexus/core";
@@ -154,6 +155,10 @@ function rowToSession(r: any) {
     userId: String(r.user_id),
     title: String(r.title || "新会话"),
     agentId: String(r.agent_id),
+    pinned: Number(r.pinned) !== 0,
+    archived: Number(r.archived) !== 0,
+    shared: !!String(r.share_token || ""),
+    shareToken: String(r.share_token || ""),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -171,7 +176,7 @@ export class ChatService extends Service {
     http.get("/api/v1/chat/sessions", async (rc) => {
       const user = await this.requireUser(rc);
       const rows = this.db.all<any>(
-        "SELECT s.*, a.name AS agent_name FROM chat_sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.user_id = ? ORDER BY s.updated_at DESC",
+        "SELECT s.*, a.name AS agent_name FROM chat_sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.user_id = ? ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC",
         user.id,
       );
       rc.sendJson(200, {
@@ -209,6 +214,14 @@ export class ChatService extends Service {
       if (body.title !== undefined) {
         const title = asString(body.title, "title", { min: 1, max: 120 });
         this.db.run("UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?", title, nowIso(), session.id, user.id);
+      }
+      if (body.pinned !== undefined) {
+        if (typeof body.pinned !== "boolean") throw new HttpError(400, "VALIDATION_ERROR", "pinned must be boolean");
+        this.db.run("UPDATE chat_sessions SET pinned = ? WHERE id = ? AND user_id = ?", body.pinned ? 1 : 0, session.id, user.id);
+      }
+      if (body.archived !== undefined) {
+        if (typeof body.archived !== "boolean") throw new HttpError(400, "VALIDATION_ERROR", "archived must be boolean");
+        this.db.run("UPDATE chat_sessions SET archived = ? WHERE id = ? AND user_id = ?", body.archived ? 1 : 0, session.id, user.id);
       }
       if (body.agentId !== undefined) {
         const agentId = asString(body.agentId, "agentId", { min: 1, max: 100 });
@@ -263,6 +276,57 @@ export class ChatService extends Service {
       this.abortRun(session.id);
       this.db.run("DELETE FROM chat_sessions WHERE id = ? AND user_id = ?", session.id, user.id);
       rc.sendNoContent();
+    });
+
+    http.post("/api/v1/chat/sessions/:id/share", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      let token = String(session.shareToken || "");
+      if (!token) {
+        token = randomToken(18);
+        this.db.run("UPDATE chat_sessions SET share_token = ? WHERE id = ? AND user_id = ?", token, session.id, user.id);
+      }
+      this.audit?.log(user, "chat.share", "chat_session", session.id, { shared: true });
+      rc.sendJson(200, { shareToken: token, shareUrl: `/share/chat/${token}` });
+    });
+
+    http.delete("/api/v1/chat/sessions/:id/share", async (rc) => {
+      const user = await this.requireUser(rc);
+      const session = this.getSessionForUser(rc.params.id, user.id);
+      this.db.run("UPDATE chat_sessions SET share_token = '' WHERE id = ? AND user_id = ?", session.id, user.id);
+      this.audit?.log(user, "chat.share", "chat_session", session.id, { shared: false });
+      rc.sendNoContent();
+    });
+
+    // Anonymous read-only view of a shared direct-chat session.
+    http.get("/api/v1/share/chat/:token", (rc) => {
+      const token = String(rc.params.token || "").trim();
+      const session = token
+        ? this.db.get<any>(
+            "SELECT s.*, a.name AS agent_name FROM chat_sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.share_token = ? AND s.share_token != '' LIMIT 1",
+            token,
+          )
+        : null;
+      if (!session) throw new HttpError(404, "SHARE_NOT_FOUND", "Shared conversation not found");
+      const rows = this.db.all<any>(
+        "SELECT id, role, content_json, created_at FROM chat_messages WHERE session_id = ? AND active = 1 AND role IN ('user','assistant') ORDER BY created_at ASC, rowid ASC",
+        session.id,
+      );
+      const messages = rows.map((r) => ({
+        id: String(r.id),
+        role: String(r.role),
+        createdAt: String(r.created_at),
+        content: parseBlocks(r.content_json)
+          .filter((b): b is { type: "text"; text: string } => b.type === "text" && typeof b.text === "string" && !!b.text.trim())
+          .map((b) => ({ type: "text", text: b.text })),
+      })).filter((m) => m.content.length > 0);
+      rc.sendJson(200, {
+        title: String(session.title || "新会话"),
+        agentName: String(session.agent_name || session.agent_id),
+        createdAt: String(session.created_at),
+        updatedAt: String(session.updated_at),
+        messages,
+      });
     });
 
     http.get("/api/v1/chat/sessions/:id/messages", async (rc) => {

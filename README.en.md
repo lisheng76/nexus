@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.4.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.5.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.5.0 — 2026-12-22
+- Direct-chat history sessions now have an action menu: pin, share, rename, archive, delete
+- Toggle between active and archived sessions; archived sessions can be restored
+- Shared sessions get an anonymous read-only link `/share/chat/<token>`; copy the link or revoke sharing so the link stops working immediately
 
 ### v1.4.9 — 2026-12-22
 - General & personal settings now include a toggle for direct-chat prompt suggestions (recommended questions shown when the composer is focused)

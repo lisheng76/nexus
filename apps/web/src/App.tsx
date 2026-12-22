@@ -6,6 +6,7 @@ import GroupView from "./GroupView";
 import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsPhase2";
 import AgentsTab from "./AgentsTab";
 import SystemUpdatePanel from "./SystemUpdatePanel";
+import PublicShare from "./PublicShare";
 import { copyText } from "./clipboard";
 
 type Role = "superadmin" | "user";
@@ -654,6 +655,10 @@ export default function App() {
     setUser(null);
   }
 
+  const shareToken = window.location.pathname.startsWith("/share/chat/")
+    ? decodeURIComponent(window.location.pathname.slice("/share/chat/".length).split("/")[0] || "")
+    : "";
+  if (shareToken) return <PublicShare token={shareToken} />;
   if (loading) return <div className="center-page">加载中…</div>;
   if (error && !user) return <div className="center-page"><div className="banner error">{error}</div><button onClick={() => refreshAll()}>重试</button></div>;
   if (!user) return <LoginPage setup={setup} siteName={title} onAuthed={refreshAll} />;

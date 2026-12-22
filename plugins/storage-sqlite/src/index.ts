@@ -320,6 +320,12 @@ const MIGRATIONS: string[] = [
   `,
   `
   ALTER TABLE user_agent_settings ADD COLUMN alias TEXT NOT NULL DEFAULT '';
+  `,
+  `
+  ALTER TABLE chat_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE chat_sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE chat_sessions ADD COLUMN share_token TEXT NOT NULL DEFAULT '';
+  CREATE INDEX IF NOT EXISTS idx_chat_sessions_share ON chat_sessions(share_token);
   `
 ];
 
