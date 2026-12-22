@@ -46,6 +46,8 @@ export interface AgentDefinition {
   ownerUserId: string | null;
   enabled: boolean;
   config: Record<string, unknown>;
+  /** Per-user display alias resolved by user-scoped endpoints (e.g. GET /api/v1/agents). */
+  alias?: string;
   createdAt: string;
   updatedAt: string;
 }

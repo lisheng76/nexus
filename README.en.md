@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.3.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.4.0 — 2026-12-22
+- Agent alias setting (per current user) in the agent settings panel: the alias takes precedence in the direct-chat agent selector, session list, `/agent` suggestions, message sender headers, group member chips, `@` completion and group reply sender names
+- Group `@mention` matching accepts the current user's alias for an agent
+- Superadmin project name setting in Settings → System (default `Nexus`), synced to the top bar, login page and browser title
+- Automatic local agent discovery: new Pi and Aider adapters, plus common install-directory search outside PATH (`~/.local/bin`, `~/.pi/agent/bin`, `~/.bun/bin`, `~/.cargo/bin`, AppData npm, pipx, Python Scripts, WinGet Links, etc.); rescan every 30s discovers newly installed common agents (Pi, Aider, Qwen Code, Crush, Cursor Agent, Copilot CLI, Open Interpreter, …), and admins can click "扫描本机智能体" or call `POST /api/v1/admin/agents/discover`
+- New `user_agent_settings.alias` column (auto-migration), `tests/phase16.integration.test.mjs` and `tests/phase17.integration.test.mjs`
 
 ### v1.3.9 — 2026-12-22
 - Group chat: only agents explicitly `@mentioned` in the message reply; no automatic replies when no agent is mentioned

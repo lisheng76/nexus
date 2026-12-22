@@ -74,11 +74,11 @@ function rowToMember(r: any) {
   };
 }
 /** True when the trigger text @mentions this agent (by display name, agent name or id). */
-function isAgentMentioned(text: string, member: any, agent?: AgentDefinition | null): boolean {
+function isAgentMentioned(text: string, member: any, agent?: AgentDefinition | null, alias?: string): boolean {
   const hay = String(text || "").toLowerCase();
   if (!hay.includes("@")) return false;
   const names = new Set<string>();
-  for (const raw of [member?.displayName, agent?.name, member?.id, agent?.id]) {
+  for (const raw of [member?.displayName, agent?.name, member?.id, agent?.id, alias]) {
     if (!raw) continue;
     const name = String(raw).trim();
     if (!name) continue;
@@ -605,8 +605,11 @@ export class GroupChatService extends Service {
       const trigger = this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", triggerMessageId);
       const promptTrigger = trigger ? blocksText(parseBlocks(trigger.content_json)) : "";
       const allAgentMembers = members.filter((m: any) => m.type === "agent");
-      // Only agents explicitly @mentioned in the trigger message should reply.
-      const agentMembers = allAgentMembers.filter((m: any) => isAgentMentioned(promptTrigger, m, this.agents.getAgent(m.id)));
+      const aliasUserId = trigger && trigger.sender_type === "user" && trigger.sender_id ? String(trigger.sender_id) : actor.id;
+      const aliasRows = this.db.all<any>("SELECT agent_id, alias FROM user_agent_settings WHERE user_id = ? AND alias != ''", aliasUserId);
+      const aliasByAgent = new Map<string, string>(aliasRows.map((r: any) => [String(r.agent_id), String(r.alias)]));
+      // Only agents explicitly @mentioned in the trigger message should reply (by original name or the user's alias).
+      const agentMembers = allAgentMembers.filter((m: any) => isAgentMentioned(promptTrigger, m, this.agents.getAgent(m.id), aliasByAgent.get(String(m.id))));
       const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
       let triggerContext = "";
       if (trigger) {

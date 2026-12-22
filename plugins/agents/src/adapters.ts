@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { delimiter, extname, isAbsolute, join } from "node:path";
 import type { AgentDefinition } from "@nexus/contracts";
 
@@ -38,6 +39,47 @@ export interface AgentRunResult {
 const IS_WINDOWS = process.platform === "win32";
 const WIN_EXTS = [".exe", ".cmd", ".bat", ".com"];
 
+/** Additional common install directories (npm/pnpm global, uv/pipx, bun, pi, winget, etc.). */
+function commonBinDirs(): string[] {
+  const home = homedir();
+  const dirs: string[] = [];
+  const add = (p: string | undefined | null) => {
+    if (!p) return;
+    const clean = String(p);
+    if (clean && !dirs.includes(clean)) dirs.push(clean);
+  };
+  add(join(home, ".local", "bin"));
+  add(join(home, ".pi", "agent", "bin"));
+  add(join(home, ".bun", "bin"));
+  add(join(home, ".cargo", "bin"));
+  add(join(home, ".deno", "bin"));
+  add(join(home, ".npm-global", "bin"));
+  add(join(home, ".yarn", "bin"));
+  add(join(home, "scoop", "shims"));
+  add(join(home, "AppData", "Roaming", "npm"));
+  add(join(home, "AppData", "Local", "pipx", "bin"));
+  add(join(home, "AppData", "Local", "Microsoft", "WinGet", "Links"));
+  add(join(home, "AppData", "Local", "Programs", "Python", "Scripts"));
+  if (process.env.APPDATA) add(join(process.env.APPDATA, "npm"));
+  if (process.env.LOCALAPPDATA) {
+    add(join(process.env.LOCALAPPDATA, "pipx", "bin"));
+    add(join(process.env.LOCALAPPDATA, "Microsoft", "WinGet", "Links"));
+  }
+  // Python versioned Scripts directories (pip --user / uv tool installs).
+  const pythonRoots = [
+    join(home, "AppData", "Roaming", "Python"),
+    join(home, "AppData", "Local", "Programs", "Python"),
+  ];
+  for (const root of pythonRoots) {
+    try {
+      for (const ent of readdirSync(root, { withFileTypes: true })) {
+        if (ent.isDirectory()) add(join(root, ent.name, "Scripts"));
+      }
+    } catch { /* ignore missing dirs */ }
+  }
+  return dirs;
+}
+
 export function resolveBin(command: string): string | null {
   const raw = String(command || "").trim();
   if (!raw) return null;
@@ -58,7 +100,8 @@ export function resolveBin(command: string): string | null {
     }
     return null;
   }
-  const dirs = String(process.env.PATH || "").split(delimiter).filter(Boolean);
+  const pathDirs = String(process.env.PATH || "").split(delimiter).filter(Boolean);
+  const dirs = Array.from(new Set([...pathDirs, ...commonBinDirs()]));
   for (const dir of dirs) {
     if (IS_WINDOWS) {
       if (extname(raw)) {
@@ -163,6 +206,8 @@ export function adapterFor(agent: AgentDefinition): string {
   const command = String(cfg.command || "").toLowerCase();
   if (agent.id === "echo" || command === "echo") return "echo";
   if (agent.id.includes("prime") || command.includes("prime-agent")) return "prime-agent";
+  if (agent.id === "pi" || command === "pi" || command === "pi.cmd" || command === "pi.exe") return "pi";
+  if (agent.id.includes("aider") || command.includes("aider")) return "aider";
   if (agent.id === "dsh" || command === "dsh") return "dsh";
   if (agent.id.includes("opencode") || command.includes("opencode")) return "opencode";
   if (agent.id.includes("gemini") || command.includes("gemini")) return "gemini";
@@ -219,6 +264,7 @@ function llmEnv(cfg: Record<string, unknown>): Record<string, string> {
   if (llm.model) out.NEXUS_LLM_MODEL = String(llm.model);
   // Common OpenAI-compatible CLI conventions; only set when a provider was explicitly selected for the agent.
   if (llm.baseUrl) out.OPENAI_BASE_URL = String(llm.baseUrl);
+  if (llm.baseUrl) out.OPENAI_API_BASE = String(llm.baseUrl);
   if (llm.apiKey) out.OPENAI_API_KEY = String(llm.apiKey);
   const primeDir = (cfg as any).primeAgentDir;
   if (typeof primeDir === "string" && primeDir) out.PRIME_AGENT_CODING_AGENT_DIR = primeDir;
@@ -233,6 +279,7 @@ async function runStreamingProcess(
     args: string[];
     promptVia: "stdin" | "arg";
     parseLine?: (line: string, ev: (e: AgentStreamEvent) => void) => void;
+    parseTextLine?: (line: string, ev: (e: AgentStreamEvent) => void) => void;
     textMode?: boolean;
     timeoutMs?: number;
     extraEnv?: Record<string, string>;
@@ -274,7 +321,8 @@ async function runStreamingProcess(
     if (!line.trim()) return;
     if (opts.textMode) {
       const clean = stripAnsi(line);
-      if (clean) emitText(input, col, clean + "\n");
+      if (opts.parseTextLine) opts.parseTextLine(clean, (e) => input.onEvent(e));
+      else if (clean) emitText(input, col, clean + "\n");
       return;
     }
     const ev = parseJsonLine(line);
@@ -432,6 +480,44 @@ async function runPrimeAgent(input: AgentRunInput, col: ProcCollector, cfg: Reco
     args,
     promptVia: "stdin",
     parseLine: (line) => parser(line),
+    timeoutMs: agentTimeoutMs(cfg),
+    extraEnv: llmEnv(cfg),
+  });
+}
+
+async function runPi(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const command = String(cfg.command || "pi");
+  const args = ["--mode", "json", "--offline", "--print"];
+  if (col.sessionId) args.push("--session-id", col.sessionId);
+  if (typeof cfg.provider === "string" && cfg.provider) args.push("--provider", cfg.provider);
+  if (typeof cfg.model === "string" && cfg.model) args.push("--model", cfg.model);
+  const parser = makeGenericEventParser((e) => handleEvent(input, col, e));
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia: "arg",
+    parseLine: (line) => parser(line),
+    timeoutMs: agentTimeoutMs(cfg),
+    extraEnv: llmEnv(cfg),
+  });
+}
+
+async function runAider(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
+  const command = String(cfg.command || "aider");
+  const args = ["--no-pretty", "--no-stream", "--no-git", "--no-auto-commits", "--no-check-update", "--no-show-model-warnings", "--yes-always"];
+  if (typeof cfg.model === "string" && cfg.model && cfg.model !== "default") args.push("--model", cfg.model);
+  args.push("--message");
+  const ignored = /^(Detected dumb terminal|Git repository created|Added \.aider|Warning:|Repo-map|Aider v|Model:|Main model:|Weak model:|Editor model:|Git repo:|Using git|Aider is|Creating empty|Adding .*to the repo|Open file|Tokens:|Cost:|Cache|Total|Sent |Applied edit|Commit |You can skip this|Use \/help|^$)/i;
+  return await runStreamingProcess(input, col, {
+    command,
+    args,
+    promptVia: "arg",
+    textMode: true,
+    parseTextLine: (line) => {
+      const clean = String(line || "").replace(/\s+$/, "");
+      if (!clean || ignored.test(clean.trim())) return;
+      emitText(input, col, clean + "\n");
+    },
     timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
   });
@@ -711,6 +797,8 @@ export async function runAgentAdapter(agent: AgentDefinition, input: AgentRunInp
   try {
     if (adapter === "echo") return await runEcho(effectiveInput, col);
     if (adapter === "prime-agent") return await runPrimeAgent(effectiveInput, col, cfg);
+    if (adapter === "pi") return await runPi(effectiveInput, col, cfg);
+    if (adapter === "aider") return await runAider(effectiveInput, col, cfg);
     if (adapter === "dsh") return await runDsh(effectiveInput, col, cfg);
     if (adapter === "claude") return await runClaudeLike(effectiveInput, col, cfg, "claude", true);
     if (adapter === "workbuddy") return await runClaudeLike(effectiveInput, col, cfg, "codebuddy", Boolean(cfg.skipPermissions !== false));

@@ -67,24 +67,46 @@ function rowToAgent(r: any): AgentDefinition {
   };
 }
 
-const BUILTIN_AGENTS: Array<{ id: string; name: string; description: string; kind: "local" | "remote"; config: Record<string, unknown>; command?: string }> = [
-  { id: "llm", name: "通用大模型", description: "调用已添加的 LLM 供应商（OpenAI 兼容 API），请在智能体列表中为它选择默认大模型", kind: "remote", config: { adapter: "openai" } },
-  { id: "echo", name: "Echo（内置测试）", description: "回显用户输入，用于测试聊天/群聊链路", kind: "local", config: { adapter: "echo" } },
-  { id: "prime-agent", name: "Prime Agent", description: "Prime Agent CLI（RLM Harness，流式 JSON）", kind: "local", command: "prime-agent", config: { adapter: "prime-agent", command: "prime-agent" } },
-  { id: "dsh", name: "DeepSeek Harness", description: "DeepSeek Harness CLI（dsh headless JSON）", kind: "local", command: "dsh", config: { adapter: "dsh", command: "dsh" } },
-  { id: "opencode", name: "OpenCode", description: "OpenCode CLI（run --format json）", kind: "local", command: "opencode", config: { adapter: "opencode", command: "opencode" } },
-  { id: "gemini", name: "Gemini CLI", description: "Gemini CLI（-p 非交互）", kind: "local", command: "gemini", config: { adapter: "gemini", command: "gemini" } },
-  { id: "claude", name: "Claude Code", description: "Claude Code CLI（stream-json）", kind: "local", command: "claude", config: { adapter: "claude", command: "claude" } },
-  { id: "workbuddy", name: "WorkBuddy Code", description: "腾讯 CodeBuddy CLI（stream-json）", kind: "local", command: "codebuddy", config: { adapter: "workbuddy", command: "codebuddy" } },
-  { id: "codex", name: "Codex", description: "Codex CLI（exec --json）", kind: "local", command: "codex", config: { adapter: "codex", command: "codex" } },
+const BUILTIN_AGENTS: Array<{
+  id: string;
+  name: string;
+  description: string;
+  kind: "local" | "remote";
+  config: Record<string, unknown>;
+  commands?: string[];
+  builtinKey?: boolean;
+}> = [
+  { id: "llm", name: "通用大模型", description: "调用已添加的 LLM 供应商（OpenAI 兼容 API），请在智能体列表中为它选择默认大模型", kind: "remote", config: { adapter: "openai" }, builtinKey: true },
+  { id: "echo", name: "Echo（内置测试）", description: "回显用户输入，用于测试聊天/群聊链路", kind: "local", config: { adapter: "echo" }, builtinKey: true },
+  { id: "prime-agent", name: "Prime Agent", description: "Prime Agent CLI（RLM Harness，流式 JSON）", kind: "local", commands: ["prime-agent"], config: { adapter: "prime-agent", command: "prime-agent" } },
+  { id: "pi", name: "Pi", description: "Pi coding agent CLI（--mode json，流式 JSON）", kind: "local", commands: ["pi"], config: { adapter: "pi", command: "pi" } },
+  { id: "aider", name: "Aider", description: "Aider AI pair programming CLI（单人模式 --message）", kind: "local", commands: ["aider", "aider-chat"], config: { adapter: "aider", command: "aider" } },
+  { id: "dsh", name: "DeepSeek Harness", description: "DeepSeek Harness CLI（dsh headless JSON）", kind: "local", commands: ["dsh"], config: { adapter: "dsh", command: "dsh" } },
+  { id: "opencode", name: "OpenCode", description: "OpenCode CLI（run --format json）", kind: "local", commands: ["opencode"], config: { adapter: "opencode", command: "opencode" } },
+  { id: "gemini", name: "Gemini CLI", description: "Gemini CLI（-p 非交互）", kind: "local", commands: ["gemini"], config: { adapter: "gemini", command: "gemini" } },
+  { id: "claude", name: "Claude Code", description: "Claude Code CLI（stream-json）", kind: "local", commands: ["claude", "claude-code"], config: { adapter: "claude", command: "claude" } },
+  { id: "workbuddy", name: "WorkBuddy Code", description: "腾讯 CodeBuddy CLI（stream-json）", kind: "local", commands: ["codebuddy", "workbuddy"], config: { adapter: "workbuddy", command: "codebuddy" } },
+  { id: "codex", name: "Codex", description: "Codex CLI（exec --json）", kind: "local", commands: ["codex"], config: { adapter: "codex", command: "codex" } },
+  { id: "qwen", name: "Qwen Code", description: "Qwen Code CLI（-p 非交互）", kind: "local", commands: ["qwen"], config: { adapter: "generic", command: "qwen", args: ["-p"], promptVia: "arg", inputFormat: "text" } },
+  { id: "crush", name: "Crush", description: "Charm Crush coding agent CLI", kind: "local", commands: ["crush"], config: { adapter: "generic", command: "crush", args: ["run", "-q"], promptVia: "arg", inputFormat: "text" } },
+  { id: "cursor-agent", name: "Cursor Agent", description: "Cursor CLI agent（-p 非交互）", kind: "local", commands: ["cursor-agent"], config: { adapter: "generic", command: "cursor-agent", args: ["-p"], promptVia: "arg", inputFormat: "text" } },
+  { id: "copilot", name: "GitHub Copilot CLI", description: "GitHub Copilot CLI（-p 非交互）", kind: "local", commands: ["copilot"], config: { adapter: "generic", command: "copilot", args: ["-p"], promptVia: "arg", inputFormat: "text" } },
+  { id: "interpreter", name: "Open Interpreter", description: "Open Interpreter CLI（--message 非交互）", kind: "local", commands: ["interpreter", "interpreter-classic"], config: { adapter: "generic", command: "interpreter", args: ["--message"], promptVia: "arg", inputFormat: "text" } },
 ];
 
 export class AgentsService extends Service {
   static inject = ["db", "http", "auth", "rbac", "audit", "providers"] as string[];
 
+  private dismissedBuiltins = new Set<string>();
+
   constructor(ctx: Context) {
     super(ctx, "agents");
     this.seedBuiltins();
+    // Periodically rescan for newly installed local agent CLIs (pi, aider, etc.).
+    const timer = setInterval(() => {
+      try { this.seedBuiltins(); } catch { /* ignore discovery errors */ }
+    }, 30000);
+    if (timer.unref) timer.unref();
     // Clean up orphan Prime Agent workers left over from a previous gateway process.
     setTimeout(() => { void this.cleanupOrphanPrimeAgents().catch(() => {}); }, 0);
     const http = ctx.http as HttpServer;
@@ -107,6 +129,12 @@ export class AgentsService extends Service {
       const agent = this.update(rc.params.id, body, actor);
       this.audit?.log(actor, "agent.update", "agent", agent.id, { fields: Object.keys(body) });
       rc.sendJson(200, { agent });
+    });
+    http.post("/api/v1/admin/agents/discover", async (rc) => {
+      const actor = await this.requireAdmin(rc);
+      const added = this.seedBuiltins();
+      this.audit?.log(actor, "agent.discover", "agent", "local", { added });
+      rc.sendJson(200, { discovered: added, agents: this.listAll() });
     });
     http.delete("/api/v1/admin/agents/:id", async (rc) => {
       const actor = await this.requireAdmin(rc);
@@ -153,6 +181,7 @@ export class AgentsService extends Service {
       this.audit?.log(user, "agent.user_settings.update", "agent", agent.id, {
         llmProviderId: settings.llmProviderId || null,
         llmModel: settings.llmModel || null,
+        alias: settings.alias || null,
         hasCustomInstruction: !!settings.customInstruction,
       });
       rc.sendJson(200, { agent: this.publicManagedAgent(agent, user), settings });
@@ -221,6 +250,7 @@ export class AgentsService extends Service {
   }
 
   listAll(): AgentDefinition[] {
+    this.seedBuiltins();
     return this.db.all<any>("SELECT * FROM agents ORDER BY created_at ASC").map(rowToAgent);
   }
 
@@ -229,17 +259,27 @@ export class AgentsService extends Service {
     return row ? rowToAgent(row) : null;
   }
 
-  private seedBuiltins(): void {
+  /** Discover known local agent CLIs in PATH and common install directories; returns newly added ids. */
+  private seedBuiltins(): string[] {
     const now = nowIso();
+    const added: string[] = [];
     for (const b of BUILTIN_AGENTS) {
+      if (this.dismissedBuiltins.has(b.id)) continue;
       const existing = this.db.get<any>("SELECT id FROM agents WHERE id = ?", b.id);
       if (existing) continue;
-      if (b.command && !resolveBin(b.command)) continue;
-      this.db.run(
+      let matched = "";
+      if (b.commands?.length) {
+        matched = b.commands.find((cmd) => !!resolveBin(cmd)) || "";
+        if (!matched) continue;
+      }
+      const config = { ...b.config, ...(matched ? { command: matched } : {}) };
+      const result = this.db.run(
         "INSERT OR IGNORE INTO agents (id, name, description, kind, scope, owner_user_id, enabled, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'system', NULL, 1, ?, ?, ?)",
-        b.id, b.name, b.description, b.kind, JSON.stringify(b.config), now, now,
+        b.id, b.name, b.description, b.kind, JSON.stringify(config), now, now,
       );
+      if (result.changes > 0) added.push(b.id);
     }
+    return added;
   }
 
   private validateLlmConfig(config: Record<string, unknown>, actor?: UserPublic | null): void {
@@ -258,14 +298,15 @@ export class AgentsService extends Service {
     }
   }
 
-  private emptyUserAgentSettings(): { llmProviderId: string; llmModel: string; customInstruction: string; updatedAt: string | null } {
-    return { llmProviderId: "", llmModel: "", customInstruction: "", updatedAt: null };
+  private emptyUserAgentSettings(): { alias: string; llmProviderId: string; llmModel: string; customInstruction: string; updatedAt: string | null } {
+    return { alias: "", llmProviderId: "", llmModel: "", customInstruction: "", updatedAt: null };
   }
 
-  getUserAgentSettings(userId: string, agentId: string): { llmProviderId: string; llmModel: string; customInstruction: string; updatedAt: string | null } {
+  getUserAgentSettings(userId: string, agentId: string): { alias: string; llmProviderId: string; llmModel: string; customInstruction: string; updatedAt: string | null } {
     const row = this.db.get<any>("SELECT * FROM user_agent_settings WHERE user_id = ? AND agent_id = ?", userId, agentId);
     if (!row) return this.emptyUserAgentSettings();
     return {
+      alias: String(row.alias || ""),
       llmProviderId: String(row.llm_provider_id || ""),
       llmModel: String(row.llm_model || ""),
       customInstruction: String(row.custom_instruction || ""),
@@ -290,6 +331,7 @@ export class AgentsService extends Service {
       canEdit: isAdmin || own,
       canDelete: isAdmin || own,
       ...(isAdmin || own ? { config: agent.config } : {}),
+      alias: settings.alias,
       settings,
       defaults: {
         llmProviderId: typeof agent.config.llmProviderId === "string" ? agent.config.llmProviderId : "",
@@ -300,6 +342,7 @@ export class AgentsService extends Service {
 
   /** Agents visible in the management UI: admins see all; users see granted agents + own personal agents. */
   listManagedAgents(actor: UserPublic): any[] {
+    this.seedBuiltins();
     const isAdmin = actor.role === "superadmin";
     const seen = new Map<string, AgentDefinition>();
     if (isAdmin) {
@@ -348,6 +391,8 @@ export class AgentsService extends Service {
 
   private saveUserAgentSettings(user: UserPublic, agentId: string, body: Record<string, unknown>) {
     const existing = this.getUserAgentSettings(user.id, agentId);
+    const alias = body.alias === undefined ? existing.alias : (typeof body.alias === "string" ? body.alias.trim() : "");
+    if (alias.length > 60) throw new HttpError(400, "VALIDATION_ERROR", "别名不能超过 60 个字符");
     const providerId = body.llmProviderId === undefined ? existing.llmProviderId : (typeof body.llmProviderId === "string" ? body.llmProviderId.trim() : "");
     const model = body.llmModel === undefined ? existing.llmModel : (typeof body.llmModel === "string" ? body.llmModel.trim() : "");
     let instruction = body.customInstruction === undefined ? existing.customInstruction : (typeof body.customInstruction === "string" ? body.customInstruction.trim() : "");
@@ -365,14 +410,14 @@ export class AgentsService extends Service {
         throw new HttpError(400, "UNKNOWN_MODEL", "所选模型不在该供应商的模型列表中");
       }
     }
-    if (!providerId && !model && !instruction) {
+    if (!alias && !providerId && !model && !instruction) {
       this.db.run("DELETE FROM user_agent_settings WHERE user_id = ? AND agent_id = ?", user.id, agentId);
       return this.emptyUserAgentSettings();
     }
     const now = nowIso();
     this.db.run(
-      "INSERT INTO user_agent_settings (user_id, agent_id, llm_provider_id, llm_model, custom_instruction, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, agent_id) DO UPDATE SET llm_provider_id = excluded.llm_provider_id, llm_model = excluded.llm_model, custom_instruction = excluded.custom_instruction, updated_at = excluded.updated_at",
-      user.id, agentId, providerId, model, instruction, now,
+      "INSERT INTO user_agent_settings (user_id, agent_id, alias, llm_provider_id, llm_model, custom_instruction, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, agent_id) DO UPDATE SET alias = excluded.alias, llm_provider_id = excluded.llm_provider_id, llm_model = excluded.llm_model, custom_instruction = excluded.custom_instruction, updated_at = excluded.updated_at",
+      user.id, agentId, alias, providerId, model, instruction, now,
     );
     return this.getUserAgentSettings(user.id, agentId);
   }
@@ -758,6 +803,7 @@ export class AgentsService extends Service {
   delete(id: string): void {
     const row = this.db.get<any>("SELECT scope, owner_user_id FROM agents WHERE id = ?", id);
     if (!row) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
+    if (BUILTIN_AGENTS.some((b) => b.id === id && b.commands?.length)) this.dismissedBuiltins.add(id);
     if (row.scope !== "user") {
       const refs = Number(this.db.get<any>("SELECT COUNT(*) AS c FROM chat_sessions WHERE agent_id = ?", id)?.c || 0);
       if (refs > 0) throw new HttpError(409, "AGENT_IN_USE", "该智能体仍被会话使用，无法删除");

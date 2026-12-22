@@ -317,6 +317,9 @@ const MIGRATIONS: string[] = [
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, agent_id)
   );
+  `,
+  `
+  ALTER TABLE user_agent_settings ADD COLUMN alias TEXT NOT NULL DEFAULT '';
   `
 ];
 

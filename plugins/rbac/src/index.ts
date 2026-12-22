@@ -42,7 +42,11 @@ export class RbacService extends Service {
     const http = ctx.http as HttpServer;
     http.get("/api/v1/agents", async (rc) => {
       const user = await (ctx.auth as AuthLike).requireUser(rc);
-      rc.sendJson(200, { agents: this.availableAgents(user) });
+      const agents = this.availableAgents(user).map((a) => {
+        const row = this.db.get<any>("SELECT alias FROM user_agent_settings WHERE user_id = ? AND agent_id = ?", user.id, a.id);
+        return { ...a, alias: String(row?.alias || "") };
+      });
+      rc.sendJson(200, { agents });
     });
   }
 

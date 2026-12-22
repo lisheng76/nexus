@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.3.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.4.0 — 2026-12-22
+- 智能体设置界面新增「别名」设置（仅对当前用户生效）：在单聊智能体选择器、会话列表、`/agent` 列表、消息发送者标题、群成员标签、`@` 补全与群聊智能体回复名称中优先显示用户设置的别名
+- 群聊 `@` 提及支持使用智能体别名匹配（仅当前用户自己的别名生效）
+- 超级管理员可在「设置 → 系统设置」设置项目名称（默认 `Nexus`），同步显示在顶部栏、登录页和浏览器标题
+- 本机智能体自动发现：新增 Pi、Aider 适配器，并扩展搜索 PATH 之外的常见安装目录（`~/.local/bin`、`~/.pi/agent/bin`、`~/.bun/bin`、`~/.cargo/bin`、AppData npm、pipx、Python Scripts、WinGet Links 等）；每 30 秒自动重扫，新安装的常见智能体（Pi、Aider、Qwen Code、Crush、Cursor Agent、Copilot CLI、Open Interpreter 等）会自动加入列表，管理员也可在 Agent 列表点击「扫描本机智能体」或调用 `POST /api/v1/admin/agents/discover`
+- 数据库新增 `user_agent_settings.alias` 字段（自动迁移）；新增 `tests/phase16.integration.test.mjs`、`tests/phase17.integration.test.mjs`
 
 ### v1.3.9 — 2026-12-22
 - 群聊仅在消息中 `@` 选中（提及）的智能体才回复；未 `@` 任何智能体时不会自动回复

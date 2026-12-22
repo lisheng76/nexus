@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-22
+
+### Added
+- Per-user agent alias stored in `user_agent_settings.alias` (new schema migration) and editable from the agent settings panel for both regular users and superadmins. Aliases are resolved by `GET /api/v1/agents` and shown in direct-chat agent selector/session list/`/agent` suggestions/message headers and group member chips/`@` completion/agent message headers; other users keep their own alias or the original name.
+- Group chat `@mention` matching now accepts the triggering user's alias for an agent.
+- Superadmin project name: Settings → System label clarified as 项目名称（默认 Nexus）; project name is reflected in the top bar, login page and `document.title`.
+- Added `tests/phase16.integration.test.mjs`.
+- Agent auto-discovery: new Pi adapter (`pi --mode json --offline --print`) and Aider adapter (`aider --no-git ... --message`), common-bin search directories in `resolveBin`, 30-second periodic rescan, `POST /api/v1/admin/agents/discover` and a "扫描本机智能体" button in the agent list; catalog covers Pi, Aider, Qwen Code, Crush, Cursor Agent, Copilot CLI and Open Interpreter in addition to existing CLIs. Added `tests/phase17.integration.test.mjs`.
+
 ## [1.3.9] - 2026-12-22
 
 ### Changed
@@ -158,6 +167,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.4.0]: https://github.com/lisheng76/nexus/releases/tag/v1.4.0
 [1.3.9]: https://github.com/lisheng76/nexus/releases/tag/v1.3.9
 [1.3.8]: https://github.com/lisheng76/nexus/releases/tag/v1.3.8
 [1.3.7]: https://github.com/lisheng76/nexus/releases/tag/v1.3.7

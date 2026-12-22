@@ -23,7 +23,7 @@ type ChatMessage = {
   createdAt: string;
 };
 type ChatSession = { id: string; title: string; agentId: string; agentName?: string; createdAt: string; updatedAt: string; running?: boolean };
-type Agent = { id: string; name: string; description: string; kind: string; enabled: boolean };
+type Agent = { id: string; name: string; alias?: string; description: string; kind: string; enabled: boolean };
 type Attachment = { id: string; name: string; mime: string; size: number; path: string };
 type WorkspaceFile = { name: string; path: string; size: number; mtimeMs?: number };
 type SlashItem = { id: string; kind: "agent" | "command"; label: string; hint: string; agentId?: string; command?: string };
@@ -34,6 +34,11 @@ type LiveState = { messageId: string; text: string; thinking: string; tools: Arr
 function errMessage(e: unknown): string {
   if (e instanceof ApiError) return `${e.message} (${e.code})`;
   return e instanceof Error ? e.message : String(e);
+}
+
+function agentLabelOf(a?: { alias?: string; name?: string } | null, fallback = ""): string {
+  const alias = typeof a?.alias === "string" ? a.alias.trim() : "";
+  return alias || a?.name || fallback;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -283,7 +288,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     for (const a of agents) {
       items.push({
         id: `agent:${a.id}`, kind: "agent", agentId: a.id,
-        label: `/agent ${a.name}`,
+        label: `/agent ${agentLabelOf(a, a.id)}`,
         hint: `${a.id === activeAgentId ? "当前对话智能体" : "切换对话智能体"} · ${a.description || a.kind}`,
       });
     }
@@ -329,7 +334,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
     const a = agents.find((x) => x.id === nextAgentId);
     if (!selectedId) {
       setAgentId(nextAgentId);
-      setNotice(`已选择智能体：${a?.name || nextAgentId}`);
+      setNotice(`已选择智能体：${agentLabelOf(a, nextAgentId)}`);
       return;
     }
     try {
@@ -340,7 +345,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
       setPromptSuggestions([]);
       suggestionsKeyRef.current = "";
       setSessions((cur) => cur.map((s) => s.id === selectedId ? { ...s, agentId: res.session.agentId, agentName: res.session.agentName || a?.name || nextAgentId } : s));
-      setNotice(`当前对话已切换智能体：${a?.name || nextAgentId}，原有消息与上下文已保留，可直接继续聊天，此提示 10 秒后自动关闭`);
+      setNotice(`当前对话已切换智能体：${agentLabelOf(a, nextAgentId)}，原有消息与上下文已保留，可直接继续聊天，此提示 10 秒后自动关闭`);
       await refreshSessions();
     } catch (e) { setError(errMessage(e)); }
   }
@@ -508,7 +513,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
             aria-label={selectedId ? "切换当前对话智能体" : "选择智能体"}
             title={selectedId ? "切换当前对话智能体（保留原上下文）" : "选择智能体"}
           >
-            {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            {agents.map((a) => <option key={a.id} value={a.id}>{agentLabelOf(a, a.id)}</option>)}
             {!agents.length && <option value="">无可用智能体</option>}
           </select>
           <button className="primary" type="button" onClick={newSession}>新会话</button>
@@ -521,7 +526,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                   <span className="title">{s.title || "新会话"}</span>
                   {s.running && <span className="running-dot" title="运行中" aria-label="运行中" />}
                 </span>
-                <span className="muted small">{s.agentName || s.agentId}</span>
+                <span className="muted small">{agentLabelOf(agents.find((a) => a.id === s.agentId), s.agentName || s.agentId)}</span>
               </button>
               <button type="button" className="chat-session-del" title="删除会话" onClick={() => deleteSession(s.id)}>×</button>
             </div>
@@ -544,10 +549,10 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
         {selectedId && (
           <>
             <div className="chat-thread">
-              {messages.map((m) => <MessageRow key={m.id} msg={m} agentName={(id) => agents.find((a) => a.id === id)?.name || id || "智能体"} onSpeak={(key, t) => void speak(key, t)} onUndo={(msg) => void rollback(msg)} onFork={(msg) => void forkFromMessage(msg)} />)}
+              {messages.map((m) => <MessageRow key={m.id} msg={m} agentName={(id) => agentLabelOf(agents.find((a) => a.id === id), id || "智能体")} onSpeak={(key, t) => void speak(key, t)} onUndo={(msg) => void rollback(msg)} onFork={(msg) => void forkFromMessage(msg)} />)}
               {live && (
                 <div className="chat-msg assistant">
-                  <div className="chat-msg-head">{agents.find((a) => a.id === activeAgentId)?.name || "智能体"}{running && <span className="badge">生成中…</span>}</div>
+                  <div className="chat-msg-head">{agentLabelOf(agents.find((a) => a.id === activeAgentId), "智能体")}{running && <span className="badge">生成中…</span>}</div>
                   <div className="chat-bubble ai-bubble">
                     {live.thinking && <details className="thinking" open><summary>思考过程</summary><div className="thinking-body">{live.thinking}</div></details>}
                     {live.tools.map((t) => <BlockView key={t.id} b={{ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError }} />)}

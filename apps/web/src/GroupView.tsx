@@ -47,6 +47,9 @@ const MEMBER_ICON: Record<string, string> = { agent: "🤖", user: "👤", chann
 const MEMBER_TYPE: Record<string, string> = { agent: "智能体", user: "好友用户", channel_contact: "渠道联系人" };
 
 export default function GroupView({ agents, currentUserId, isAdmin }: { agents: any[]; currentUserId: string; isAdmin: boolean }) {
+  const agentAlias = (id?: string | null) => { const a = agents.find((x) => x.id === id); return typeof a?.alias === "string" ? a.alias.trim() : ""; };
+  const agentLabel = (id?: string | null, fallback = "") => agentAlias(id) || agents.find((x) => x.id === id)?.name || fallback;
+  const memberLabel = (m: GroupMember) => m.type === "agent" ? (agentAlias(m.id) || m.displayName) : m.displayName;
   const [groups, setGroups] = useState<Group[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -178,7 +181,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const isOwner = !!detail && (detail.group.ownerUserId === currentUserId || isAdmin);
   const memberKeys = new Set((detail?.members || []).map((m) => `${m.type}:${m.id}`));
   const addOptions = addMember.type === "agent"
-    ? agents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: a.name }))
+    ? agents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: agentLabel(a.id, a.name) }))
     : addMember.type === "user"
       ? friends.filter((u) => !memberKeys.has(`user:${u.id}`)).map((u) => ({ id: u.id, label: `${u.displayName} (@${u.username})` }))
       : contacts.filter((c) => !memberKeys.has(`channel_contact:${c.id}`)).map((c) => ({ id: c.id, label: `${c.displayName} (${c.channel})` }));
@@ -187,7 +190,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
     if (!suggest) return [];
     const q = suggest.query.trim().toLowerCase();
     if (suggest.kind === "mention") {
-      return (detail?.members || []).filter((m) => !q || m.displayName.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || MEMBER_TYPE[m.type]?.includes(q)).slice(0, 20);
+      return (detail?.members || []).filter((m) => !q || memberLabel(m).toLowerCase().includes(q) || m.displayName.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || MEMBER_TYPE[m.type]?.includes(q)).slice(0, 20);
     }
     return workspaceFiles.filter((f) => !q || f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q)).slice(0, 20);
   }, [suggest, detail, workspaceFiles]);
@@ -222,7 +225,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       setSuggest(null);
       focusCaret(start + insertion.length);
     } else {
-      const insertion = `@${String(item.displayName || "").replace(/\s+/g, "")} `;
+      const insertion = `@${String(item.type === "agent" ? (agentAlias(item.id) || item.displayName) : item.displayName || "").replace(/\s+/g, "")} `;
       setDraft((cur) => cur.slice(0, start) + insertion + cur.slice(end));
       setSuggest(null);
       focusCaret(start + insertion.length);
@@ -378,7 +381,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 <select value={newMode} onChange={(e) => setNewMode(e.target.value as any)}><option value="sequential">顺序发言</option><option value="parallel">并行回答</option></select>
               </div>
               <div className="member-pick-grid">
-                <div><b>智能体</b>{agents.map((a) => <label key={a.id} className="check-row"><input type="checkbox" checked={pickAgents.includes(a.id)} onChange={(e) => setPickAgents(e.target.checked ? [...pickAgents, a.id] : pickAgents.filter((x) => x !== a.id))} />{a.name}</label>)}</div>
+                <div><b>智能体</b>{agents.map((a) => <label key={a.id} className="check-row"><input type="checkbox" checked={pickAgents.includes(a.id)} onChange={(e) => setPickAgents(e.target.checked ? [...pickAgents, a.id] : pickAgents.filter((x) => x !== a.id))} />{agentLabel(a.id, a.name)}</label>)}</div>
                 <div><b>好友用户</b>{friends.map((u) => <label key={u.id} className="check-row"><input type="checkbox" checked={pickUsers.includes(u.id)} onChange={(e) => setPickUsers(e.target.checked ? [...pickUsers, u.id] : pickUsers.filter((x) => x !== u.id))} />{u.displayName} <span className="muted small">@{u.username}</span></label>)}{!friends.length && <span className="muted small">暂无好友</span>}</div>
                 <div><b>渠道联系人</b>{contacts.map((c) => <label key={c.id} className="check-row"><input type="checkbox" checked={pickContacts.includes(c.id)} onChange={(e) => setPickContacts(e.target.checked ? [...pickContacts, c.id] : pickContacts.filter((x) => x !== c.id))} />{c.displayName} <span className="muted small">{c.channel}</span></label>)}{!contacts.length && <span className="muted small">暂无</span>}</div>
               </div>
@@ -407,8 +410,8 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
               <div className="group-members-row">
                 {detail.members.map((m) => (
                   <span key={`${m.type}:${m.id}`} className={`member-chip ${m.type}`} title={`${m.type} · ${m.id}`}>
-                    <span className="member-chip-label">{MEMBER_ICON[m.type] || "👤"} {m.displayName}</span>
-                    {isOwner && m.type !== "user" && <button type="button" className="chip-x member-chip-x" title="移出群聊" aria-label={`移出 ${m.displayName}`} onClick={() => removeMember(m.type, m.id)}>×</button>}
+                    <span className="member-chip-label">{MEMBER_ICON[m.type] || "👤"} {memberLabel(m)}</span>
+                    {isOwner && m.type !== "user" && <button type="button" className="chip-x member-chip-x" title="移出群聊" aria-label={`移出 ${memberLabel(m)}`} onClick={() => removeMember(m.type, m.id)}>×</button>}
                   </span>
                 ))}
               </div>
@@ -433,7 +436,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 const active = mine && (speech.status === "playing" || speech.status === "loading");
                 return (
                   <div key={m.id} className={`chat-msg ${m.senderType === "user" ? "user" : "assistant"}`}>
-                    {m.senderType !== "user" && <div className="chat-msg-head">{m.senderType === "agent" ? "🤖" : "📨"} {m.senderName}{m.status === "streaming" && <span className="badge">生成中…</span>}</div>}
+                    {m.senderType !== "user" && <div className="chat-msg-head">{m.senderType === "agent" ? "🤖" : "📨"} {m.senderType === "agent" ? (agentAlias(m.agentId || m.senderId) || m.senderName) : m.senderName}{m.status === "streaming" && <span className="badge">生成中…</span>}</div>}
                     <div className={`chat-bubble ${m.senderType === "user" ? "user-bubble" : "ai-bubble"}`}>
                       {m.content.map((b, i) => <BlockView key={i} b={b} groupId={detail.group.id} />)}
                       {!m.content.length && m.status === "streaming" && <div className="muted">等待智能体响应…</div>}
@@ -459,7 +462,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
               })}
               {Object.values(live).map((l) => (
                 <div key={l.messageId} className="chat-msg assistant">
-                  <div className="chat-msg-head">🤖 {l.agentName}{running && <span className="badge">生成中…</span>}</div>
+                  <div className="chat-msg-head">🤖 {agentAlias(l.agentId) || l.agentName}{running && <span className="badge">生成中…</span>}</div>
                   <div className="chat-bubble ai-bubble">
                     {l.thinking && <details className="thinking" open><summary>思考过程</summary><div className="thinking-body">{l.thinking}</div></details>}
                     {l.tools.map((t) => <BlockView key={t.id} b={{ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError }} groupId={detail.group.id} />)}
@@ -477,7 +480,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                   {suggestionItems.map((item: any, idx: number) => (
                     suggest.kind === "mention" ? (
                       <button key={`${item.type}:${item.id}`} type="button" className={`suggest-item${idx === suggest.index ? " active" : ""}`} onMouseDown={(e) => { e.preventDefault(); applySuggestion(item); }}>
-                        <span className="suggest-label">{MEMBER_ICON[item.type] || "👤"} @{item.displayName}</span>
+                        <span className="suggest-label">{MEMBER_ICON[item.type] || "👤"} @{memberLabel(item)}</span>
                         <span className="muted small">{MEMBER_TYPE[item.type] || item.type} · {item.id}</span>
                       </button>
                     ) : (

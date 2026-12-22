@@ -22,6 +22,7 @@ type User = {
 type Agent = {
   id: string;
   name: string;
+  alias?: string;
   description: string;
   kind: "local" | "remote";
   scope: "system" | "user";
@@ -59,7 +60,7 @@ function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function LoginPage({ setup, onAuthed }: { setup: SetupInfo; onAuthed: () => Promise<void> }) {
+function LoginPage({ setup, siteName, onAuthed }: { setup: SetupInfo; siteName?: string; onAuthed: () => Promise<void> }) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -102,7 +103,7 @@ function LoginPage({ setup, onAuthed }: { setup: SetupInfo; onAuthed: () => Prom
         <div className="brand-row">
           <div className="logo">N</div>
           <div>
-            <h1>Nexus</h1>
+            <h1>{siteName || "Nexus"}</h1>
             <p className="muted">多智能体 · 多用户 · Cordis 插件化工作台</p>
           </div>
         </div>
@@ -503,7 +504,7 @@ function SystemTab({ system, onSaved }: { system: SystemSettings; onSaved: (s: S
       <section className="card">
         <h3>系统设置</h3>
         <form className="form grid2" onSubmit={save}>
-          <label>站点名称<input value={draft.siteName} onChange={(e) => setDraft({ ...draft, siteName: e.target.value })} /></label>
+          <label>项目名称（默认 Nexus）<input value={draft.siteName} onChange={(e) => setDraft({ ...draft, siteName: e.target.value })} placeholder="Nexus" /></label>
           <label>默认语言<input value={draft.defaultLocale} onChange={(e) => setDraft({ ...draft, defaultLocale: e.target.value })} /></label>
           <label className="check-row"><input type="checkbox" checked={draft.registrationEnabled} onChange={(e) => setDraft({ ...draft, registrationEnabled: e.target.checked })} />允许用户注册</label>
           <label className="check-row"><input type="checkbox" checked={draft.registrationRequiresApproval} onChange={(e) => setDraft({ ...draft, registrationRequiresApproval: e.target.checked })} />注册用户需管理员审核</label>
@@ -580,7 +581,7 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
       </nav>
       <div className="settings-content">
         {tab === "general" && <GeneralTab user={user} system={system} preferences={preferences} isAdmin={isAdmin} onUserUpdated={onUserUpdated} onPreferences={onPreferences} />}
-        {tab === "agents" && <AgentsTab users={users} isAdmin={isAdmin} onChanged={async () => { if (isAdmin) await loadAdmin(); }} />}
+        {tab === "agents" && <AgentsTab users={users} isAdmin={isAdmin} onChanged={async () => { if (isAdmin) await loadAdmin(); await onUserUpdated(); }} />}
         {tab === "friends" && <FriendsTab />}
         {tab === "providers" && <ProvidersTab isAdmin={isAdmin} />}
         {tab === "users" && isAdmin && <UsersTab currentUser={user} agents={agents} onChanged={async () => { await loadAdmin(); await onUserUpdated(); }} />}
@@ -611,6 +612,10 @@ export default function App() {
       const setupInfo = await api<SetupInfo>("/api/v1/auth/setup");
       setSetup(setupInfo);
       try {
+        const pub = await api<{ settings: SystemSettings }>("/api/v1/settings/public");
+        if (pub?.settings) setSystem((cur) => ({ ...cur, ...pub.settings }));
+      } catch { /* ignore */ }
+      try {
         const me = await api<{ user: User; isAdmin: boolean }>("/api/v1/auth/me");
         setUser(me.user);
         const s = await api<{ system: SystemSettings; preferences: Preferences }>("/api/v1/settings");
@@ -635,6 +640,7 @@ export default function App() {
   }, [preferences.theme]);
 
   const title = useMemo(() => system.siteName || "Nexus", [system.siteName]);
+  useEffect(() => { document.title = title; }, [title]);
 
   async function logout() {
     try { await api("/api/v1/auth/logout", { method: "POST" }); } catch { /* ignore */ }
@@ -643,7 +649,7 @@ export default function App() {
 
   if (loading) return <div className="center-page">加载中…</div>;
   if (error && !user) return <div className="center-page"><div className="banner error">{error}</div><button onClick={() => refreshAll()}>重试</button></div>;
-  if (!user) return <LoginPage setup={setup} onAuthed={refreshAll} />;
+  if (!user) return <LoginPage setup={setup} siteName={title} onAuthed={refreshAll} />;
 
   return (
     <div className="app">
