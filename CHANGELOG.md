@@ -2,6 +2,18 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-22
+
+### Added
+- `apps/relay`: in-memory WebSocket + HTTP relay (device register/heartbeat/discovery, encrypted envelope forwarding); default configurable relay URL.
+- `@nexus/plugin-federation`: device identity/keypair/token, relay discovery, LAN UDP discovery, direct HTTP P2P fallback, encrypted/signed relay envelopes, remote agent proxy sync and management, streaming remote runs, federation workspaces with bidirectional file sync and conflict copies, manual device add/reset token, cross-device friend requests/invites/agent binding.
+- Three-tier roles: `admin` added to contracts/DB/auth-users/RBAC; admin manages local agents and can grant usable agents to normal users; superadmin manages all devices/agents.
+- UI: Device Federation settings tab, AgentsTab device selector + remote agent management, grouped agent selectors, cross-device Friends UI, admin-limited user grant UI.
+- Phase20 integration test.
+
+### Fixed
+- Reload/migration rebuilds users table to allow `admin` role while preserving foreign keys.
+
 ## [1.5.5] - 2026-12-22
 
 ### Added
@@ -247,6 +259,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.0]: https://github.com/lisheng76/nexus/releases/tag/v1.6.0
 [1.5.5]: https://github.com/lisheng76/nexus/releases/tag/v1.5.5
 [1.5.4]: https://github.com/lisheng76/nexus/releases/tag/v1.5.4
 [1.5.3]: https://github.com/lisheng76/nexus/releases/tag/v1.5.3

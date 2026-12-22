@@ -138,6 +138,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .compact-select-option:hover, .compact-select-option:active { background: var(--panel2); border-color: transparent; }
 .compact-select-option.selected { background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); color: var(--accent); }
 .compact-select-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compact-select-group { padding: 4px 7px 2px; font-size: 0.62rem; font-weight: 600; color: var(--muted); }
 .compact-select-check { flex: none; font-size: 0.66rem; }
 .chat-session-list { flex: 1; min-height: 0; overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
 .chat-session-item { display: flex; align-items: stretch; border-radius: 9px; border: 1px solid transparent; }

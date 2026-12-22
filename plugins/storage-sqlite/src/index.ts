@@ -326,6 +326,84 @@ const MIGRATIONS: string[] = [
   ALTER TABLE chat_sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE chat_sessions ADD COLUMN share_token TEXT NOT NULL DEFAULT '';
   CREATE INDEX IF NOT EXISTS idx_chat_sessions_share ON chat_sessions(share_token);
+  `,
+  `
+  PRAGMA defer_foreign_keys = ON;
+  CREATE TABLE users_new (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('superadmin','admin','user')),
+    status TEXT NOT NULL CHECK (status IN ('active','disabled')) DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_login_at TEXT
+  );
+  INSERT INTO users_new (id, username, display_name, password_hash, role, status, created_at, updated_at, last_login_at)
+    SELECT id, username, display_name, password_hash, role, status, created_at, updated_at, last_login_at FROM users;
+  DROP TABLE users;
+  ALTER TABLE users_new RENAME TO users;
+  CREATE TABLE IF NOT EXISTS local_device (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    device_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    token TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    private_key TEXT NOT NULL,
+    relay_url TEXT NOT NULL DEFAULT 'http://82.157.11.229:40963/',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    port INTEGER NOT NULL DEFAULT 8091,
+    public_key TEXT NOT NULL DEFAULT '',
+    token TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'relay',
+    online INTEGER NOT NULL DEFAULT 0,
+    last_seen TEXT,
+    observed_ip TEXT NOT NULL DEFAULT '',
+    relay_url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS remote_friends (
+    device_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (device_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS remote_friend_requests (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    from_user_id TEXT NOT NULL,
+    from_username TEXT NOT NULL DEFAULT '',
+    from_display_name TEXT NOT NULL DEFAULT '',
+    to_user_id TEXT NOT NULL,
+    to_username TEXT NOT NULL DEFAULT '',
+    to_display_name TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL DEFAULT 'out' CHECK (direction IN ('in','out')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected','cancelled')),
+    message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    responded_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_remote_friend_requests_to ON remote_friend_requests(to_user_id, status);
+  CREATE TABLE IF NOT EXISTS remote_friend_invites (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    code TEXT NOT NULL UNIQUE,
+    expires_at TEXT,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  );
   `
 ];
 

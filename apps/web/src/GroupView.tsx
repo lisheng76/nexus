@@ -188,7 +188,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const isOwner = !!detail && (detail.group.ownerUserId === currentUserId || isAdmin);
   const memberKeys = new Set((detail?.members || []).map((m) => `${m.type}:${m.id}`));
   const addOptions = addMember.type === "agent"
-    ? agents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: agentLabel(a.id, a.name) }))
+    ? agents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: agentLabel(a.id, a.name), group: a.deviceName ? `设备：${a.deviceName}` : "本机" }))
     : addMember.type === "user"
       ? friends.filter((u) => !memberKeys.has(`user:${u.id}`)).map((u) => ({ id: u.id, label: `${u.displayName} (@${u.username})` }))
       : contacts.filter((c) => !memberKeys.has(`channel_contact:${c.id}`)).map((c) => ({ id: c.id, label: `${c.displayName} (${c.channel})` }));
@@ -443,7 +443,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                   />
                   <CompactSelect
                     value={addMember.id}
-                    options={[{ value: "", label: "选择成员" }, ...addOptions.map((o) => ({ value: o.id, label: o.label }))]}
+                    options={[{ value: "", label: "选择成员" }, ...addOptions.map((o: any) => ({ value: o.id, label: o.label, group: o.group }))]}
                     onChange={(value) => setAddMember({ ...addMember, id: value })}
                     ariaLabel="选择成员"
                     title="选择成员"

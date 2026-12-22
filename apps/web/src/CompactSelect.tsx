@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-export type CompactSelectOption = { value: string; label: string };
+export type CompactSelectOption = { value: string; label: string; group?: string };
 
 type Props = {
   value: string;
@@ -99,22 +99,28 @@ export default function CompactSelect({ value, options, onChange, ariaLabel, tit
                 maxHeight: pos.maxHeight,
               }}
             >
-              {options.map((o) => (
-                <button
-                  key={o.value}
-                  type="button"
-                  role="option"
-                  aria-selected={o.value === value}
-                  className={`compact-select-option${o.value === value ? " selected" : ""}`}
-                  onClick={() => {
-                    setOpen(false);
-                    if (o.value !== value) onChange(o.value);
-                  }}
-                >
-                  <span className="compact-select-option-label">{o.label}</span>
-                  {o.value === value && <span className="compact-select-check" aria-hidden="true">✓</span>}
-                </button>
-              ))}
+              {options.map((o, idx) => {
+                const prev = options[idx - 1];
+                const showGroup = !!o.group && o.group !== prev?.group;
+                return (
+                  <Fragment key={`${o.group || ""}:${o.value}`}>
+                    {showGroup && <div className="compact-select-group">{o.group}</div>}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={o.value === value}
+                      className={`compact-select-option${o.value === value ? " selected" : ""}`}
+                      onClick={() => {
+                        setOpen(false);
+                        if (o.value !== value) onChange(o.value);
+                      }}
+                    >
+                      <span className="compact-select-option-label">{o.label}</span>
+                      {o.value === value && <span className="compact-select-check" aria-hidden="true">✓</span>}
+                    </button>
+                  </Fragment>
+                );
+              })}
             </div>,
             document.body,
           )

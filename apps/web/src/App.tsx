@@ -6,10 +6,11 @@ import GroupView from "./GroupView";
 import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsPhase2";
 import AgentsTab from "./AgentsTab";
 import SystemUpdatePanel from "./SystemUpdatePanel";
+import FederationTab from "./FederationTab";
 import PublicShare from "./PublicShare";
 import { copyText } from "./clipboard";
 
-type Role = "superadmin" | "user";
+type Role = "superadmin" | "admin" | "user";
 type User = {
   id: string;
   username: string;
@@ -25,6 +26,9 @@ type Agent = {
   id: string;
   name: string;
   alias?: string;
+  deviceId?: string;
+  deviceName?: string;
+  remoteAgentId?: string;
   description: string;
   kind: "local" | "remote";
   scope: "system" | "user";
@@ -272,7 +276,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
   );
 }
 
-function UsersTab({ currentUser, agents, onChanged }: { currentUser: User; agents: Agent[]; onChanged: () => Promise<void> }) {
+function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentUser: User; agents: Agent[]; onChanged: () => Promise<void>; canManageUsers: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
   const [form, setForm] = useState({ username: "", password: "", displayName: "", role: "user" as Role });
   const [editingGrants, setEditingGrants] = useState<string | null>(null);
@@ -327,18 +331,20 @@ function UsersTab({ currentUser, agents, onChanged }: { currentUser: User; agent
     <div className="stack">
       {err && <div className="banner error">{err}</div>}
       {msg && <div className="banner ok">{msg}</div>}
-      <section className="card">
-        <h3>创建用户</h3>
-        <form className="inline-form wrap" onSubmit={createUser}>
-          <input placeholder="用户名" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
-          <input placeholder="显示名称" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />
-          <input type="password" placeholder="初始密码（≥8位）" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={8} />
-          <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
-            <option value="user">普通用户</option><option value="superadmin">系统管理员</option>
-          </select>
-          <button className="primary" type="submit">创建</button>
-        </form>
-      </section>
+      {canManageUsers && (
+        <section className="card">
+          <h3>创建用户</h3>
+          <form className="inline-form wrap" onSubmit={createUser}>
+            <input placeholder="用户名" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
+            <input placeholder="显示名称" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />
+            <input type="password" placeholder="初始密码（≥8位）" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={8} />
+            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
+              <option value="user">普通用户</option><option value="admin">管理员</option><option value="superadmin">系统管理员</option>
+            </select>
+            <button className="primary" type="submit">创建</button>
+          </form>
+        </section>
+      )}
       <section className="card">
         <h3>用户列表</h3>
         <table className="table">
@@ -349,19 +355,19 @@ function UsersTab({ currentUser, agents, onChanged }: { currentUser: User; agent
                 <td>{u.username}{u.id === currentUser.id && <span className="tag">我</span>}</td>
                 <td>{u.displayName}</td>
                 <td>
-                  <select value={u.role} onChange={(e) => patchUser(u.id, { role: e.target.value })} disabled={u.id === currentUser.id}>
-                    <option value="user">user</option><option value="superadmin">superadmin</option>
+                  <select value={u.role} onChange={(e) => patchUser(u.id, { role: e.target.value })} disabled={!canManageUsers || u.id === currentUser.id}>
+                    <option value="user">user</option><option value="admin">admin</option><option value="superadmin">superadmin</option>
                   </select>
                 </td>
                 <td>
-                  <select value={u.status} onChange={(e) => patchUser(u.id, { status: e.target.value })} disabled={u.id === currentUser.id}>
+                  <select value={u.status} onChange={(e) => patchUser(u.id, { status: e.target.value })} disabled={!canManageUsers || u.id === currentUser.id}>
                     <option value="active">启用</option><option value="disabled">禁用</option>
                   </select>
                 </td>
                 <td>{(u.agentIds || []).length ? (u.agentIds || []).map((id) => <span className="tag" key={id}>{id}</span>) : <span className="muted">无</span>}</td>
                 <td className="actions">
-                  <button className="small-btn" type="button" onClick={() => openGrants(u)}>授权</button>
-                  <button className="danger small-btn" type="button" onClick={() => deleteUser(u.id, u.username)} disabled={u.id === currentUser.id}>删除</button>
+                  {(canManageUsers || u.role === "user") && <button className="small-btn" type="button" onClick={() => openGrants(u)}>授权</button>}
+                  {canManageUsers && <button className="danger small-btn" type="button" onClick={() => deleteUser(u.id, u.username)} disabled={u.id === currentUser.id}>删除</button>}
                 </td>
               </tr>
             ))}
@@ -376,7 +382,7 @@ function UsersTab({ currentUser, agents, onChanged }: { currentUser: User; agent
               {agents.map((a) => (
                 <label key={a.id} className="check-row">
                   <input type="checkbox" checked={grantDraft.includes(a.id)} onChange={(e) => setGrantDraft(e.target.checked ? [...grantDraft, a.id] : grantDraft.filter((x) => x !== a.id))} />
-                  <span>{(a.alias || "").trim() || a.name} <code>{a.id}</code></span>
+                  <span>{(a.alias || "").trim() || a.name} <code>{a.id}</code>{a.deviceName ? <span className="tag">{a.deviceName}</span> : null}</span>
                   <span className="muted small">{a.kind} · {a.scope}{a.enabled ? "" : " · 已禁用"}</span>
                 </label>
               ))}
@@ -555,25 +561,33 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
   user: User; isAdmin: boolean; system: SystemSettings; preferences: Preferences;
   onUserUpdated: () => Promise<void>; onPreferences: (p: Preferences) => void; onSystemUpdated: (s: SystemSettings) => void;
 }) {
+  const isSuperadmin = user.role === "superadmin";
+  const isManager = isSuperadmin || user.role === "admin";
   const [tab, setTab] = useState("general");
   const [users, setUsers] = useState<User[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const loadAdmin = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!isManager) return;
     try {
-      const [u, a] = await Promise.all([api<{ users: User[] }>("/api/v1/users"), api<{ agents: Agent[] }>("/api/v1/admin/agents")]);
+      const [u, a] = await Promise.all([
+        api<{ users: User[] }>("/api/v1/users"),
+        isSuperadmin ? api<{ agents: Agent[] }>("/api/v1/admin/agents") : api<{ agents: Agent[] }>("/api/v1/agents/manage"),
+      ]);
       setUsers(u.users); setAgents(a.agents);
     } catch { /* ignore */ }
-  }, [isAdmin]);
+  }, [isManager, isSuperadmin]);
   useEffect(() => { void loadAdmin(); }, [loadAdmin]);
   const tabs = [
     { id: "general", label: "常规与个人" },
-    ...(!isAdmin ? [{ id: "agents", label: "智能体" }] : []),
+    ...(!isManager ? [{ id: "agents", label: "智能体" }] : []),
     { id: "friends", label: "好友与联系人" },
     { id: "providers", label: "大模型供应商" },
-    ...(isAdmin ? [
+    ...(isManager ? [
       { id: "users", label: "用户与权限" },
       { id: "agents", label: "智能体" },
+    ] : []),
+    ...(isSuperadmin ? [
+      { id: "federation", label: "设备互联" },
       { id: "tts", label: "语音模型" },
       { id: "channels", label: "渠道（微信/QQ）" },
       { id: "plugins", label: "插件" },
@@ -588,16 +602,17 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
         <a className="docs-link" href="/api/v1/openapi.json" target="_blank" rel="noreferrer">API 文档 (OpenAPI)</a>
       </nav>
       <div className="settings-content">
-        {tab === "general" && <GeneralTab user={user} system={system} preferences={preferences} isAdmin={isAdmin} onUserUpdated={onUserUpdated} onPreferences={onPreferences} />}
-        {tab === "agents" && <AgentsTab users={users} isAdmin={isAdmin} onChanged={async () => { if (isAdmin) await loadAdmin(); await onUserUpdated(); }} />}
+        {tab === "general" && <GeneralTab user={user} system={system} preferences={preferences} isAdmin={isSuperadmin} onUserUpdated={onUserUpdated} onPreferences={onPreferences} />}
+        {tab === "agents" && <AgentsTab users={users} isAdmin={isManager} isSuperadmin={isSuperadmin} onChanged={async () => { if (isManager) await loadAdmin(); await onUserUpdated(); }} />}
         {tab === "friends" && <FriendsTab />}
-        {tab === "providers" && <ProvidersTab isAdmin={isAdmin} />}
-        {tab === "users" && isAdmin && <UsersTab currentUser={user} agents={agents} onChanged={async () => { await loadAdmin(); await onUserUpdated(); }} />}
-        {tab === "tts" && isAdmin && <TtsAdminTab />}
-        {tab === "channels" && isAdmin && <ChannelsTab />}
-        {tab === "plugins" && isAdmin && <PluginsTab />}
-        {tab === "system" && isAdmin && <SystemTab system={system} onSaved={onSystemUpdated} />}
-        {tab === "audit" && isAdmin && <AuditTab />}
+        {tab === "providers" && <ProvidersTab isAdmin={isSuperadmin} />}
+        {tab === "users" && isManager && <UsersTab currentUser={user} agents={agents} canManageUsers={isSuperadmin} onChanged={async () => { await loadAdmin(); await onUserUpdated(); }} />}
+        {tab === "federation" && isSuperadmin && <FederationTab />}
+        {tab === "tts" && isSuperadmin && <TtsAdminTab />}
+        {tab === "channels" && isSuperadmin && <ChannelsTab />}
+        {tab === "plugins" && isSuperadmin && <PluginsTab />}
+        {tab === "system" && isSuperadmin && <SystemTab system={system} onSaved={onSystemUpdated} />}
+        {tab === "audit" && isSuperadmin && <AuditTab />}
       </div>
     </div>
   );

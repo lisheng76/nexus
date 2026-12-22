@@ -26,7 +26,7 @@ type ChatMessage = {
   createdAt: string;
 };
 type ChatSession = { id: string; title: string; agentId: string; agentName?: string; pinned?: boolean; archived?: boolean; shared?: boolean; shareToken?: string; createdAt: string; updatedAt: string; running?: boolean };
-type Agent = { id: string; name: string; alias?: string; description: string; kind: string; enabled: boolean };
+type Agent = { id: string; name: string; alias?: string; description: string; kind: string; enabled: boolean; deviceId?: string; deviceName?: string; remoteAgentId?: string };
 type Attachment = { id: string; name: string; mime: string; size: number; path: string };
 type WorkspaceFile = { name: string; path: string; size: number; mtimeMs?: number };
 type SlashItem = { id: string; kind: "agent" | "command"; label: string; hint: string; agentId?: string; command?: string };
@@ -640,7 +640,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
             value={selectedId ? (activeSession?.agentId || agentId) : agentId}
             options={
               agents.length
-                ? agents.map((a) => ({ value: a.id, label: agentLabelOf(a, a.id) }))
+                ? agents.map((a) => ({ value: a.id, label: agentLabelOf(a, a.id), group: a.deviceName ? `设备：${a.deviceName}` : "本机" }))
                 : [{ value: "", label: "无可用智能体" }]
             }
             onChange={(value) => { if (!value) return; if (selectedId) void switchAgent(value); else setAgentId(value); }}

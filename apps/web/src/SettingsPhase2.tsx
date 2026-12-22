@@ -11,11 +11,20 @@ export function FriendsTab() {
   const [contacts, setContacts] = useState<any[]>([]);
   const [q, setQ] = useState("");
   const [results, setResults] = useState<any[]>([]);
+  const [devices, setDevices] = useState<any[]>([]);
+  const [remoteDevice, setRemoteDevice] = useState("");
+  const [remoteQ, setRemoteQ] = useState("");
+  const [remoteResults, setRemoteResults] = useState<any[]>([]);
+  const [remoteInvite, setRemoteInvite] = useState("");
   const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
   const load = useCallback(async () => {
     try {
-      const [f, c] = await Promise.all([api<any>("/api/v1/friends"), api<any>("/api/v1/channel-contacts")]);
-      setData(f); setContacts(c.contacts || []);
+      const [f, c, d] = await Promise.all([
+        api<any>("/api/v1/friends"),
+        api<any>("/api/v1/channel-contacts"),
+        api<any>("/api/v1/federation/devices").catch(() => ({ devices: [] })),
+      ]);
+      setData(f); setContacts(c.contacts || []); setDevices(d.devices || []);
     } catch (e) { setErr(errMessage(e)); }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -29,12 +38,45 @@ export function FriendsTab() {
     catch (e) { setErr(errMessage(e)); }
   }
   async function respond(id: string, accept: boolean) {
-    try { await api(`/api/v1/friends/requests/${id}/respond`, { method: "POST", body: JSON.stringify({ accept }) }); await load(); }
+    try {
+      const req = [...(data.incoming || [])].find((r: any) => r.id === id);
+      const path = req?.remote ? `/api/v1/friends/remote/requests/${encodeURIComponent(id)}/respond` : `/api/v1/friends/requests/${id}/respond`;
+      await api(path, { method: "POST", body: JSON.stringify({ accept }) }); await load();
+    }
     catch (e) { setErr(errMessage(e)); }
   }
   async function removeFriend(userId: string, name: string) {
     if (!confirm(`删除好友 ${name}？`)) return;
-    try { await api(`/api/v1/friends/${userId}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMessage(e)); }
+    try { await api(`/api/v1/friends/${encodeURIComponent(userId)}`, { method: "DELETE" }); await load(); } catch (e) { setErr(errMessage(e)); }
+  }
+  async function searchRemote(e: React.FormEvent) {
+    e.preventDefault(); setErr(""); setMsg("");
+    if (!remoteDevice) { setErr("请先选择已连接设备"); return; }
+    try { setRemoteResults((await api<any>(`/api/v1/friends/remote/search?deviceId=${encodeURIComponent(remoteDevice)}&q=${encodeURIComponent(remoteQ)}`)).users || []); }
+    catch (e) { setErr(errMessage(e)); }
+  }
+  async function addRemoteFriend(u: any) {
+    setErr(""); setMsg("");
+    try {
+      await api("/api/v1/friends/remote/requests", { method: "POST", body: JSON.stringify({ deviceId: remoteDevice, userId: u.id, username: u.username, displayName: u.displayName }) });
+      setMsg("跨设备好友申请已发送"); await load();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  async function createRemoteInvite() {
+    setErr(""); setMsg("");
+    try {
+      const res = await api<any>("/api/v1/friends/remote/invites", { method: "POST", body: JSON.stringify({}) });
+      setRemoteInvite(res.invite?.invite || "");
+      setMsg(`跨设备好友邀请串：${res.invite?.invite || res.invite?.code}`);
+      await load();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  async function acceptRemoteInvite() {
+    const input = prompt("粘贴对方的跨设备好友邀请串");
+    if (!input) return;
+    setErr(""); setMsg("");
+    try { await api("/api/v1/friends/remote/invites/accept", { method: "POST", body: JSON.stringify({ invite: input.trim() }) }); setMsg("已通过邀请串添加跨设备好友"); await load(); }
+    catch (e) { setErr(errMessage(e)); }
   }
   async function createInvite() {
     try { const res = await api<any>("/api/v1/friends/invites", { method: "POST", body: JSON.stringify({}) }); setMsg(`邀请码：${res.invite.code}`); await load(); }
@@ -62,6 +104,43 @@ export function FriendsTab() {
           </tbody></table>
         )}
       </section>
+      <section className="card">
+        <h3>跨设备添加好友</h3>
+        <div className="inline-form wrap">
+          <select value={remoteDevice} onChange={(e) => setRemoteDevice(e.target.value)}>
+            <option value="">选择已连接设备</option>
+            {devices.map((d) => <option key={d.id} value={d.id}>{d.name || d.id}{d.online ? "" : "（离线）"}</option>)}
+          </select>
+          <button type="button" onClick={createRemoteInvite}>生成跨设备邀请串</button>
+          <button type="button" onClick={acceptRemoteInvite}>使用跨设备邀请串</button>
+        </div>
+        <form className="inline-form wrap" onSubmit={searchRemote}>
+          <input value={remoteQ} onChange={(e) => setRemoteQ(e.target.value)} placeholder="在该设备搜索用户名或显示名称" />
+          <button className="primary" type="submit">跨设备搜索</button>
+        </form>
+        {remoteInvite && <div className="banner ok">邀请串：<code>{remoteInvite}</code></div>}
+        {remoteResults.length > 0 && (
+          <table className="table"><tbody>
+            {remoteResults.map((u: any) => (
+              <tr key={`${u.deviceId}:${u.id}`}>
+                <td>{u.displayName} <span className="muted small">@{u.username}</span> <span className="tag">{u.deviceName || u.deviceId}</span></td>
+                <td>{u.friend ? <span className="tag">已是好友</span> : <button className="small-btn" type="button" onClick={() => void addRemoteFriend(u)}>加好友</button>}</td>
+              </tr>
+            ))}
+          </tbody></table>
+        )}
+        {(data.incoming || []).some((r: any) => r.remote) && (
+          <div style={{ marginTop: 8 }}>
+            <h4>跨设备好友申请</h4>
+            <table className="table"><tbody>
+              {data.incoming.filter((r: any) => r.remote).map((r: any) => (
+                <tr key={r.id}><td>{r.fromUser?.displayName} <span className="muted small">@{r.fromUser?.username}</span> <span className="tag">{r.deviceName || r.deviceId}</span></td>
+                  <td className="actions"><button className="primary small-btn" type="button" onClick={() => respond(r.id, true)}>接受</button><button className="small-btn" type="button" onClick={() => respond(r.id, false)}>拒绝</button></td></tr>
+              ))}
+            </tbody></table>
+          </div>
+        )}
+      </section>
       {data.incoming.length > 0 && (
         <section className="card">
           <h3>收到的好友申请</h3>
@@ -78,7 +157,7 @@ export function FriendsTab() {
         <table className="table">
           <thead><tr><th>好友</th><th>用户名</th><th></th></tr></thead>
           <tbody>
-            {data.friends.map((u: any) => <tr key={u.id}><td>{u.displayName}</td><td className="muted">@{u.username}</td><td><button className="danger small-btn" type="button" onClick={() => removeFriend(u.id, u.username)}>删除</button></td></tr>)}
+            {data.friends.map((u: any) => <tr key={u.id}><td>{u.displayName}{u.remote && <span className="tag">{u.deviceName || u.deviceId}</span>}</td><td className="muted">@{u.username}</td><td><button className="danger small-btn" type="button" onClick={() => removeFriend(u.id, u.username)}>删除</button></td></tr>)}
             {!data.friends.length && <tr><td colSpan={3} className="muted">暂无好友</td></tr>}
           </tbody>
         </table>

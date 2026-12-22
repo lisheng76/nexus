@@ -116,9 +116,9 @@ export class AuthService extends Service {
     const displayName = input.displayName === undefined || input.displayName === null || input.displayName === ""
       ? username
       : asString(input.displayName, "displayName", { max: 80 });
-    const role: Role = input.role === "superadmin" ? "superadmin" : "user";
-    if (input.role !== undefined && input.role !== "user" && input.role !== "superadmin") {
-      throw new HttpError(400, "VALIDATION_ERROR", "role must be user or superadmin");
+    const role: Role = input.role === "superadmin" ? "superadmin" : input.role === "admin" ? "admin" : "user";
+    if (input.role !== undefined && input.role !== "user" && input.role !== "superadmin" && input.role !== "admin") {
+      throw new HttpError(400, "VALIDATION_ERROR", "role must be user, admin or superadmin");
     }
     const status: UserStatus = input.status === "disabled" ? "disabled" : "active";
     const dup = this.db.get<any>("SELECT id FROM users WHERE username = ? COLLATE NOCASE", username);
@@ -163,7 +163,7 @@ export class AuthService extends Service {
       params.push(asString(patch.displayName, "displayName", { max: 80 }) || row.username);
     }
     if (patch.role !== undefined) {
-      if (patch.role !== "user" && patch.role !== "superadmin") throw new HttpError(400, "VALIDATION_ERROR", "role must be user or superadmin");
+      if (patch.role !== "user" && patch.role !== "superadmin" && patch.role !== "admin") throw new HttpError(400, "VALIDATION_ERROR", "role must be user, admin or superadmin");
       if (id === actor.id && patch.role !== "superadmin") throw new HttpError(400, "CANNOT_DEMOTE_SELF", "You cannot demote yourself");
       if (patch.role !== "superadmin" && row.role === "superadmin") {
         const count = this.db.get<any>("SELECT COUNT(*) AS c FROM users WHERE role = 'superadmin' AND status = 'active'");
@@ -240,9 +240,14 @@ export class AuthService extends Service {
     if (!target) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
     if (!Array.isArray(agentIds)) throw new HttpError(400, "VALIDATION_ERROR", "agentIds must be an array");
     const ids = Array.from(new Set(agentIds.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())));
+    if (actor.role === "admin" && target.role !== "user") throw new HttpError(403, "FORBIDDEN", "管理员只能给普通用户授权智能体");
+    const rbac = (this.ctx as any).get?.("rbac") as { canUseAgent?: (user: UserPublic, agentId: string) => boolean } | undefined;
     for (const agentId of ids) {
       const exists = this.db.get<any>("SELECT id FROM agents WHERE id = ?", agentId);
       if (!exists) throw new HttpError(400, "UNKNOWN_AGENT", `Unknown agent: ${agentId}`);
+      if (actor.role === "admin" && rbac?.canUseAgent && !rbac.canUseAgent(actor, agentId)) {
+        throw new HttpError(403, "AGENT_FORBIDDEN", `管理员只能授权自己可用的智能体：${agentId}`);
+      }
     }
     const now = nowIso();
     this.db.transaction(() => {
@@ -359,6 +364,12 @@ export class AuthService extends Service {
     return user;
   }
 
+  async requireManager(rc: RouteContext): Promise<UserPublic> {
+    const user = await this.requireUser(rc);
+    if (user.role !== "superadmin" && user.role !== "admin") throw new HttpError(403, "FORBIDDEN", "Admin role required");
+    return user;
+  }
+
   listApiTokens(userId: string): ApiTokenPublic[] {
     return this.db.all<any>("SELECT * FROM api_tokens WHERE user_id = ? ORDER BY created_at DESC", userId).map((r) => ({
       id: String(r.id),
@@ -472,7 +483,7 @@ export class AuthService extends Service {
     });
 
     http.get("/api/v1/users", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       rc.sendJson(200, { users: this.listUsers() });
     });
 
@@ -502,14 +513,14 @@ export class AuthService extends Service {
     });
 
     http.get("/api/v1/users/:id/agents", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const target = this.getUserWithGrants(rc.params.id);
       if (!target) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
       rc.sendJson(200, { userId: target.id, agentIds: target.agentIds });
     });
 
     http.put("/api/v1/users/:id/agents", async (rc) => {
-      const actor = await this.requireAdmin(rc);
+      const actor = await this.requireManager(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const agentIds = this.setUserAgents(rc.params.id, body.agentIds, actor);

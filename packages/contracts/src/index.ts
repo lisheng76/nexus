@@ -1,4 +1,4 @@
-export type Role = "superadmin" | "user";
+export type Role = "superadmin" | "admin" | "user";
 export type UserStatus = "active" | "disabled";
 export type ResourceScope = "system" | "user";
 export type AgentKind = "local" | "remote";
@@ -48,6 +48,9 @@ export interface AgentDefinition {
   config: Record<string, unknown>;
   /** Per-user display alias resolved by user-scoped endpoints (e.g. GET /api/v1/agents). */
   alias?: string;
+  deviceId?: string;
+  deviceName?: string;
+  remoteAgentId?: string;
   createdAt: string;
   updatedAt: string;
 }

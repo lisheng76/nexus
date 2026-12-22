@@ -1,6 +1,6 @@
 {
   "name": "@nexus/gateway",
-  "version": "1.5.5",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "main": "./src/main.ts",
@@ -20,6 +20,7 @@
     "@nexus/plugin-auth-users": "workspace:*",
     "@nexus/plugin-channels": "workspace:*",
     "@nexus/plugin-chat": "workspace:*",
+    "@nexus/plugin-federation": "workspace:*",
     "@nexus/plugin-files": "workspace:*",
     "@nexus/plugin-friends": "workspace:*",
     "@nexus/plugin-group-chat": "workspace:*",

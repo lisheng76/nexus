@@ -84,9 +84,66 @@ export class FriendsService extends Service {
     http.delete("/api/v1/friends/:userId", async (rc) => {
       const user = await this.requireUser(rc);
       const targetId = rc.params.userId;
+      if (targetId.startsWith("remote:")) {
+        const fed = (this.ctx as any).get?.("federation");
+        if (!fed) throw new HttpError(503, "FEDERATION_UNAVAILABLE", "Device federation unavailable");
+        await fed.removeRemoteFriend(user, targetId);
+        rc.sendNoContent();
+        return;
+      }
       this.db.run("DELETE FROM friendships WHERE (user_id = ? AND friend_user_id = ?) OR (user_id = ? AND friend_user_id = ?)", user.id, targetId, targetId, user.id);
       this.audit?.log(user, "friend.remove", "user", targetId);
       rc.sendNoContent();
+    });
+    http.get("/api/v1/friends/remote/search", async (rc) => {
+      const user = await this.requireUser(rc);
+      const deviceId = String(rc.query.get("deviceId") || "").trim();
+      const q = String(rc.query.get("q") || "").trim();
+      if (!deviceId) throw new HttpError(400, "VALIDATION_ERROR", "deviceId is required");
+      const fed = (this.ctx as any).get?.("federation");
+      if (!fed) throw new HttpError(503, "FEDERATION_UNAVAILABLE", "Device federation unavailable");
+      rc.sendJson(200, { users: await fed.searchRemoteUsers(deviceId, q), self: user });
+    });
+    http.post("/api/v1/friends/remote/requests", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const fed = (this.ctx as any).get?.("federation");
+      if (!fed) throw new HttpError(503, "FEDERATION_UNAVAILABLE", "Device federation unavailable");
+      const request = await fed.sendRemoteFriendRequest(user, {
+        deviceId: String(body.deviceId || ""), userId: String(body.userId || ""), username: typeof body.username === "string" ? body.username : undefined,
+        displayName: typeof body.displayName === "string" ? body.displayName : undefined, message: typeof body.message === "string" ? body.message : undefined,
+      });
+      rc.sendJson(201, { request });
+    });
+    http.post("/api/v1/friends/remote/requests/:id/respond", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body) || typeof body.accept !== "boolean") throw new HttpError(400, "VALIDATION_ERROR", "accept boolean required");
+      const fed = (this.ctx as any).get?.("federation");
+      if (!fed) throw new HttpError(503, "FEDERATION_UNAVAILABLE", "Device federation unavailable");
+      const request = await fed.respondRemoteFriendRequest(user, rc.params.id, body.accept);
+      rc.sendJson(200, { request });
+    });
+    http.post("/api/v1/friends/remote/invites", async (rc) => {
+      const user = await this.requireUser(rc);
+      const fed = (this.ctx as any).get?.("federation");
+      if (!fed) throw new HttpError(503, "FEDERATION_UNAVAILABLE", "Device federation unavailable");
+      rc.sendJson(201, { invite: fed.createRemoteFriendInvite(user) });
+    });
+    http.get("/api/v1/friends/remote/invites", async (rc) => {
+      const user = await this.requireUser(rc);
+      const fed = (this.ctx as any).get?.("federation");
+      if (!fed) throw new HttpError(503, "FEDERATION_UNAVAILABLE", "Device federation unavailable");
+      rc.sendJson(200, { invites: fed.listRemoteFriendInvites(user) });
+    });
+    http.post("/api/v1/friends/remote/invites/accept", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body) || typeof body.invite !== "string") throw new HttpError(400, "VALIDATION_ERROR", "invite string required");
+      const fed = (this.ctx as any).get?.("federation");
+      if (!fed) throw new HttpError(503, "FEDERATION_UNAVAILABLE", "Device federation unavailable");
+      rc.sendJson(200, await fed.acceptRemoteFriendInvite(user, body.invite));
     });
     http.post("/api/v1/friends/invites", async (rc) => {
       const user = await this.requireUser(rc);
@@ -178,7 +235,22 @@ export class FriendsService extends Service {
     const invites = this.db.all<any>("SELECT * FROM invite_links WHERE owner_user_id = ? ORDER BY created_at DESC", userId).map((r) => ({
       id: r.id, code: r.code, maxUses: r.max_uses, uses: r.uses, expiresAt: r.expires_at, createdAt: r.created_at,
     }));
-    return { friends: friendRows.map(sanitizeUser), incoming, outgoing, invites };
+    const fed = (this.ctx as any).get?.("federation") as {
+      listRemoteFriends?: () => any[];
+      listRemoteFriendRequests?: () => { incoming: any[]; outgoing: any[] };
+      listRemoteFriendInvites?: (actor: UserPublic) => any[];
+    } | undefined;
+    const actor = this.userPublic(userId);
+    const remoteFriends = fed?.listRemoteFriends ? fed.listRemoteFriends() : [];
+    const remoteReqs = fed?.listRemoteFriendRequests ? fed.listRemoteFriendRequests() : { incoming: [], outgoing: [] };
+    const remoteInvites = fed?.listRemoteFriendInvites && actor ? fed.listRemoteFriendInvites(actor) : [];
+    return {
+      friends: [...friendRows.map(sanitizeUser), ...remoteFriends],
+      incoming: [...incoming, ...remoteReqs.incoming],
+      outgoing: [...outgoing, ...remoteReqs.outgoing],
+      invites,
+      remoteInvites,
+    };
   }
 }
 

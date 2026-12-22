@@ -44,7 +44,14 @@ export class RbacService extends Service {
       const user = await (ctx.auth as AuthLike).requireUser(rc);
       const agents = this.availableAgents(user).map((a) => {
         const row = this.db.get<any>("SELECT alias FROM user_agent_settings WHERE user_id = ? AND agent_id = ?", user.id, a.id);
-        return { ...a, alias: String(row?.alias || "") };
+        const deviceId = typeof a.config?.federationDeviceId === "string" ? a.config.federationDeviceId : "";
+        const remoteAgentId = typeof a.config?.federationAgentId === "string" ? a.config.federationAgentId : "";
+        let deviceName = "";
+        if (deviceId) {
+          const dev = this.db.get<any>("SELECT name FROM devices WHERE id = ?", deviceId);
+          deviceName = String(dev?.name || deviceId);
+        }
+        return { ...a, alias: String(row?.alias || ""), ...(deviceId ? { deviceId, deviceName, remoteAgentId } : {}) };
       });
       rc.sendJson(200, { agents });
     });
@@ -60,9 +67,15 @@ export class RbacService extends Service {
 
   canUseAgent(user: UserPublic, agentId: string): boolean {
     if (user.role === "superadmin") return true;
-    const row = this.db.get<any>("SELECT id, enabled, scope, owner_user_id FROM agents WHERE id = ?", agentId);
+    const row = this.db.get<any>("SELECT id, enabled, scope, owner_user_id, config_json FROM agents WHERE id = ?", agentId);
     if (!row || Number(row.enabled) === 0) return false;
     if (row.scope === "user" && row.owner_user_id === user.id) return true;
+    let isFederationProxy = false;
+    try {
+      const cfg = JSON.parse(String(row.config_json || "{}"));
+      isFederationProxy = typeof cfg?.federationDeviceId === "string" && !!cfg.federationDeviceId;
+    } catch { /* ignore */ }
+    if (user.role === "admin" && !isFederationProxy) return true;
     const grant = this.db.get<any>("SELECT 1 AS ok FROM agent_grants WHERE user_id = ? AND agent_id = ?", user.id, agentId);
     return !!grant;
   }

@@ -146,6 +146,12 @@ export class AgentsService extends Service {
     http.get("/api/v1/friends/:userId/agents", async (rc) => {
       const actor = await ((this.ctx as any).auth as AuthLike).requireUser(rc);
       const friendId = rc.params.userId;
+      if (friendId.startsWith("remote:")) {
+        const fed = (this.ctx as any).get?.("federation");
+        if (!fed) throw new HttpError(503, "FEDERATION_UNAVAILABLE", "Device federation unavailable");
+        rc.sendJson(200, await fed.getRemoteFriendAgents(actor, friendId));
+        return;
+      }
       const isFriend = !!this.db.get<any>("SELECT 1 AS ok FROM friendships WHERE user_id = ? AND friend_user_id = ?", actor.id, friendId);
       if (!isFriend) throw new HttpError(403, "NOT_FRIENDS", "只能查看好友的智能体");
       const friend = this.auth.getUser(friendId);
@@ -332,9 +338,15 @@ export class AgentsService extends Service {
   }
 
   private publicManagedAgent(agent: AgentDefinition, actor: UserPublic) {
-    const isAdmin = actor.role === "superadmin";
+    const isSuper = actor.role === "superadmin";
+    const isAdminRole = actor.role === "admin";
     const settings = this.getUserAgentSettings(actor.id, agent.id);
     const own = agent.scope === "user" && agent.ownerUserId === actor.id;
+    const deviceId = typeof agent.config?.federationDeviceId === "string" ? agent.config.federationDeviceId : "";
+    const remoteAgentId = typeof agent.config?.federationAgentId === "string" ? agent.config.federationAgentId : "";
+    const isProxy = !!deviceId;
+    const dev = deviceId ? this.db.get<any>("SELECT name FROM devices WHERE id = ?", deviceId) : null;
+    const canEditLocal = isSuper || (isAdminRole && !isProxy) || own;
     return {
       id: agent.id,
       name: agent.name,
@@ -345,11 +357,12 @@ export class AgentsService extends Service {
       enabled: agent.enabled,
       updatedAt: agent.updatedAt,
       own,
-      canEdit: isAdmin || own,
-      canDelete: isAdmin || own,
-      ...(isAdmin || own ? { config: agent.config } : {}),
+      canEdit: canEditLocal,
+      canDelete: canEditLocal,
+      ...(canEditLocal ? { config: agent.config } : {}),
       alias: settings.alias,
       settings,
+      ...(isProxy ? { deviceId, deviceName: String(dev?.name || deviceId), remoteAgentId } : {}),
       defaults: {
         llmProviderId: typeof agent.config.llmProviderId === "string" ? agent.config.llmProviderId : "",
         llmModel: typeof agent.config.llmModel === "string" ? agent.config.llmModel : "",
@@ -357,13 +370,18 @@ export class AgentsService extends Service {
     };
   }
 
-  /** Agents visible in the management UI: admins see all; users see granted agents + own personal agents. */
+  /** Agents visible in the management UI: superadmin sees all; admins see all local + granted remote; users see granted + own. */
   listManagedAgents(actor: UserPublic): any[] {
     this.seedBuiltins();
-    const isAdmin = actor.role === "superadmin";
     const seen = new Map<string, AgentDefinition>();
-    if (isAdmin) {
+    if (actor.role === "superadmin") {
       for (const a of this.listAll()) seen.set(a.id, a);
+    } else if (actor.role === "admin") {
+      for (const a of this.listAll()) {
+        const isProxy = typeof a.config?.federationDeviceId === "string" && !!a.config.federationDeviceId;
+        if (!isProxy) seen.set(a.id, a);
+      }
+      for (const a of this.rbac.availableAgents(actor)) seen.set(a.id, a);
     } else {
       for (const a of this.rbac.availableAgents(actor)) seen.set(a.id, a);
       for (const r of this.db.all<any>("SELECT * FROM agents WHERE scope = 'user' AND owner_user_id = ?", actor.id)) {
@@ -375,34 +393,44 @@ export class AgentsService extends Service {
   }
 
   private manageCreate(actor: UserPublic, body: Record<string, unknown>): AgentDefinition {
-    const input = actor.role === "superadmin"
-      ? body
-      : { ...body, scope: "user", ownerUserId: actor.id };
-    return this.create(input, actor);
+    if (actor.role === "superadmin") return this.create(body, actor);
+    if (actor.role === "admin") {
+      const scope = body.scope === "user" ? "user" : "system";
+      const input = scope === "user" ? { ...body, scope, ownerUserId: actor.id } : { ...body, scope: "system", ownerUserId: undefined };
+      return this.create(input, actor);
+    }
+    return this.create({ ...body, scope: "user", ownerUserId: actor.id }, actor);
   }
 
   private manageUpdate(actor: UserPublic, id: string, body: Record<string, unknown>): AgentDefinition {
     const existing = this.getAgent(id);
     if (!existing) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
-    const isAdmin = actor.role === "superadmin";
+    const isSuper = actor.role === "superadmin";
+    const isProxy = typeof existing.config?.federationDeviceId === "string" && !!existing.config.federationDeviceId;
     const own = existing.scope === "user" && existing.ownerUserId === actor.id;
-    if (!isAdmin && !own) {
-      throw new HttpError(403, "AGENT_FORBIDDEN", "普通用户只能修改自己添加的智能体；共享智能体请在个人设置中调整");
+    if (!isSuper) {
+      if (isProxy) throw new HttpError(403, "AGENT_FORBIDDEN", "只有超级管理员可以管理跨设备智能体");
+      if (actor.role === "admin") return this.update(id, body, actor);
+      if (!own) throw new HttpError(403, "AGENT_FORBIDDEN", "普通用户只能修改自己添加的智能体；共享智能体请在个人设置中调整");
+      const patch: Record<string, unknown> = {};
+      for (const key of ["name", "description", "kind", "enabled", "config"]) {
+        if (body[key] !== undefined) patch[key] = body[key];
+      }
+      return this.update(id, patch, actor);
     }
-    if (isAdmin) return this.update(id, body, actor);
-    const patch: Record<string, unknown> = {};
-    for (const key of ["name", "description", "kind", "enabled", "config"]) {
-      if (body[key] !== undefined) patch[key] = body[key];
-    }
-    return this.update(id, patch, actor);
+    return this.update(id, body, actor);
   }
 
   private manageDelete(actor: UserPublic, id: string): void {
     const existing = this.getAgent(id);
     if (!existing) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
-    const isAdmin = actor.role === "superadmin";
+    const isSuper = actor.role === "superadmin";
+    const isProxy = typeof existing.config?.federationDeviceId === "string" && !!existing.config.federationDeviceId;
     const own = existing.scope === "user" && existing.ownerUserId === actor.id;
-    if (!isAdmin && !own) throw new HttpError(403, "AGENT_FORBIDDEN", "普通用户只能删除自己添加的智能体");
+    if (!isSuper) {
+      if (isProxy) throw new HttpError(403, "AGENT_FORBIDDEN", "只有超级管理员可以管理跨设备智能体");
+      if (actor.role !== "admin" && !own) throw new HttpError(403, "AGENT_FORBIDDEN", "普通用户只能删除自己添加的智能体");
+    }
     this.delete(id);
   }
 
@@ -612,6 +640,15 @@ export class AgentsService extends Service {
   private validateRemoteConfig(config: Record<string, unknown>, actor?: UserPublic | null): void {
     const rawAgent = typeof config.remoteAgentId === "string" ? config.remoteAgentId.trim() : "";
     const rawUser = typeof config.remoteUserId === "string" ? config.remoteUserId.trim() : "";
+    const rawDevice = typeof config.remoteDeviceId === "string" ? config.remoteDeviceId.trim() : "";
+    if (rawDevice) {
+      if (!rawAgent || !rawUser) throw new HttpError(400, "VALIDATION_ERROR", "remoteDeviceId, remoteUserId and remoteAgentId must be provided together");
+      if (actor) {
+        const isRemoteFriend = !!this.db.get<any>("SELECT 1 AS ok FROM remote_friends WHERE device_id = ? AND user_id = ?", rawDevice, rawUser);
+        if (!isRemoteFriend) throw new HttpError(400, "NOT_FRIENDS", "只能选择好友的智能体");
+      }
+      return;
+    }
     if (!rawAgent && !rawUser) return;
     if (!rawAgent || !rawUser) throw new HttpError(400, "VALIDATION_ERROR", "remoteUserId and remoteAgentId must be provided together");
     if (actor) {
@@ -636,6 +673,15 @@ export class AgentsService extends Service {
       baseCfg.llmModel = userSettings.llmModel;
     }
     const customInstruction = userSettings?.customInstruction?.trim() || "";
+    const fed = (this.ctx as any).get?.("federation") as { runRemoteAgentById?: (deviceId: string, agentId: string, input: AgentRunInput, customInstruction?: string) => Promise<AgentRunResult> } | undefined;
+    if (baseCfg.federationDeviceId && baseCfg.federationAgentId) {
+      if (!fed?.runRemoteAgentById) return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: "设备互联服务不可用" };
+      return await fed.runRemoteAgentById(String(baseCfg.federationDeviceId), String(baseCfg.federationAgentId), input, customInstruction);
+    }
+    if (baseCfg.remoteDeviceId && baseCfg.remoteAgentId) {
+      if (!fed?.runRemoteAgentById) return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: "设备互联服务不可用" };
+      return await fed.runRemoteAgentById(String(baseCfg.remoteDeviceId), String(baseCfg.remoteAgentId), input, customInstruction);
+    }
     let effective: AgentDefinition = { ...agent, config: baseCfg };
     let depth = 0;
     const seen = new Set<string>([agent.id]);

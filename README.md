@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.5.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,14 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.0 — 2026-12-22
+- 新增 `apps/relay`（WebSocket/HTTP 轻量中继，不持久化内容；默认 `http://82.157.11.229:40963/` 可配置）与「设备互联」设置页，支持设备 Token 查看/重置/吊销、手动地址+Token/邀请串直连
+- 多台 Nexus 同中继自动发现互联，设备间签名鉴权与端到端加密转发；中继断网后支持局域网发现、直连缓存和手动 Token 直连
+- 新增三级角色（超级管理员/管理员/普通用户）；超级管理员按“先选设备、再选智能体”管理所有连入设备智能体，支持增删改、启停、默认模型、别名、单聊/群聊流式调用
+- 跨设备单聊/群聊文件双向同步与冲突副本保留；远程设备离线/不可用时明确报错
+- 保留并扩展好友功能：支持跨设备邀请串与“先选设备再搜索用户”好友请求、双向同步、离线重试，可绑定跨设备好友的智能体作为远程 Agent
+- 新增集成测试 `phase20` 覆盖中继发现、远程管理、远程执行与文件同步、断中继直连、手动 Token、角色授权和跨设备好友
 
 ### v1.5.5 — 2026-12-22
 - 群聊运行中时，群聊名称旁显示与单聊一致的蓝色闪烁运行灯；运行结束后自动消失

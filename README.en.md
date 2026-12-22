@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.5.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.6.0 — 2026-12-22
+- Added `apps/relay` (lightweight WebSocket/HTTP relay, no content persistence; default `http://82.157.11.229:40963/`, configurable) and a "Device Federation" settings page with device token view/reset/revoke and manual address+token/invite direct connect
+- Nexus devices on the same relay auto-discover and interconnect with device signatures and end-to-end encrypted forwarding; LAN discovery, cached direct links and manual-token direct connections keep working when the relay is offline
+- Added three-tier roles (superadmin / admin / user); superadmin manages agents across all connected devices by selecting device first, with create/edit/delete/toggle/default model/alias and streaming single/group calls
+- Bidirectional file sync for cross-device single/group chats with conflict copies; clear errors when a remote device is offline
+- Kept and extended friends: cross-device invite strings and "select device then search users" friend requests, two-way sync/offline retry, and binding remote agents to cross-device friends
+- Added integration test `phase20` covering relay discovery, remote management, remote runs and file sync, relay-offline direct connections, manual token, role grants and cross-device friends
 
 ### v1.5.5 — 2026-12-22
 - While a group chat is running, a blinking blue running indicator is shown next to the group name (same as direct chat); it disappears when the run ends

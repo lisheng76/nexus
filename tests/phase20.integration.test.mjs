@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import net from "node:net";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(__dirname, "..");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function freePort() {
+  return await new Promise((resolvePort, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const port = srv.address().port;
+      srv.close(() => resolvePort(port));
+    });
+  });
+}
+async function waitFor(url, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+      last = new Error(`HTTP ${res.status}`);
+    } catch (e) { last = e; }
+    await sleep(200);
+  }
+  throw last || new Error("timeout");
+}
+async function waitUntil(fn, timeoutMs = 15000, label = "condition") {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (e) { lastError = e; }
+    await sleep(200);
+  }
+  throw new Error(`${label} timeout${lastError ? `: ${lastError}` : ""}`);
+}
+function makeClient(base) {
+  let cookie = "";
+  return {
+    async api(method, path, body) {
+      const headers = { "content-type": "application/json" };
+      if (cookie) headers.cookie = cookie;
+      const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      const sc = res.headers.get("set-cookie");
+      if (sc) cookie = sc.split(";")[0];
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+      return { status: res.status, data };
+    },
+  };
+}
+
+test("Federation: relay discovery, remote agents/files, P2P fallback, manual token, roles and remote friends", async (t) => {
+  const relayPort = await freePort();
+  const portA = await freePort();
+  const portB = await freePort();
+  const portC = await freePort();
+  const relayUrl = `http://127.0.0.1:${relayPort}/`;
+  const baseA = `http://127.0.0.1:${portA}`;
+  const baseB = `http://127.0.0.1:${portB}`;
+  const baseC = `http://127.0.0.1:${portC}`;
+  const dirs = [];
+  const children = [];
+  t.after(async () => {
+    for (const child of children) { try { child.kill(); } catch { /* ignore */ } }
+    await sleep(300);
+    for (const dir of dirs) { try { await rm(dir, { recursive: true, force: true }); } catch { /* ignore */ } }
+  });
+
+  const relay = spawn(process.execPath, ["--import", "tsx", "apps/relay/src/main.ts"], {
+    cwd: repoRoot,
+    env: { ...process.env, RELAY_PORT: String(relayPort), RELAY_HOST: "127.0.0.1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  children.push(relay);
+  await waitFor(`http://127.0.0.1:${relayPort}/health`);
+
+  async function startNexus(port, relayEndpoint, discoveryPort, password = "admin12345") {
+    const dataDir = await mkdtemp(join(tmpdir(), "nexus-phase20-"));
+    dirs.push(dataDir);
+    const child = spawn(process.execPath, ["--import", "tsx", "apps/gateway/src/main.ts"], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        NEXUS_PORT: String(port), NEXUS_HOST: "127.0.0.1", NEXUS_DATA_DIR: dataDir,
+        NEXUS_ADMIN_USER: "admin", NEXUS_ADMIN_PASSWORD: password, NEXUS_RESTART_DISABLED: "1",
+        NEXUS_RELAY_URL: relayEndpoint, NEXUS_PUBLIC_URL: `http://127.0.0.1:${port}`,
+        NEXUS_DISCOVERY_PORT: String(discoveryPort),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.push(child);
+    await waitFor(`http://127.0.0.1:${port}/api/v1/health`);
+    return { child, dataDir };
+  }
+
+  await startNexus(portA, relayUrl, 41101);
+  await startNexus(portB, relayUrl, 41102);
+  const a = makeClient(baseA), b = makeClient(baseB);
+  assert.equal((await a.api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+  assert.equal((await b.api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+
+  const infoA = (await a.api("GET", "/api/v1/federation/info")).data.device;
+  const infoB = (await b.api("GET", "/api/v1/federation/info")).data.device;
+  assert.ok(infoA.id && infoB.id && infoA.id !== infoB.id);
+  assert.ok(infoA.token.startsWith("nxdev_"));
+  assert.ok(infoA.invite.startsWith("nexus-device:"));
+
+  // Relay discovery + automatic proxy sync.
+  await waitUntil(async () => {
+    const list = (await a.api("GET", "/api/v1/federation/devices")).data.devices || [];
+    return list.some((d) => d.id === infoB.id && d.online);
+  }, 15000, "relay discovery");
+  const proxyEcho = `federation:${infoB.id}:echo`;
+  await waitUntil(async () => {
+    const agents = (await a.api("GET", "/api/v1/agents")).data.agents || [];
+    return agents.some((x) => x.id === proxyEcho && x.deviceId === infoB.id);
+  }, 15000, "proxy agent sync");
+
+  // Remote management (create / patch / delete) through superadmin.
+  const remoteCreate = await a.api("POST", `/api/v1/federation/devices/${infoB.id}/agents`, {
+    name: "Remote Writer", description: "writes a file", kind: "local", scope: "system", enabled: true,
+    config: { adapter: "echo" },
+  });
+  assert.equal(remoteCreate.status, 201, JSON.stringify(remoteCreate.data));
+  const remoteWriterId = remoteCreate.data.agent.id;
+  assert.equal((await b.api("GET", "/api/v1/admin/agents")).data.agents.some((x) => x.id === remoteWriterId), true);
+  const remotePatch = await a.api("PATCH", `/api/v1/federation/devices/${infoB.id}/agents/${remoteWriterId}`, { name: "Remote Writer 2", enabled: false });
+  assert.equal(remotePatch.status, 200);
+  assert.equal(remotePatch.data.agent.enabled, false);
+  const remoteDelete = await a.api("DELETE", `/api/v1/federation/devices/${infoB.id}/agents/${remoteWriterId}`);
+  assert.equal(remoteDelete.status, 204);
+  assert.equal((await b.api("GET", "/api/v1/admin/agents")).data.agents.some((x) => x.id === remoteWriterId), false);
+
+  // Create a local writer agent on B via federation, run from A and verify generated file syncs back.
+  const marker = "REMOTE_GENERATED_FILE_OK";
+  const writerScript = join(dirs[1] || dirs[0], "writer-agent.mjs");
+  // The B gateway workspace is also reachable; create the script in the B data dir so B's Node can run it.
+  const bDataDir = dirs[1];
+  const scriptPath = join(bDataDir, "writer-agent.mjs");
+  await writeFile(scriptPath, `import { writeFileSync } from "node:fs"; writeFileSync("remote-generated.txt", ${JSON.stringify(marker)}); console.log("WROTE_REMOTE_AGENT");\n`, "utf8");
+  const writerCreate = await a.api("POST", `/api/v1/federation/devices/${infoB.id}/agents`, {
+    id: "remote-file-writer", name: "Remote File Writer", description: "", kind: "local", scope: "system", enabled: true,
+    config: { adapter: "generic", command: process.execPath, args: [scriptPath], promptVia: "stdin", inputFormat: "text" },
+  });
+  assert.equal(writerCreate.status, 201, JSON.stringify(writerCreate.data));
+  const writerProxyId = `federation:${infoB.id}:remote-file-writer`;
+  await waitUntil(async () => (await a.api("GET", "/api/v1/agents")).data.agents.some((x) => x.id === writerProxyId), 10000, "writer proxy sync");
+
+  // Local workspace context file should also reach remote agent through sync.
+  assert.equal((await a.api("POST", "/api/v1/files/write", { path: "local-context.txt", content: "LOCAL_CONTEXT_SYNC_OK" })).status, 200);
+  const chat = await a.api("POST", "/api/v1/chat/sessions", { agentId: proxyEcho, title: "远程测试" });
+  assert.equal(chat.status, 201, JSON.stringify(chat.data));
+  const sid = chat.data.session.id;
+  assert.equal((await a.api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "hello remote", contextFiles: ["local-context.txt"] })).status, 201);
+  let detail;
+  for (let i = 0; i < 80; i++) {
+    detail = (await a.api("GET", `/api/v1/chat/sessions/${sid}`)).data;
+    const assistant = detail.messages.find((m) => m.role === "assistant");
+    if (assistant && assistant.status === "done") break;
+    await sleep(150);
+  }
+  const assistantText = (detail.messages.find((m) => m.role === "assistant")?.content || []).map((x) => x.text || "").join("\n");
+  assert.ok(assistantText.includes("Echo: hello remote"), assistantText);
+  assert.ok(assistantText.includes("LOCAL_CONTEXT_SYNC_OK"), `remote agent should receive synced workspace context: ${assistantText}`);
+
+  // Run the file-writing remote agent and verify generated file arrives in A workspace.
+  const writerSession = await a.api("POST", "/api/v1/chat/sessions", { agentId: writerProxyId, title: "远程生成文件" });
+  assert.equal(writerSession.status, 201);
+  const wsid = writerSession.data.session.id;
+  assert.equal((await a.api("POST", `/api/v1/chat/sessions/${wsid}/messages`, { content: "write file" })).status, 201);
+  for (let i = 0; i < 100; i++) {
+    const d = (await a.api("GET", `/api/v1/chat/sessions/${wsid}`)).data;
+    const assistant = d.messages.find((m) => m.role === "assistant");
+    if (assistant && assistant.status === "done") break;
+    await sleep(150);
+  }
+  await waitUntil(async () => {
+    const files = (await a.api("GET", "/api/v1/files/all")).data.files || [];
+    return files.some((f) => f.path === "remote-generated.txt");
+  }, 10000, "generated file sync back");
+  const generated = await a.api("GET", "/api/v1/files/read?path=remote-generated.txt");
+  assert.equal(generated.status, 200);
+  assert.equal(generated.data.content, marker);
+
+  // Group chat with a remote agent also syncs generated files back to the group workspace.
+  assert.equal((await a.api("POST", "/api/v1/files/delete", { path: "remote-generated.txt" })).status, 204);
+  const grp = await a.api("POST", "/api/v1/groups", { title: "跨设备群聊", mode: "sequential", members: [{ type: "agent", id: writerProxyId }] });
+  assert.equal(grp.status, 201, JSON.stringify(grp.data));
+  const gid = grp.data.group.group.id;
+  // Add a local echo agent as well so sequential batch has both local and remote members.
+  assert.equal((await a.api("POST", `/api/v1/groups/${gid}/members`, { type: "agent", id: "echo" })).status, 201);
+  assert.equal((await a.api("POST", `/api/v1/groups/${gid}/messages`, { content: "群聊远程文件同步" })).status, 201);
+  for (let i = 0; i < 100; i++) {
+    const d = (await a.api("GET", `/api/v1/groups/${gid}`)).data;
+    if (!d.running && d.messages.filter((m) => m.senderType === "agent").length >= 2) break;
+    await sleep(150);
+  }
+  await waitUntil(async () => {
+    const files = (await a.api("GET", "/api/v1/files/all")).data.files || [];
+    return files.some((f) => f.path === "remote-generated.txt");
+  }, 10000, "group generated file sync");
+  const groupGenerated = await a.api("GET", "/api/v1/files/read?path=remote-generated.txt");
+  assert.equal(groupGenerated.data.content, marker);
+
+  // Relay offline: direct P2P HTTP to cached peer address still works.
+  relay.kill();
+  await sleep(1500);
+  const directList = await a.api("GET", `/api/v1/federation/devices/${infoB.id}/agents`);
+  assert.equal(directList.status, 200, JSON.stringify(directList.data));
+  assert.ok(directList.data.agents.some((x) => x.id === "echo"));
+
+  // Manual token connection to B from C (relay unreachable) works directly.
+  await startNexus(portC, "http://127.0.0.1:1/", 41103);
+  const c = makeClient(baseC);
+  assert.equal((await c.api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+  const manualAdd = await c.api("POST", "/api/v1/federation/devices", { url: baseB, token: infoB.token });
+  assert.equal(manualAdd.status, 201, JSON.stringify(manualAdd.data));
+  assert.equal(manualAdd.data.device.id, infoB.id);
+  await waitUntil(async () => (await c.api("GET", "/api/v1/agents")).data.agents.some((x) => x.id === proxyEcho), 12000, "manual device proxy sync");
+  const cInfo = (await c.api("GET", "/api/v1/federation/info")).data.device;
+  assert.ok(cInfo.id);
+  // Direct run over manual token connection.
+  const manualSession = await c.api("POST", "/api/v1/chat/sessions", { agentId: proxyEcho });
+  assert.equal(manualSession.status, 201);
+  const msid = manualSession.data.session.id;
+  assert.equal((await c.api("POST", `/api/v1/chat/sessions/${msid}/messages`, { content: "manual direct" })).status, 201);
+  let manualDetail;
+  for (let i = 0; i < 80; i++) {
+    manualDetail = (await c.api("GET", `/api/v1/chat/sessions/${msid}`)).data;
+    const assistant = manualDetail.messages.find((m) => m.role === "assistant");
+    if (assistant && assistant.status === "done") break;
+    await sleep(150);
+  }
+  assert.ok((manualDetail.messages.find((m) => m.role === "assistant")?.content || []).map((x) => x.text || "").join("").includes("Echo: manual direct"));
+
+  // Three-level roles and grants.
+  const adminCreate = await a.api("POST", "/api/v1/users", { username: "adminuser", password: "adminuser123", displayName: "Admin User", role: "admin" });
+  assert.equal(adminCreate.status, 201);
+  const adminId = adminCreate.data.user.id;
+  assert.equal(adminCreate.data.user.role, "admin");
+  const normalCreate = await a.api("POST", "/api/v1/users", { username: "normaluser", password: "normaluser123", displayName: "Normal User", role: "user" });
+  const normalId = normalCreate.data.user.id;
+  const adminClient = makeClient(baseA), normalClient = makeClient(baseA);
+  assert.equal((await adminClient.api("POST", "/api/v1/auth/login", { username: "adminuser", password: "adminuser123" })).status, 200);
+  assert.equal((await normalClient.api("POST", "/api/v1/auth/login", { username: "normaluser", password: "normaluser123" })).status, 200);
+  // Admin manages local agents but not remote agents/devices.
+  const adminLocal = await adminClient.api("POST", "/api/v1/agents/manage", { name: "Admin Local", description: "", kind: "local", config: { adapter: "echo" } });
+  assert.equal(adminLocal.status, 201, JSON.stringify(adminLocal.data));
+  const adminLocalId = adminLocal.data.agent.id;
+  assert.equal((await adminClient.api("PATCH", `/api/v1/agents/manage/${proxyEcho}`, { name: "hack" })).status, 403);
+  assert.equal((await adminClient.api("GET", "/api/v1/federation/info")).status, 403);
+  assert.equal((await adminClient.api("GET", `/api/v1/federation/devices/${infoB.id}/agents`)).status, 403);
+  // Admin can grant local agent to normal user, but not remote proxy until superadmin grants it.
+  assert.equal((await adminClient.api("PUT", `/api/v1/users/${normalId}/agents`, { agentIds: [adminLocalId] })).status, 200);
+  assert.equal((await adminClient.api("PUT", `/api/v1/users/${normalId}/agents`, { agentIds: [proxyEcho] })).status, 403);
+  assert.equal((await a.api("PUT", `/api/v1/users/${adminId}/agents`, { agentIds: [proxyEcho] })).status, 200);
+  assert.equal((await adminClient.api("PUT", `/api/v1/users/${normalId}/agents`, { agentIds: [adminLocalId, proxyEcho] })).status, 200);
+  const normalAgents = (await normalClient.api("GET", "/api/v1/agents")).data.agents.map((x) => x.id);
+  assert.ok(normalAgents.includes(proxyEcho));
+  const normalSession = await normalClient.api("POST", "/api/v1/chat/sessions", { agentId: proxyEcho });
+  assert.equal(normalSession.status, 201);
+  assert.equal((await normalClient.api("POST", `/api/v1/chat/sessions/${normalSession.data.session.id}/messages`, { content: "normal user remote" })).status, 201);
+
+  // Cross-device friends: search, request, accept, invite, bind remote friend agent.
+  const bAdminId = (await b.api("GET", "/api/v1/auth/me")).data.user.id;
+  const searchRemote = await a.api("GET", `/api/v1/friends/remote/search?deviceId=${encodeURIComponent(infoB.id)}&q=admin`);
+  assert.equal(searchRemote.status, 200, JSON.stringify(searchRemote.data));
+  assert.ok(searchRemote.data.users.some((u) => u.id === bAdminId));
+  const friendReq = await a.api("POST", "/api/v1/friends/remote/requests", { deviceId: infoB.id, userId: bAdminId, username: "admin", displayName: "Administrator" });
+  assert.equal(friendReq.status, 201, JSON.stringify(friendReq.data));
+  await waitUntil(async () => (await b.api("GET", "/api/v1/friends")).data.incoming.some((r) => r.remote && r.id === friendReq.data.request.id), 10000, "remote friend request delivery");
+  const accept = await b.api("POST", `/api/v1/friends/remote/requests/${friendReq.data.request.id}/respond`, { accept: true });
+  assert.equal(accept.status, 200, JSON.stringify(accept.data));
+  await waitUntil(async () => (await a.api("GET", "/api/v1/friends")).data.friends.some((u) => u.remote && u.deviceId === infoB.id && u.userId === bAdminId), 10000, "remote friend accept sync");
+  assert.ok((await b.api("GET", "/api/v1/friends")).data.friends.some((u) => u.remote && u.deviceId === infoA.id));
+  const remoteFriendId = `remote:${infoB.id}:${bAdminId}`;
+  const remoteFriendAgents = await a.api("GET", `/api/v1/friends/${encodeURIComponent(remoteFriendId)}/agents`);
+  assert.equal(remoteFriendAgents.status, 200, JSON.stringify(remoteFriendAgents.data));
+  assert.ok(remoteFriendAgents.data.agents.some((x) => x.id === "echo"));
+  const friendRemoteAgent = await a.api("POST", "/api/v1/agents/manage", {
+    name: "Friend Echo", description: "", kind: "remote", config: { remoteDeviceId: infoB.id, remoteUserId: bAdminId, remoteAgentId: "echo" },
+  });
+  assert.equal(friendRemoteAgent.status, 201, JSON.stringify(friendRemoteAgent.data));
+  const friendProxy = friendRemoteAgent.data.agent;
+  await waitUntil(async () => (await a.api("GET", "/api/v1/agents/manage")).data.agents.some((x) => x.id === friendProxy.id), 5000, "friend remote agent visible");
+  // Cross-device invite accepted by a third user (normaluser on A) adds B admin as friend there too.
+  const invite = await b.api("POST", "/api/v1/friends/remote/invites", {});
+  assert.equal(invite.status, 201);
+  assert.ok(invite.data.invite.invite.startsWith("nexus-friend:"));
+  const inviteAccept = await normalClient.api("POST", "/api/v1/friends/remote/invites/accept", { invite: invite.data.invite.invite });
+  assert.equal(inviteAccept.status, 200, JSON.stringify(inviteAccept.data));
+  assert.ok((await normalClient.api("GET", "/api/v1/friends")).data.friends.some((u) => u.remote && u.deviceId === infoB.id && u.userId === bAdminId));
+
+  // Auth-free peer endpoints must reject unauthenticated callers.
+  assert.equal((await fetch(`${baseB}/api/v1/peer/agents`)).status, 401);
+  assert.equal((await fetch(`${baseB}/api/v1/peer/info`)).status, 401);
+});

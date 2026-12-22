@@ -41,6 +41,7 @@ export const CATALOG: CatalogEntry[] = [
   { id: "skills", name: "Skills", version: "0.1.0", description: "System/user skills registry", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-skills", core: false },
   { id: "tools", name: "Tools", version: "0.1.0", description: "System/user tool registry", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-tools", core: false },
   { id: "providers", name: "LLM Providers", version: "0.1.0", description: "LLM provider and API key management", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-providers", core: false },
+  { id: "federation", name: "Device Federation", version: "0.1.0", description: "Cross-device relay, P2P discovery, remote agents, file sync and remote friends", kind: "builtin", phase: 3, requires: ["storage-sqlite", "auth-users", "agents", "files", "friends"], enabled: true, configurable: true, module: "@nexus/plugin-federation", core: false },
 ];
 
 const PLACEHOLDER_IDS = ["files", "chat", "group-chat", "friends", "channels", "tts", "rollback", "memory", "mcp", "skills", "tools"];
@@ -136,6 +137,7 @@ async function main(): Promise<void> {
     { id: "agents", name: "@nexus/plugin-agents", config: {} },
     { id: "plugin-manager", name: "@nexus/plugin-manager", config: { catalog: CATALOG } },
     ...PLACEHOLDER_IDS.map((id) => ({ id, name: `@nexus/plugin-${id}`, config: {} })),
+    { id: "federation", name: "@nexus/plugin-federation", config: {} },
   ];
 
   for (const entry of entries) {
