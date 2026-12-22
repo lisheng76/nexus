@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import http from "node:http";
 import { dirname, join, resolve } from "node:path";
 import net from "node:net";
 import test from "node:test";
@@ -87,6 +88,32 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
   });
   children.push(relay);
   await waitFor(`http://127.0.0.1:${relayPort}/health`);
+
+  // Mock global LLM provider used by a remote device's agent.
+  const llmCalls = [];
+  const mockLlm = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      const auth = String(req.headers.authorization || "");
+      if (req.url === "/v1/chat/completions" && req.method === "POST") {
+        let parsed = {};
+        try { parsed = JSON.parse(body); } catch { /* ignore */ }
+        llmCalls.push({ auth, model: parsed.model });
+        if (auth !== "Bearer sk-fed-global") { res.writeHead(401, { "content-type": "application/json" }); res.end(JSON.stringify({ error: "bad key" })); return; }
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `MOCK_FED:${parsed.model}` } }] })}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      }
+      res.writeHead(404); res.end("not found");
+    });
+  });
+  await new Promise((r) => mockLlm.listen(0, "127.0.0.1", r));
+  const mockBase = `http://127.0.0.1:${mockLlm.address().port}/v1`;
+  t.after(() => { try { mockLlm.close(); } catch { /* ignore */ } });
 
   async function startNexus(port, relayEndpoint, discoveryPort, password = "admin12345") {
     const dataDir = await mkdtemp(join(tmpdir(), "nexus-phase20-"));
@@ -215,6 +242,44 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
   }, 10000, "group generated file sync");
   const groupGenerated = await a.api("GET", "/api/v1/files/read?path=remote-generated.txt");
   assert.equal(groupGenerated.data.content, marker);
+
+  // Global LLM provider on A becomes available to agents on B and is actually used by a remote run.
+  const providerRes = await a.api("POST", "/api/v1/providers", {
+    name: "Fed Global", baseUrl: mockBase, apiKey: "sk-fed-global", models: ["fed-model"], defaultModel: "fed-model", scope: "system",
+  });
+  assert.equal(providerRes.status, 201, JSON.stringify(providerRes.data));
+  const providerId = providerRes.data.provider.id;
+  await waitUntil(async () => {
+    const p = (await b.api("GET", "/api/v1/providers")).data.providers.find((x) => x.id === providerId);
+    return p && p.scope === "system" && p.apiKeySet && p.deviceName;
+  }, 15000, "global provider sync to B");
+  const llmProxy = `federation:${infoB.id}:llm`;
+  await waitUntil(async () => (await a.api("GET", "/api/v1/agents")).data.agents.some((x) => x.id === llmProxy), 10000, "llm proxy sync");
+  const llmCfg = await a.api("PATCH", `/api/v1/federation/devices/${infoB.id}/agents/llm`, {
+    config: { adapter: "openai", llmProviderId: providerId, llmModel: "fed-model" },
+  });
+  assert.equal(llmCfg.status, 200, JSON.stringify(llmCfg.data));
+  const llmChat = await a.api("POST", "/api/v1/chat/sessions", { agentId: llmProxy, title: "跨设备全局供应商" });
+  const llmSid = llmChat.data.session.id;
+  assert.equal((await a.api("POST", `/api/v1/chat/sessions/${llmSid}/messages`, { content: "use global provider" })).status, 201);
+  let llmDetail;
+  for (let i = 0; i < 100; i++) {
+    llmDetail = (await a.api("GET", `/api/v1/chat/sessions/${llmSid}`)).data;
+    const assistant = llmDetail.messages.find((m) => m.role === "assistant" && m.status === "done");
+    if (assistant) break;
+    await sleep(150);
+  }
+  const llmText = (llmDetail.messages.find((m) => m.role === "assistant" && m.status === "done")?.content || []).map((x) => x.text || "").join("");
+  assert.ok(llmText.includes("MOCK_FED:fed-model"), llmText);
+  assert.ok(llmCalls.some((c) => c.auth === "Bearer sk-fed-global" && c.model === "fed-model"));
+  // Provider updates/removal propagate to the remote device.
+  assert.equal((await a.api("PATCH", `/api/v1/providers/${providerId}`, { enabled: false })).status, 200);
+  await waitUntil(async () => {
+    const p = (await b.api("GET", "/api/v1/providers")).data.providers.find((x) => x.id === providerId);
+    return p && p.enabled === false;
+  }, 15000, "provider disable sync");
+  assert.equal((await a.api("DELETE", `/api/v1/providers/${providerId}`)).status, 204);
+  await waitUntil(async () => !((await b.api("GET", "/api/v1/providers")).data.providers.some((x) => x.id === providerId)), 15000, "provider delete sync");
 
   // Relay offline: direct P2P HTTP to cached peer address still works.
   relay.kill();

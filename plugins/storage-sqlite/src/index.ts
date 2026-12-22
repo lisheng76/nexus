@@ -404,6 +404,9 @@ const MIGRATIONS: string[] = [
     used_at TEXT,
     created_at TEXT NOT NULL
   );
+  `,
+  `
+  ALTER TABLE llm_providers ADD COLUMN federation_device_id TEXT NOT NULL DEFAULT '';
   `
 ];
 

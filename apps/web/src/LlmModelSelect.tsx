@@ -14,7 +14,7 @@ export default function LlmModelSelect({ value, onChange, providers, placeholder
       <option value="">{placeholder || "未指定（使用自带配置）"}</option>
       {hasFallback && <option value={value}>{value.replace("::", " / ")}（不可用）</option>}
       {groups.map(({ p, models }) => (
-        <optgroup key={p.id} label={`${p.name}${p.scope === "system" ? "（系统）" : ""}${p.enabled === false ? "（已禁用）" : ""}`}>
+        <optgroup key={p.id} label={`${p.name}${p.deviceName ? `（跨设备：${p.deviceName}）` : p.scope === "system" ? "（系统）" : ""}${p.enabled === false ? "（已禁用）" : ""}`}>
           {models.map((m) => <option key={m} value={`${p.id}::${m}`}>{m}{m === p.defaultModel ? " · 供应商默认" : ""}</option>)}
         </optgroup>
       ))}

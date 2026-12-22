@@ -54,6 +54,7 @@ function publicProvider(r: any) {
     ownerUserId: r.owner_user_id ?? null,
     enabled: Number(r.enabled) !== 0,
     apiKeySet: !!r.api_key_encrypted,
+    federationDeviceId: String(r.federation_device_id || ""),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -81,7 +82,16 @@ export class ProvidersService extends Service {
       const rows = user.role === "superadmin"
         ? this.db.all<any>("SELECT * FROM llm_providers ORDER BY scope DESC, name ASC")
         : this.db.all<any>("SELECT * FROM llm_providers WHERE scope = 'system' OR owner_user_id = ? ORDER BY scope DESC, name ASC", user.id);
-      rc.sendJson(200, { providers: rows.map(publicProvider) });
+      rc.sendJson(200, {
+        providers: rows.map((row) => {
+          const p = publicProvider(row);
+          if (p.federationDeviceId) {
+            const dev = this.db.get<any>("SELECT name FROM devices WHERE id = ?", p.federationDeviceId);
+            return { ...p, deviceName: String(dev?.name || p.federationDeviceId) };
+          }
+          return p;
+        }),
+      });
     });
     http.post("/api/v1/providers", async (rc) => {
       const user = await this.requireUser(rc);
@@ -201,6 +211,65 @@ export class ProvidersService extends Service {
     if (Array.isArray(value)) return Array.from(new Set(value.map((x) => String(x).trim()).filter(Boolean)));
     if (typeof value === "string") return Array.from(new Set(value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)));
     return [];
+  }
+
+  /** Global (system) providers owned by this device, including decrypted API keys, for trusted peer sync. */
+  listGlobalProviderSecrets() {
+    const rows = this.db.all<any>("SELECT * FROM llm_providers WHERE scope = 'system' AND federation_device_id = '' ORDER BY name ASC");
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      kind: String(r.kind || "openai-compatible"),
+      baseUrl: String(r.base_url || ""),
+      apiKey: this.decryptKey(r.api_key_encrypted),
+      models: parseModels(r.models_json),
+      defaultModel: String(r.default_model || "").trim(),
+      enabled: Number(r.enabled) !== 0,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  /** Create/update a local mirror of another Nexus device's global provider. */
+  upsertFederatedProvider(deviceId: string, p: any): void {
+    if (!deviceId || !p || typeof p.id !== "string" || !p.id.trim()) return;
+    const id = p.id.trim();
+    const existing = this.db.get<any>("SELECT * FROM llm_providers WHERE id = ?", id);
+    if (existing && existing.federation_device_id !== deviceId) return; // never overwrite local/another device provider
+    const models = this.normalizeModels(p.models);
+    let defaultModel = typeof p.defaultModel === "string" ? p.defaultModel.trim() : "";
+    if (defaultModel && !models.includes(defaultModel)) models.push(defaultModel);
+    if (!defaultModel && models.length) defaultModel = models[0];
+    const name = asString(p.name, "name", { min: 1, max: 80 });
+    const kind = typeof p.kind === "string" && p.kind.trim() ? p.kind.trim().slice(0, 40) : "openai-compatible";
+    const baseUrl = typeof p.baseUrl === "string" ? p.baseUrl.trim().replace(/\/+$/, "") : "";
+    const apiKey = typeof p.apiKey === "string" ? p.apiKey : "";
+    const encrypted = apiKey ? encryptSecret(apiKey, this.masterKey) : "";
+    const enabled = p.enabled === undefined ? true : !!p.enabled;
+    const now = nowIso();
+    const createdAt = typeof p.createdAt === "string" && p.createdAt ? p.createdAt : now;
+    const updatedAt = typeof p.updatedAt === "string" && p.updatedAt ? p.updatedAt : now;
+    if (existing) {
+      this.db.run(
+        "UPDATE llm_providers SET name = ?, kind = ?, base_url = ?, api_key_encrypted = ?, models_json = ?, default_model = ?, scope = 'system', owner_user_id = NULL, enabled = ?, updated_at = ? WHERE id = ?",
+        name, kind, baseUrl, encrypted, JSON.stringify(models), defaultModel, enabled ? 1 : 0, updatedAt, id,
+      );
+    } else {
+      this.db.run(
+        "INSERT INTO llm_providers (id, name, kind, base_url, api_key_encrypted, models_json, default_model, scope, owner_user_id, enabled, created_at, updated_at, federation_device_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'system', NULL, ?, ?, ?, ?)",
+        id, name, kind, baseUrl, encrypted, JSON.stringify(models), defaultModel, enabled ? 1 : 0, createdAt, updatedAt, deviceId,
+      );
+    }
+  }
+
+  removeFederatedProviders(deviceId: string, keepIds?: string[]): void {
+    const rows = this.db.all<any>("SELECT id FROM llm_providers WHERE federation_device_id = ?", deviceId);
+    const keep = keepIds ? new Set(keepIds) : null;
+    for (const row of rows) {
+      const id = String(row.id);
+      if (keep && keep.has(id)) continue;
+      this.db.run("DELETE FROM llm_providers WHERE id = ? AND federation_device_id = ?", id, deviceId);
+    }
   }
 
   /** Load a provider row as public data (no API key), or null when missing. */

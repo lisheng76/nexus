@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.4 — 2026-12-22
+- 全局（系统级）大模型供应商自动同步到其他联网 Nexus 设备，跨设备智能体可直接选择并使用
+- 供应商启用/禁用、模型、Base URL、API Key 修改与删除会同步；跨设备供应商在使用时标注来源设备
+- 集成测试补充跨设备全局供应商鉴权调用与同步/停用/删除验证
 
 ### v1.6.3 — 2026-12-22
 - 修复手机版选择智能体下拉框无法滑动的问题：菜单内部滚动时不再触发关闭，并启用触摸滚动

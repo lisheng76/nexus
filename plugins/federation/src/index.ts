@@ -50,6 +50,11 @@ interface RbacLike {
   availableAgents(user: UserPublic): AgentDefinition[];
   canUseAgent(user: UserPublic, agentId: string): boolean;
 }
+interface ProvidersLike {
+  listGlobalProviderSecrets(): any[];
+  upsertFederatedProvider(deviceId: string, p: any): void;
+  removeFederatedProviders(deviceId: string, keepIds?: string[]): void;
+}
 
 type LocalDeviceRow = {
   device_id: string;
@@ -144,7 +149,7 @@ function lanAddress(): string {
 }
 
 export class FederationService extends Service {
-  static inject = ["db", "http", "auth", "audit", "files", "agents", "friends", "rbac"] as string[];
+  static inject = ["db", "http", "auth", "audit", "files", "agents", "friends", "rbac", "providers"] as string[];
   private localCache: LocalDeviceRow | null = null;
   private timers: NodeJS.Timeout[] = [];
   private udp: dgram.Socket | null = null;
@@ -186,6 +191,9 @@ export class FederationService extends Service {
   }
   private get rbac(): RbacLike {
     return (this.ctx as any).rbac as RbacLike;
+  }
+  private get providers(): ProvidersLike {
+    return (this.ctx as any).providers as ProvidersLike;
   }
 
   private ensureLocalDevice(): LocalDeviceRow {
@@ -440,6 +448,9 @@ export class FederationService extends Service {
     });
     wrap("GET", "/api/v1/peer/providers", (rc) => {
       rc.sendJson(200, this.peerProviders());
+    });
+    wrap("GET", "/api/v1/peer/global-providers", (rc) => {
+      rc.sendJson(200, { providers: this.providers.listGlobalProviderSecrets() });
     });
     wrap("POST", "/api/v1/peer/agents/:id/run", async (rc, fromId, body) => {
       rc.res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
@@ -874,6 +885,7 @@ export class FederationService extends Service {
     if (m && method === "PATCH") return this.peerUpdateAgent(decodeURIComponent(m[1]), body);
     if (m && method === "DELETE") { this.peerDeleteAgent(decodeURIComponent(m[1])); return { ok: true }; }
     if (method === "GET" && p === "/api/v1/peer/providers") return this.peerProviders();
+    if (method === "GET" && p === "/api/v1/peer/global-providers") return { providers: this.providers.listGlobalProviderSecrets() };
     if (method === "POST" && p === "/api/v1/peer/fs/push") { await this.peerFsPush(fromId, body); return { ok: true }; }
     if (method === "GET" && p === "/api/v1/peer/fs/pull") return await this.peerFsPull(fromId);
     if (method === "GET" && p === "/api/v1/peer/users/search") {
@@ -1085,13 +1097,16 @@ export class FederationService extends Service {
     this.agents.delete(id);
   }
   private peerProviders() {
-    const rows = this.db.all<any>("SELECT id, name, kind, models_json, default_model, scope, enabled FROM llm_providers ORDER BY scope DESC, name ASC");
+    const rows = this.db.all<any>("SELECT id, name, kind, models_json, default_model, scope, enabled, federation_device_id FROM llm_providers ORDER BY scope DESC, name ASC");
     const providers = rows.map((r) => {
       let models: string[] = [];
       try { models = JSON.parse(r.models_json || "[]"); } catch { models = []; }
+      const fedId = String(r.federation_device_id || "");
+      const dev = fedId ? this.getDevice(fedId) : null;
       return {
         id: String(r.id), name: String(r.name), kind: String(r.kind || "openai-compatible"), models,
         defaultModel: String(r.default_model || ""), scope: String(r.scope || "user"), enabled: Number(r.enabled) !== 0,
+        federationDeviceId: fedId, ...(dev ? { deviceName: dev.name || dev.id } : {}),
       };
     });
     return { providers };
@@ -1272,6 +1287,7 @@ export class FederationService extends Service {
     }
   }
   private removeDeviceProxies(deviceId: string): void {
+    try { this.providers.removeFederatedProviders(deviceId); } catch { /* ignore */ }
     const rows = this.db.all<any>("SELECT * FROM agents WHERE config_json LIKE '%\"federationDeviceId\"%'");
     for (const r of rows) {
       let cfg: any = {};
@@ -1324,12 +1340,25 @@ export class FederationService extends Service {
         if (chatRefs || groupRefs) this.db.run("UPDATE agents SET enabled = 0, updated_at = ? WHERE id = ?", now, id);
         else this.db.run("DELETE FROM agents WHERE id = ?", id);
       }
+      try { await this.syncDeviceProviders(device); } catch { /* older peer or transient failure */ }
       this.db.run("UPDATE devices SET online = 1, last_seen = ?, updated_at = ? WHERE id = ?", now, now, device.id);
     } catch {
       // leave proxies as-is; offline marking is handled by relay presence
     } finally {
       this.syncing.delete(device.id);
     }
+  }
+
+  private async syncDeviceProviders(device: DeviceRow): Promise<void> {
+    const res = await this.callPeer(device, "GET", "/api/v1/peer/global-providers");
+    const list: any[] = Array.isArray(res?.providers) ? res.providers : [];
+    const keep: string[] = [];
+    for (const p of list) {
+      if (!p || typeof p.id !== "string" || !p.id.trim()) continue;
+      this.providers.upsertFederatedProvider(device.id, p);
+      keep.push(p.id.trim());
+    }
+    this.providers.removeFederatedProviders(device.id, keep);
   }
 
   // ---------- Remote management helpers (used by routes/RPC) ----------

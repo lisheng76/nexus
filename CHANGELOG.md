@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.4] - 2026-12-22
+
+### Added
+- Federation syncs device-owned global (`scope='system'`, non-federated) LLM providers with decrypted API keys via trusted peer endpoint `GET /api/v1/peer/global-providers`; mirrors stored in local `llm_providers` with `federation_device_id` (new migration) and re-encrypted with each device's master key.
+- Provider updates (models/base URL/API key/enabled) and deletions propagate; removed devices drop mirrored providers; `LlmModelSelect` labels mirrored providers with source device.
+- Phase20 now runs a real cross-device agent through a synced global provider (mock OpenAI-compatible server + API key auth), verifies disable/delete sync.
+
 ## [1.6.3] - 2026-12-22
 
 ### Fixed
@@ -280,6 +287,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.4]: https://github.com/lisheng76/nexus/releases/tag/v1.6.4
 [1.6.3]: https://github.com/lisheng76/nexus/releases/tag/v1.6.3
 [1.6.2]: https://github.com/lisheng76/nexus/releases/tag/v1.6.2
 [1.6.1]: https://github.com/lisheng76/nexus/releases/tag/v1.6.1
