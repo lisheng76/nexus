@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.6 — 2026-12-22
+- 修复 Claude Code 在配置全局大模型后仍返回空回复的问题：本地桥接未产出内容时自动改用 Nexus 全局大模型直连回复
 
 ### v1.6.5 — 2026-12-22
 - Claude Code 与 OpenCode 智能体配置默认全局大模型后，自动通过 Nexus 全局供应商调用，不再依赖各自 CLI 的本地账号/模型配置

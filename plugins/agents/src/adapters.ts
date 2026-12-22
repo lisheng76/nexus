@@ -671,6 +671,13 @@ async function runClaudeLike(input: AgentRunInput, col: ProcCollector, cfg: Reco
     timeoutMs: agentTimeoutMs(cfg),
     extraEnv: claudeEnv,
   });
+  if (proxy?.token && !col.text.trim() && res.stopReason !== "aborted") {
+    const llm = cfg._llm && typeof cfg._llm === "object" ? cfg._llm as Record<string, unknown> : null;
+    if (llm && typeof llm.baseUrl === "string" && llm.baseUrl && typeof llm.model === "string" && llm.model) {
+      const fallback = await runOpenAiCompatible(input, col, cfg);
+      if (fallback.text.trim() || fallback.stopReason === "error") return fallback;
+    }
+  }
   if (claudeError) return { ...res, stopReason: "error", error: claudeError };
   return res;
 }
