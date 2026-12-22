@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] - 2026-12-22
+
+### Fixed
+- Shared conversation payload now includes `file` blocks (attachments and workspace context files), and `/share/chat/<token>` renders them with the same `FilePreview` component as direct chat (image/audio/video/PDF/HTML/text/download).
+- Added anonymous `GET /api/v1/share/chat/:token/file?path=...` endpoint restricted to files referenced by active messages in the shared session; revoking sharing or deleting the session invalidates it.
+- Phase19 test covers shared image bytes, download header, unreferenced-file denial and revoke behavior.
+
 ## [1.5.0] - 2026-12-22
 
 ### Added
@@ -219,6 +226,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.5.1]: https://github.com/lisheng76/nexus/releases/tag/v1.5.1
 [1.5.0]: https://github.com/lisheng76/nexus/releases/tag/v1.5.0
 [1.4.9]: https://github.com/lisheng76/nexus/releases/tag/v1.4.9
 [1.4.8]: https://github.com/lisheng76/nexus/releases/tag/v1.4.8

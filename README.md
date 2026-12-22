@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.5.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.5.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.5.1 — 2026-12-22
+- 修复匿名分享会话中图片等附件无法显示的问题：分享页面现在支持匿名加载并渲染会话内引用的文件（图片、音视频、PDF、HTML、文本预览与下载）
+- 分享接口仅允许访问该会话消息中实际引用的文件，未引用文件仍不可访问；取消分享或删除会话后文件链接同步失效
 
 ### v1.5.0 — 2026-12-22
 - 单聊历史会话标题支持操作菜单：置顶、分享、改名、归档、删除

@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { ApiError, api } from "./api";
 import RichText from "./RichText";
+import FilePreview, { type FileBlockData } from "./FilePreview";
 import { formatMessageTime } from "./time";
 
 type SharedMessage = {
   id: string;
   role: "user" | "assistant";
   createdAt: string;
-  content: Array<{ type: "text"; text: string }>;
+  content: Array<{ type: "text"; text: string } | ({ type: "file" } & FileBlockData)>;
 };
 
 type SharedChat = {
@@ -69,7 +70,13 @@ export default function PublicShare({ token }: { token: string }) {
             <div key={m.id} className={`chat-msg ${m.role === "user" ? "user" : "assistant"}`}>
               {m.role !== "user" && <div className="chat-msg-head">{data.agentName}</div>}
               <div className={`chat-bubble ${m.role === "user" ? "user-bubble" : "ai-bubble"}`}>
-                {m.content.map((b, i) => <RichText key={i} text={b.text} />)}
+                {m.content.map((b, i) => {
+                  if (b.type === "file") {
+                    const url = `/api/v1/share/chat/${encodeURIComponent(token)}/file?path=${encodeURIComponent(b.path)}`;
+                    return <FilePreview key={`${b.id || b.path || i}`} block={b} url={url} />;
+                  }
+                  return <RichText key={i} text={b.text} />;
+                })}
                 <div className="share-msg-time"><span className="msg-time">{formatMessageTime(m.createdAt)}</span></div>
               </div>
             </div>

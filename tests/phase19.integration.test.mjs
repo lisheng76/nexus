@@ -82,12 +82,17 @@ test("Chat session pin, rename, archive, delete and anonymous share link", async
   assert.equal(created.status, 201);
   const sid = created.data.session.id;
 
-  // Send a message so the shared conversation has content.
-  assert.equal((await admin.api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "SHARE_TEST hello" })).status, 201);
+  // Send text + image attachment so the shared conversation covers both renderers.
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  const attRes = await admin.api("POST", `/api/v1/chat/sessions/${sid}/attachments`, { name: "pixel.png", mime: "image/png", dataBase64: png.toString("base64") });
+  assert.equal(attRes.status, 201);
+  const attId = attRes.data.attachment.id;
+  assert.equal((await admin.api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "SHARE_TEST hello", attachmentIds: [attId] })).status, 201);
   let detail;
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 60; i++) {
     detail = (await admin.api("GET", `/api/v1/chat/sessions/${sid}`)).data;
-    if (detail.messages.length >= 2 && detail.messages.every((m) => m.status === "done")) break;
+    const assistants = detail.messages.filter((m) => m.role === "assistant");
+    if (detail.messages.length >= 2 && assistants.length >= 1 && assistants.every((m) => m.status === "done")) break;
     await sleep(100);
   }
   assert.ok(detail.messages.length >= 2, "expected user and assistant messages");
@@ -121,7 +126,22 @@ test("Chat session pin, rename, archive, delete and anonymous share link", async
   assert.equal(anonData.title, "分享测试会话");
   assert.ok(String(anonData.agentName).includes("Echo"));
   assert.ok(anonData.messages.length >= 2);
-  assert.ok(anonData.messages.some((m) => m.role === "user" && m.content.some((b) => b.text.includes("SHARE_TEST hello"))));
+  assert.ok(anonData.messages.some((m) => m.role === "user" && m.content.some((b) => b.type === "text" && b.text.includes("SHARE_TEST hello"))));
+  const sharedFile = anonData.messages.flatMap((m) => m.content).find((b) => b.type === "file");
+  assert.ok(sharedFile, "shared payload should include file block");
+  assert.equal(sharedFile.name, "pixel.png");
+  assert.equal(sharedFile.mime, "image/png");
+  const fileUrl = `${base}/api/v1/share/chat/${shared1.data.shareToken}/file?path=${encodeURIComponent(sharedFile.path)}`;
+  const anonFile = await fetch(fileUrl);
+  assert.equal(anonFile.status, 200);
+  assert.equal(anonFile.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await anonFile.arrayBuffer()), png);
+  const anonDownload = await fetch(`${fileUrl}&download=1`);
+  assert.equal(anonDownload.status, 200);
+  assert.match(anonDownload.headers.get("content-disposition") || "", /^attachment;/);
+  // Files not referenced by the shared conversation are not exposed.
+  assert.equal((await admin.api("POST", "/api/v1/files/write", { path: "not-shared.txt", content: "secret" })).status, 200);
+  assert.equal((await fetch(`${base}/api/v1/share/chat/${shared1.data.shareToken}/file?path=not-shared.txt`)).status, 404);
   assert.equal(anonData.userId, undefined);
   assert.equal(anonData.shareToken, undefined);
   assert.equal((await fetch(`${base}/api/v1/chat/sessions`)).status, 401);
@@ -129,6 +149,7 @@ test("Chat session pin, rename, archive, delete and anonymous share link", async
   // Revoke share link.
   assert.equal((await admin.api("DELETE", `/api/v1/chat/sessions/${sid}/share`)).status, 204);
   assert.equal((await fetch(`${base}/api/v1/share/chat/${shared1.data.shareToken}`)).status, 404);
+  assert.equal((await fetch(fileUrl)).status, 404);
   const shared3 = await admin.api("POST", `/api/v1/chat/sessions/${sid}/share`);
   assert.notEqual(shared3.data.shareToken, shared1.data.shareToken);
 

@@ -1,3 +1,6 @@
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { basename } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { AgentDefinition, UserPublic } from "@nexus/contracts";
 import {
@@ -12,6 +15,7 @@ import {
 } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 import type { FilesService } from "@nexus/plugin-files";
+import { mimeFor, normalizeRelPath } from "@nexus/plugin-files";
 import type { AgentsService } from "@nexus/plugin-agents";
 import type { AgentHistoryMessage, AgentStreamEvent } from "@nexus/plugin-agents/adapters";
 import { adapterSupportsSteer } from "@nexus/plugin-agents/adapters";
@@ -312,14 +316,29 @@ export class ChatService extends Service {
         "SELECT id, role, content_json, created_at FROM chat_messages WHERE session_id = ? AND active = 1 AND role IN ('user','assistant') ORDER BY created_at ASC, rowid ASC",
         session.id,
       );
-      const messages = rows.map((r) => ({
-        id: String(r.id),
-        role: String(r.role),
-        createdAt: String(r.created_at),
-        content: parseBlocks(r.content_json)
-          .filter((b): b is { type: "text"; text: string } => b.type === "text" && typeof b.text === "string" && !!b.text.trim())
-          .map((b) => ({ type: "text", text: b.text })),
-      })).filter((m) => m.content.length > 0);
+      const messages = rows.map((r) => {
+        const content: Array<Record<string, unknown>> = [];
+        for (const b of parseBlocks(r.content_json)) {
+          if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
+            content.push({ type: "text", text: b.text });
+          } else if (b.type === "file") {
+            content.push({
+              type: "file",
+              id: String(b.id || ""),
+              name: String(b.name || ""),
+              mime: String(b.mime || "application/octet-stream"),
+              size: Number(b.size || 0),
+              path: String(b.path || ""),
+            });
+          }
+        }
+        return {
+          id: String(r.id),
+          role: String(r.role),
+          createdAt: String(r.created_at),
+          content,
+        };
+      }).filter((m) => m.content.length > 0);
       rc.sendJson(200, {
         title: String(session.title || "新会话"),
         agentName: String(session.agent_name || session.agent_id),
@@ -327,6 +346,39 @@ export class ChatService extends Service {
         updatedAt: String(session.updated_at),
         messages,
       });
+    });
+
+    // Serve a workspace/attachment file referenced by the shared session (read-only, anonymous).
+    http.get("/api/v1/share/chat/:token/file", async (rc) => {
+      const token = String(rc.params.token || "").trim();
+      const session = token
+        ? this.db.get<any>(
+            "SELECT s.* FROM chat_sessions s WHERE s.share_token = ? AND s.share_token != '' LIMIT 1",
+            token,
+          )
+        : null;
+      if (!session) throw new HttpError(404, "SHARE_NOT_FOUND", "Shared conversation not found");
+      const rel = normalizeRelPath(rc.query.get("path") || "", { allowEmpty: false });
+      const rows = this.db.all<any>(
+        "SELECT content_json FROM chat_messages WHERE session_id = ? AND active = 1",
+        session.id,
+      );
+      const allowed = rows.some((row) =>
+        parseBlocks(row.content_json).some((b) => b.type === "file" && normalizeRelPath(b.path || "", { allowEmpty: true }) === rel),
+      );
+      if (!allowed) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      const abs = await this.files.resolveSafe(String(session.user_id), rel);
+      const st = await stat(abs).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      const download = rc.query.get("download") === "1";
+      rc.res.writeHead(200, {
+        "content-type": mimeFor(rel),
+        "content-length": st.size,
+        "content-disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(basename(rel))}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      createReadStream(abs).pipe(rc.res);
     });
 
     http.get("/api/v1/chat/sessions/:id/messages", async (rc) => {
