@@ -101,6 +101,7 @@ test("Per-user agent alias + superadmin project name (default Nexus)", async (t)
   assert.equal((await admin.api("GET", "/api/v1/agents")).data.agents.find((a) => a.id === "echo").alias, "管理员助手");
   assert.equal((await alice.api("GET", "/api/v1/agents/manage")).data.agents.find((a) => a.id === "echo").settings.alias, "爱丽丝助手");
   assert.equal((await admin.api("GET", "/api/v1/agents/manage")).data.agents.find((a) => a.id === "echo").settings.alias, "管理员助手");
+  assert.equal((await admin.api("GET", "/api/v1/admin/agents")).data.agents.find((a) => a.id === "echo").alias, "管理员助手");
 
   // Partial updates preserve alias; alias validation.
   const withInstruction = await alice.api("PUT", "/api/v1/agents/settings/echo", { customInstruction: "KEEP_ALIAS" });

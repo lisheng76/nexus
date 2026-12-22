@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.4.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.4.8 — 2026-12-22
+- Agent (local/remote) list: removed the "别名" action button and added an "别名" column right after "名称"; entering an alias saves automatically on blur or Enter
+- Saved aliases are preferred everywhere in the UI: direct chat, group chat, member lists, @ mentions, agent dropdowns and the admin grant list
 
 ### v1.4.7 — 2026-12-22
 - Group chat "成员已添加" (member added) notice now auto-dismisses after 5 seconds

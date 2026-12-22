@@ -369,7 +369,7 @@ function UsersTab({ currentUser, agents, onChanged }: { currentUser: User; agent
               {agents.map((a) => (
                 <label key={a.id} className="check-row">
                   <input type="checkbox" checked={grantDraft.includes(a.id)} onChange={(e) => setGrantDraft(e.target.checked ? [...grantDraft, a.id] : grantDraft.filter((x) => x !== a.id))} />
-                  <span>{a.name} <code>{a.id}</code></span>
+                  <span>{(a.alias || "").trim() || a.name} <code>{a.id}</code></span>
                   <span className="muted small">{a.kind} · {a.scope}{a.enabled ? "" : " · 已禁用"}</span>
                 </label>
               ))}

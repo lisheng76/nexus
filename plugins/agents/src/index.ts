@@ -109,8 +109,9 @@ export class AgentsService extends Service {
     setTimeout(() => { void this.cleanupOrphanPrimeAgents().catch(() => {}); }, 0);
     const http = ctx.http as HttpServer;
     http.get("/api/v1/admin/agents", async (rc) => {
-      await this.requireAdmin(rc);
-      rc.sendJson(200, { agents: this.listAll() });
+      const actor = await this.requireAdmin(rc);
+      const agents = this.listAll().map((a) => ({ ...a, alias: this.getUserAgentSettings(actor.id, a.id).alias }));
+      rc.sendJson(200, { agents });
     });
     http.post("/api/v1/admin/agents", async (rc) => {
       const actor = await this.requireAdmin(rc);

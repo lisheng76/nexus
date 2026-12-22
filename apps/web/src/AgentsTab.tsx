@@ -175,9 +175,12 @@ export default function AgentsTab({ users, onChanged, isAdmin }: { users: User[]
     finally { setBusy(""); }
   }
 
-  async function saveAlias(a: Agent) {
-    setErr(""); setMsg(""); setBusy(a.id);
-    const alias = (aliasDrafts[a.id] || "").trim();
+  async function saveAlias(a: Agent, raw?: string) {
+    setErr(""); setMsg("");
+    const alias = (raw ?? aliasDrafts[a.id] ?? "").trim();
+    setAliasDrafts((cur) => ({ ...cur, [a.id]: alias }));
+    if (alias === (a.settings?.alias || "").trim()) return;
+    setBusy(a.id);
     try {
       await api(`/api/v1/agents/settings/${a.id}`, { method: "PUT", body: JSON.stringify({ alias }) });
       setMsg(alias ? `已为「${a.name}」设置别名「${alias}」（仅对你生效）` : `已清除「${a.name}」的别名`);
@@ -271,9 +274,9 @@ export default function AgentsTab({ users, onChanged, isAdmin }: { users: User[]
           <h3>Agent 列表</h3>
           {isAdmin && <button type="button" onClick={() => void discover()} disabled={busy === "__discover"}>{busy === "__discover" ? "扫描中…" : "扫描本机智能体"}</button>}
         </div>
-        <p className="muted small">{isAdmin ? "「默认大模型」可为每个 Agent 选择系统或个人的 LLM 供应商及模型，单聊和群聊都会使用该设置；远程 Agent 则跟随所选好友的智能体。系统会自动发现本机已安装的常见智能体 CLI（如 Pi、Aider、Claude Code、Codex、Gemini、OpenCode、CodeBuddy 等），新安装后会自动加入列表。" : "自己添加的智能体可修改默认大模型、启停和删除；管理员共享的智能体可通过默认模型下拉框或「个人设置」配置仅对自己生效的覆盖。"}</p>
+        <p className="muted small">{isAdmin ? "「别名」列可为每个 Agent 设置仅对自己生效的显示名称，保存后单聊、群聊、@ 提及等处都会优先显示别名；「默认大模型」可为每个 Agent 选择系统或个人的 LLM 供应商及模型，单聊和群聊都会使用该设置；远程 Agent 则跟随所选好友的智能体。系统会自动发现本机已安装的常见智能体 CLI（如 Pi、Aider、Claude Code、Codex、Gemini、OpenCode、CodeBuddy 等），新安装后会自动加入列表。" : "自己添加的智能体可修改默认大模型、启停和删除；「别名」列可设置仅对自己生效的显示名称，保存后单聊、群聊、@ 提及等处都会优先显示别名。管理员共享的智能体可通过默认模型下拉框或「个人设置」配置仅对自己生效的覆盖。"}</p>
         <table className="table">
-          <thead><tr><th>ID</th><th>名称</th><th>类型</th><th>范围</th><th>默认大模型 / 远程来源</th><th>启用</th><th>配置</th><th>操作</th></tr></thead>
+          <thead><tr><th>ID</th><th>名称</th><th>别名</th><th>类型</th><th>范围</th><th>默认大模型 / 远程来源</th><th>启用</th><th>配置</th><th>操作</th></tr></thead>
           <tbody>
             {agents.map((a) => {
               const editable = isAdmin || !!a.canEdit || !!a.own;
@@ -282,49 +285,51 @@ export default function AgentsTab({ users, onChanged, isAdmin }: { users: User[]
               return (
                 <Fragment key={a.id}>
                   <tr>
-                    <td><code>{a.id}</code></td><td>{a.name}{a.settings?.alias && <span className="tag" title="你的别名（仅对自己生效）">我的别名：{a.settings.alias}</span>}<div className="muted small">{a.description}</div></td><td>{a.kind}</td>
+                    <td><code>{a.id}</code></td><td>{a.name}<div className="muted small">{a.description}</div></td>
+                    <td>
+                      <input
+                        className="agent-alias-input"
+                        maxLength={60}
+                        value={aliasDrafts[a.id] || ""}
+                        onChange={(e) => setAliasDrafts((cur) => ({ ...cur, [a.id]: e.target.value }))}
+                        onBlur={() => void saveAlias(a)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+                        }}
+                        disabled={busy === a.id}
+                        placeholder={busy === a.id ? "保存中…" : "设置别名"}
+                        aria-label={`${a.name} 的别名`}
+                        title="仅对自己生效；留空恢复原名称"
+                      />
+                    </td>
+                    <td>{a.kind}</td>
                     <td>{a.scope === "system" ? "system" : `user${a.ownerUserId ? ` · ${a.ownerUserId}` : ""}`}</td>
                     <td>{isFriendRemote(a) ? <span className="muted small">远程调用：{remoteInfo(a)}</span> : <LlmModelSelect value={llmValue(a)} onChange={(v) => { if (isAdmin || a.own) void setAgentLlm(a, v); else void setPersonalModel(a, v); }} providers={providers} placeholder={isAdmin || a.own ? undefined : "跟随默认配置（不覆盖）"} />}</td>
                     <td>{editable ? <input type="checkbox" checked={a.enabled} onChange={() => void toggle(a)} /> : <input type="checkbox" checked={a.enabled} disabled title="共享智能体由管理员启停" />}</td>
                     <td>{editable && a.config ? <code className="ellipsis">{JSON.stringify(a.config)}</code> : <span className="muted small">管理员配置</span>}</td>
                     <td className="actions">
-                      <button className="small-btn" type="button" onClick={() => setExpanded(isOpen ? "" : a.id)}>{isOpen ? "收起" : (isAdmin ? "别名" : "个人设置")}</button>
+                      {!isAdmin && <button className="small-btn" type="button" onClick={() => setExpanded(isOpen ? "" : a.id)}>{isOpen ? "收起" : "个人设置"}</button>}
                       {canDelete && <button className="danger small-btn" onClick={() => void remove(a)} type="button">删除</button>}
                     </td>
                   </tr>
-                  {isOpen && (
+                  {isOpen && !isAdmin && (
                     <tr className="agent-settings-row">
-                      <td colSpan={8}>
+                      <td colSpan={9}>
                         <div className="agent-personal-panel">
-                          <p className="muted small">{isAdmin ? "别名仅对你自己生效，设置后在单聊、群聊和 @ 提及中优先显示该别名。" : (a.own ? "默认大模型可在上表直接修改；下方别名与自定义指令仅对你自己生效。" : "默认大模型可在上表选择个人覆盖（仅对自己生效）；下方别名与自定义指令同样仅对你自己生效。")}</p>
-                          <label className="form-label">别名（仅自己可见）
-                            <input
-                              maxLength={60}
-                              value={aliasDrafts[a.id] || ""}
-                              onChange={(e) => setAliasDrafts((cur) => ({ ...cur, [a.id]: e.target.value }))}
-                              placeholder="例如：小助手；留空则使用原名称"
+                          <p className="muted small">{a.own ? "默认大模型可在上表直接修改；下方自定义指令仅对你自己生效。" : "默认大模型可在上表选择个人覆盖（仅对自己生效）；下方自定义指令同样仅对你生效。"}</p>
+                          <label className="form-label">自定义指令（仅自己）
+                            <textarea
+                              rows={2}
+                              maxLength={2000}
+                              value={drafts[a.id] || ""}
+                              onChange={(e) => setDrafts((cur) => ({ ...cur, [a.id]: e.target.value }))}
+                              placeholder="例如：回答尽量简洁并使用中文；会附加到此智能体的系统提示或对话上下文中"
                             />
                           </label>
-                          <div className="actions" style={{ marginTop: 4 }}>
-                            <button type="button" onClick={() => void saveAlias(a)} disabled={busy === a.id}>{busy === a.id ? "保存中…" : "保存别名"}</button>
+                          <div className="actions" style={{ marginTop: 6 }}>
+                            <button type="button" onClick={() => void saveInstruction(a, true)} disabled={busy === a.id}>重置个人设置</button>
+                            <button className="primary" type="button" onClick={() => void saveInstruction(a)} disabled={busy === a.id}>{busy === a.id ? "保存中…" : "保存个人设置"}</button>
                           </div>
-                          {!isAdmin && (
-                            <>
-                              <label className="form-label">自定义指令（仅自己）
-                                <textarea
-                                  rows={2}
-                                  maxLength={2000}
-                                  value={drafts[a.id] || ""}
-                                  onChange={(e) => setDrafts((cur) => ({ ...cur, [a.id]: e.target.value }))}
-                                  placeholder="例如：回答尽量简洁并使用中文；会附加到此智能体的系统提示或对话上下文中"
-                                />
-                              </label>
-                              <div className="actions" style={{ marginTop: 6 }}>
-                                <button type="button" onClick={() => void saveInstruction(a, true)} disabled={busy === a.id}>重置个人设置</button>
-                                <button className="primary" type="button" onClick={() => void saveInstruction(a)} disabled={busy === a.id}>{busy === a.id ? "保存中…" : "保存个人设置"}</button>
-                              </div>
-                            </>
-                          )}
                         </div>
                       </td>
                     </tr>
@@ -332,7 +337,7 @@ export default function AgentsTab({ users, onChanged, isAdmin }: { users: User[]
                 </Fragment>
               );
             })}
-            {!agents.length && <tr><td colSpan={8} className="muted">暂无 Agent</td></tr>}
+            {!agents.length && <tr><td colSpan={9} className="muted">暂无 Agent</td></tr>}
           </tbody>
         </table>
       </section>

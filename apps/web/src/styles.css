@@ -74,6 +74,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .agent-personal-panel { display: flex; flex-direction: column; gap: 6px; max-width: 720px; white-space: normal; }
 .agent-personal-panel .form-label { display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; color: var(--muted); white-space: normal; }
 .agent-personal-panel textarea, .agent-personal-panel input { width: 100%; white-space: normal; }
+.agent-alias-input { width: 130px; max-width: 100%; }
 
 /* App shell */
 .app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }

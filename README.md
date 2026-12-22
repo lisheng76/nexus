@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.4.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.4.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.4.8 — 2026-12-22
+- Agent（本地 / 远程）列表移除操作列的「别名」按钮，在「名称」列后新增「别名」列，可直接输入并自动保存（失焦或回车）
+- 别名保存后单聊、群聊、成员列表、@ 提及、智能体下拉与授权列表等位置均优先显示别名
 
 ### v1.4.7 — 2026-12-22
 - 群聊「成员已添加」提示信息 5 秒后自动关闭
