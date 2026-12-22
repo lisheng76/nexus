@@ -124,6 +124,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   const selectedRef = useRef("");
   const suggestionsKeyRef = useRef("");
   const suggestionsReqRef = useRef(0);
+  const suppressEnterUntilRef = useRef(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -450,12 +451,15 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
   }
 
   function applyPromptSuggestion(text: string) {
+    // Fill the input only; never send automatically. Guard against a synthetic Enter
+    // right after tapping the arrow (e.g. when the mobile keyboard opens).
+    suppressEnterUntilRef.current = Date.now() + 600;
     setDraft(text);
     setSuggest(null);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
-      el.focus();
+      try { el.focus({ preventScroll: true }); } catch { el.focus(); }
       try { el.setSelectionRange(text.length, text.length); } catch { /* ignore */ }
     });
   }
@@ -585,7 +589,8 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                         className="prompt-suggestion-arrow"
                         title="填入输入框"
                         aria-label={`填入输入框：${text}`}
-                        onClick={() => applyPromptSuggestion(text)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); applyPromptSuggestion(text); }}
                       >→</button>
                     </div>
                   ))}
@@ -613,6 +618,7 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
                     }
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
+                      if (Date.now() < suppressEnterUntilRef.current) return;
                       void send();
                     }
                   }}

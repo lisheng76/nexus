@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.3.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.3.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,9 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.3.6 — 2026-12-22
+- Fixed direct-chat prompt suggestion arrow: clicking `→` now only fills the input box (never auto-sends), with event default/propagation prevented and Enter ignored for 600ms after filling to avoid accidental mobile-keyboard sends
 
 ### v1.3.5 — 2026-12-22
 - Faster TTS playback: long replies are split into sentence chunks, with the first chunk played as soon as it is ready and next chunks prefetched while playing
