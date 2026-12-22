@@ -836,12 +836,19 @@ export class ChatService extends Service {
         beforeRunFiles = new Map((await this.files.scanWorkspaceFiles(user.id)).map((f) => [f.path, f.hash]));
       } catch { /* optional generated-file detection */ }
 
+      const senderBlocks = parseBlocks(
+        this.db.get<any>("SELECT content_json FROM chat_messages WHERE id = ?", userMessageId)?.content_json,
+      );
+      const syncFiles = senderBlocks
+        .filter((b): b is Extract<ContentBlock, { type: "file" }> => b.type === "file" && typeof b.path === "string" && !!b.path)
+        .map((b) => b.path);
       const result = await this.agents.run(agent, {
         prompt,
         cwd: this.files.workspaceRoot(user.id),
         userId: user.id,
         nativeSessionId,
         history,
+        syncFiles,
         signal: controller.signal,
         onEvent,
       });

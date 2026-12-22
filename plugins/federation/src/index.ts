@@ -13,7 +13,7 @@ import {
   verify,
 } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { hostname, networkInterfaces } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import dgram from "node:dgram";
@@ -127,7 +127,7 @@ function lanAddress(): string {
       if (item.family === "IPv4" && !item.internal && !item.address.startsWith("169.254.")) ips.push(item.address);
     }
   }
-  const preferred = ips.find((ip) => /^192\.168\./.test(ip) || /^10\./.test(ip) || /^172\.(1[6-9]|2\d|3[01])\./.test(ip));
+  const preferred = ips.find((ip) => /^10\./.test(ip)) || ips.find((ip) => /^172\.(1[6-9]|2\d|3[01])\./.test(ip)) || ips.find((ip) => /^192\.168\./.test(ip));
   const ip = preferred || ips[0] || "";
   return `http://${ip || "127.0.0.1"}:${port}`;
 }
@@ -834,7 +834,7 @@ export class FederationService extends Service {
           method: m,
           headers: this.peerHeaders(m, path, body, dev.token || ""),
           body: bodyText,
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(20000),
         });
         const text = await res.text();
         let data: any = null;
@@ -860,7 +860,7 @@ export class FederationService extends Service {
         this.pendingRpc.set(id, { resolve, reject, timer });
         void this.sendEnvelope(dev.id, "rpc_request", id, { method: m, path, body: body ?? null }).catch((e) => {
           clearTimeout(timer); this.pendingRpc.delete(id);
-          reject(new HttpError(503, "DEVICE_OFFLINE", `无法连接设备：${String((e as Error)?.message || e)}`));
+          reject(new HttpError(503, "DEVICE_OFFLINE", `无法连接设备：${String((lastError as Error)?.message || (e as Error)?.message || e)}`));
         });
       });
       return result;
@@ -914,7 +914,7 @@ export class FederationService extends Service {
         return { nativeSessionId: null, text: "", thinking: "", stopReason: "error", error: "远程设备未返回结果" };
       } catch (e) {
         if (e instanceof HttpError) throw e;
-        lastError = e;
+        lastError = new Error(`${String(e)}${(e as any)?.cause ? `: ${String((e as any).cause)}` : ""}`);
       }
     }
     // Relay streaming fallback.
@@ -925,7 +925,7 @@ export class FederationService extends Service {
       this.pendingRuns.set(id, { onEvent, resolve, reject, timer });
       void this.sendEnvelope(dev.id, "run_request", id, { agentId, body: payload }).catch((e) => {
         clearTimeout(timer); this.pendingRuns.delete(id);
-        reject(new HttpError(503, "DEVICE_OFFLINE", `无法连接设备：${String((e as Error)?.message || lastError || e)}`));
+        reject(new HttpError(503, "DEVICE_OFFLINE", `无法连接设备：${String((lastError as Error)?.message || (e as Error)?.message || e)}`));
       });
     });
   }
@@ -1040,10 +1040,11 @@ export class FederationService extends Service {
       const abs = resolve(root, rel.split("/").join(sep));
       if (!(abs === root || abs.startsWith(root + sep))) continue;
       const buf = Buffer.from(f.dataBase64.replace(/^data:[^,]*,/, ""), "base64");
-      if (buf.length > MAX_SYNC_FILE || total + buf.length > MAX_SYNC_TOTAL) continue;
+      if (buf.length > MAX_SYNC_FILE || total + buf.length > MAX_SYNC_TOTAL * 2) continue;
       total += buf.length;
       await mkdir(dirname(abs), { recursive: true });
-      await writeFile(abs, buf);
+      if (f.append) await appendFile(abs, buf);
+      else await writeFile(abs, buf);
     }
   }
   private async peerFsPull(fromId: string): Promise<{ files: Array<{ path: string; dataBase64: string }> }> {
@@ -1051,14 +1052,46 @@ export class FederationService extends Service {
     return { files: await this.collectDirFiles(root) };
   }
 
-  private async syncWorkspaceToRemote(dev: DeviceRow, localCwd: string): Promise<Map<string, string>> {
+  private async syncWorkspaceToRemote(dev: DeviceRow, localCwd: string, syncFiles?: string[]): Promise<Map<string, string>> {
     const before = new Map<string, string>();
     if (!localCwd || !existsSync(localCwd)) return before;
-    const files = await this.collectDirFiles(localCwd);
-    for (const f of files) {
+    const allFiles = await this.collectDirFiles(localCwd);
+    for (const f of allFiles) {
       try { before.set(f.path, sha256Hex(Buffer.from(f.dataBase64, "base64"))); } catch { /* ignore */ }
     }
-    await this.callPeer(dev, "POST", "/api/v1/peer/fs/push", { files });
+    // Sync only files referenced by the trigger message (plus generated files returned by pull).
+    let files = allFiles;
+    if (syncFiles !== undefined) {
+      const wanted = new Set(syncFiles.map((p) => String(p || "").replace(/\\/g, "/").replace(/^\/+/, "")));
+      files = wanted.size ? allFiles.filter((f) => wanted.has(f.path)) : [];
+    }
+    // Send in small batches/chunks so it works within the 4MB JSON body limit and over slow links.
+    const CHUNK = 512 * 1024;
+    const MAX_BATCH_CHARS = 1400 * 1024;
+    let batch: Array<{ path: string; dataBase64: string; append: boolean }> = [];
+    let batchChars = 0;
+    const flush = async () => {
+      if (!batch.length) return;
+      await this.callPeer(dev, "POST", "/api/v1/peer/fs/push", { files: batch });
+      batch = []; batchChars = 0;
+    };
+    for (const f of files) {
+      const buf = Buffer.from(f.dataBase64, "base64");
+      if (buf.length <= CHUNK) {
+        const item = { path: f.path, dataBase64: f.dataBase64, append: false };
+        if (batchChars + item.dataBase64.length > MAX_BATCH_CHARS) await flush();
+        batch.push(item); batchChars += item.dataBase64.length;
+      } else {
+        for (let offset = 0; offset < buf.length; offset += CHUNK) {
+          const part = buf.subarray(offset, Math.min(buf.length, offset + CHUNK)).toString("base64");
+          const item = { path: f.path, dataBase64: part, append: offset > 0 };
+          if (batchChars + item.dataBase64.length > MAX_BATCH_CHARS) await flush();
+          batch.push(item); batchChars += item.dataBase64.length;
+        }
+      }
+      if (batchChars >= MAX_BATCH_CHARS) await flush();
+    }
+    await flush();
     return before;
   }
   private async pullWorkspaceFromRemote(dev: DeviceRow, localCwd: string, before: Map<string, string>): Promise<void> {
@@ -1095,7 +1128,7 @@ export class FederationService extends Service {
       ? { ...input, prompt: `${input.prompt}\n\n[用户自定义指令]\n${customInstruction}` }
       : input;
     try {
-      const before = await this.syncWorkspaceToRemote(dev, runInput.cwd);
+      const before = await this.syncWorkspaceToRemote(dev, runInput.cwd, runInput.syncFiles);
       const result = await this.callPeerRun(dev, remoteAgentId, {
         prompt: runInput.prompt,
         nativeSessionId: runInput.nativeSessionId ?? null,
@@ -1200,11 +1233,20 @@ export class FederationService extends Service {
         try {
           const data = JSON.parse(msg.toString("utf8"));
           if (!data || data.nexus !== "federation" || !data.deviceId || data.deviceId === this.local.device_id) return;
-          this.upsertDevice({
-            id: String(data.deviceId), name: String(data.name || data.deviceId), address: String(data.address || ""),
-            port: Number(data.port || 8091), publicKey: String(data.publicKey || ""), source: "lan", online: true,
-          });
-          const dev = this.getDevice(String(data.deviceId));
+          const id = String(data.deviceId);
+          const existing = this.getDevice(id);
+          if (existing && (existing.source === "manual" || existing.source === "relay")) {
+            this.db.run(
+              "UPDATE devices SET online = 1, last_seen = ?, public_key = CASE WHEN public_key = '' THEN ? ELSE public_key END, updated_at = ? WHERE id = ?",
+              nowIso(), String(data.publicKey || ""), nowIso(), id,
+            );
+          } else {
+            this.upsertDevice({
+              id, name: String(data.name || id), address: String(data.address || ""),
+              port: Number(data.port || 8091), publicKey: String(data.publicKey || ""), source: "lan", online: true,
+            });
+          }
+          const dev = this.getDevice(id);
           if (dev && data.publicKey) {
             const last = this.lastSyncAt.get(dev.id) || 0;
             if (Date.now() - last > 6000) { this.lastSyncAt.set(dev.id, Date.now()); void this.syncDeviceAgents(dev); }

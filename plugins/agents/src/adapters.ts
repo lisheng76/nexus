@@ -24,6 +24,8 @@ export interface AgentRunInput {
   userId?: string;
   nativeSessionId?: string | null;
   history?: AgentHistoryMessage[];
+  /** Optional workspace-relative files referenced by the trigger message to sync to remote agents. */
+  syncFiles?: string[];
   signal?: AbortSignal;
   onEvent: (event: AgentStreamEvent) => void;
 }

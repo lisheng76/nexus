@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.1 — 2026-12-22
+- 修复跨设备局域网发现地址选择与手工设备地址被覆盖问题，优先使用 10.x 局域网地址
+- 跨设备文件同步改为仅同步本次消息引用的文件，支持大文件分块/分批传输，降低跨机延迟
+- 修复大工作区同步触发 4MB 请求体限制导致远程智能体调用超时的问题
 
 ### v1.6.0 — 2026-12-22
 - 新增 `apps/relay`（WebSocket/HTTP 轻量中继，不持久化内容；默认 `http://82.157.11.229:40963/` 可配置）与「设备互联」设置页，支持设备 Token 查看/重置/吊销、手动地址+Token/邀请串直连

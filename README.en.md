@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.6.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.6.1 — 2026-12-22
+- Fixed LAN discovery address selection and prevented manual device addresses from being overwritten; prefer 10.x LAN addresses
+- Cross-device file sync now syncs only files referenced by the current message and supports chunked/batched transfer for large files, reducing cross-machine latency
+- Fixed large workspace sync hitting the 4MB request limit and timing out remote agent calls
 
 ### v1.6.0 — 2026-12-22
 - Added `apps/relay` (lightweight WebSocket/HTTP relay, no content persistence; default `http://82.157.11.229:40963/`, configurable) and a "Device Federation" settings page with device token view/reset/revoke and manual address+token/invite direct connect

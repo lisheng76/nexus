@@ -686,12 +686,16 @@ export class GroupChatService extends Service {
         let cfgNa: Record<string, unknown> = {};
         try { cfgNa = JSON.parse(member.config?.nativeSessionId ? member.config_json || "{}" : "{}"); } catch { cfgNa = {}; }
         const nativeSessionId = member.config && typeof member.config.nativeSessionId === "string" ? member.config.nativeSessionId : null;
+        const triggerFiles = parseBlocks(trigger?.content_json)
+          .filter((b): b is Extract<Block, { type: "file" }> => b.type === "file" && typeof b.path === "string" && !!b.path)
+          .map((b) => b.path);
         const result = await this.agents.run(agent, {
           prompt,
           cwd: this.files.workspaceRoot(groupRow.owner_user_id),
           userId: actor.id,
           nativeSessionId,
           history: [],
+          syncFiles: triggerFiles,
           signal: controller.signal,
           onEvent,
         });

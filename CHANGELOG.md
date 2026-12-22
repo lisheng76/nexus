@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.1] - 2026-12-22
+
+### Fixed
+- Federation LAN discovery prefers 10.x/172.16-31 addresses over 192.168 and no longer overwrites manually/relay-registered device addresses.
+- Remote run workspace sync only uploads files referenced by the trigger message (`AgentRunInput.syncFiles`) and chunks/batches uploads under 4MB; fixed real cross-machine timeout caused by syncing whole workspaces.
+- `peerFsPush` supports append chunks; direct peer calls use a 20s timeout and surface the real direct error when relay fallback also fails.
+
 ## [1.6.0] - 2026-12-22
 
 ### Added
@@ -259,6 +266,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.1]: https://github.com/lisheng76/nexus/releases/tag/v1.6.1
 [1.6.0]: https://github.com/lisheng76/nexus/releases/tag/v1.6.0
 [1.5.5]: https://github.com/lisheng76/nexus/releases/tag/v1.5.5
 [1.5.4]: https://github.com/lisheng76/nexus/releases/tag/v1.5.4
