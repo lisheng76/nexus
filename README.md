@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.5 — 2026-12-22
+- Claude Code 与 OpenCode 智能体配置默认全局大模型后，自动通过 Nexus 全局供应商调用，不再依赖各自 CLI 的本地账号/模型配置
+- 新增内置 Anthropic 兼容桥接与 OpenCode 自定义供应商配置注入；CLI 执行失败时返回明确错误信息而非空回复
+- 新增 `phase21` 集成测试覆盖 Claude/OpenCode 经 Nexus 全局供应商回复
 
 ### v1.6.4 — 2026-12-22
 - 全局（系统级）大模型供应商自动同步到其他联网 Nexus 设备，跨设备智能体可直接选择并使用

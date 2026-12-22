@@ -96,6 +96,7 @@ export class AgentsService extends Service {
   static inject = ["db", "http", "auth", "rbac", "audit", "providers"] as string[];
 
   private dismissedBuiltins = new Set<string>();
+  private claudeProxyTokens = new Map<string, { baseUrl: string; apiKey: string; model: string }>();
 
   constructor(ctx: Context) {
     super(ctx, "agents");
@@ -108,6 +109,13 @@ export class AgentsService extends Service {
     // Clean up orphan Prime Agent workers left over from a previous gateway process.
     setTimeout(() => { void this.cleanupOrphanPrimeAgents().catch(() => {}); }, 0);
     const http = ctx.http as HttpServer;
+    http.post("/api/v1/agent-llm/anthropic/v1/messages", async (rc) => {
+      await this.handleClaudeProxyMessage(rc);
+    });
+    http.post("/api/v1/agent-llm/anthropic/v1/messages/count_tokens", async (rc) => {
+      await rc.readJson().catch(() => ({}));
+      rc.sendJson(200, { input_tokens: 1 });
+    });
     http.get("/api/v1/admin/agents", async (rc) => {
       const actor = await this.requireAdmin(rc);
       const agents = this.listAll().map((a) => ({ ...a, alias: this.getUserAgentSettings(actor.id, a.id).alias }));
@@ -741,11 +749,132 @@ export class AgentsService extends Service {
         }
       }
       const runInput = this.withUserInstruction(input, cfg, adapter, customInstruction);
-      return await this.runAdapterWithPrimeRecovery(effective, cfg, runInput, adapter);
+      return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
     }
     const adapter = adapterFor(effective);
     const runInput = this.withUserInstruction(input, cfg, adapter, customInstruction);
-    return await this.runAdapterWithPrimeRecovery(effective, cfg, runInput, adapter);
+    return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
+  }
+
+  /** Run adapter, wiring Claude Code CLI to an OpenAI-compatible Nexus provider through a local Anthropic-compatible bridge. */
+  private async runAdapterWithLlmProxy(effective: AgentDefinition, cfg: Record<string, unknown>, input: AgentRunInput, adapter: string): Promise<AgentRunResult> {
+    let token = "";
+    const llm = cfg._llm && typeof cfg._llm === "object" ? cfg._llm as Record<string, unknown> : null;
+    if (adapter === "claude" && llm && typeof llm.baseUrl === "string" && llm.baseUrl && typeof llm.model === "string" && llm.model) {
+      token = newId("nxp");
+      this.claudeProxyTokens.set(token, { baseUrl: llm.baseUrl, apiKey: typeof llm.apiKey === "string" ? llm.apiKey : "", model: llm.model });
+      cfg._claudeProxy = { token, url: `http://127.0.0.1:${Number(process.env.NEXUS_PORT || 8091)}/api/v1/agent-llm/anthropic` };
+    }
+    try {
+      return await this.runAdapterWithPrimeRecovery(effective, cfg, input, adapter);
+    } finally {
+      if (token) this.claudeProxyTokens.delete(token);
+    }
+  }
+
+  private async handleClaudeProxyMessage(rc: RouteContext): Promise<void> {
+    const rawAuth = String(rc.req.headers["x-api-key"] || rc.req.headers["authorization"] || "").replace(/^Bearer\s+/i, "").trim();
+    const prov = this.claudeProxyTokens.get(rawAuth);
+    if (!prov) throw new HttpError(401, "UNAUTHORIZED", "Unknown agent LLM proxy token");
+    const body = await rc.readJson();
+    if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+    const messages: Array<{ role: string; content: string }> = [];
+    const extractBlocks = (content: unknown): string => {
+      if (typeof content === "string") return content;
+      if (!Array.isArray(content)) return "";
+      const parts: string[] = [];
+      for (const block of content) {
+        if (!isRecord(block)) continue;
+        if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
+        else if (block.type === "tool_result" && block.content !== undefined) parts.push(extractBlocks(block.content));
+      }
+      return parts.join("\n").trim();
+    };
+    if (body.system !== undefined) {
+      const sys = extractBlocks(body.system);
+      if (sys) messages.push({ role: "system", content: sys });
+    }
+    for (const m of Array.isArray(body.messages) ? body.messages : []) {
+      if (!isRecord(m)) continue;
+      const text = extractBlocks(m.content);
+      if (!text) continue;
+      messages.push({ role: m.role === "assistant" ? "assistant" : "user", content: text });
+    }
+    if (!messages.some((m) => m.role !== "system")) messages.push({ role: "user", content: "" });
+    const url = prov.baseUrl.endsWith("/chat/completions") ? prov.baseUrl : `${prov.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+    const wantStream = body.stream !== false;
+    let upstream: Response;
+    try {
+      upstream = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(prov.apiKey ? { authorization: `Bearer ${prov.apiKey}` } : {}) },
+        body: JSON.stringify({ model: prov.model, messages, stream: wantStream }),
+        signal: AbortSignal.timeout(300000),
+      });
+    } catch (e) {
+      rc.sendJson(502, { type: "error", error: { type: "api_error", message: String((e as Error)?.message || e) } });
+      return;
+    }
+    if (!upstream.ok) {
+      const text = await upstream.text().catch(() => "");
+      rc.sendJson(upstream.status >= 400 ? upstream.status : 502, { type: "error", error: { type: "api_error", message: `HTTP ${upstream.status}: ${text.slice(0, 500)}` } });
+      return;
+    }
+    if (!wantStream) {
+      const data: any = await upstream.json().catch(() => null);
+      const text = String(data?.choices?.[0]?.message?.content || "");
+      rc.sendJson(200, {
+        id: newId("msg"), type: "message", role: "assistant", model: prov.model,
+        content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null,
+        usage: { input_tokens: 0, output_tokens: Math.max(1, Math.ceil(text.length / 4)) },
+      });
+      return;
+    }
+    rc.res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
+    const send = (event: string, data: unknown) => { try { rc.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ } };
+    send("message_start", {
+      type: "message_start",
+      message: { id: newId("msg"), type: "message", role: "assistant", model: prov.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } },
+    });
+    send("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+    let fullText = "";
+    const parseLine = (line: string) => {
+      if (!line.startsWith("data:")) return;
+      const data = line.slice(5).trim();
+      if (!data || data === "[DONE]") return;
+      let ev: any;
+      try { ev = JSON.parse(data); } catch { return; }
+      for (const choice of ev.choices || []) {
+        const t = choice?.delta?.content ?? choice?.message?.content;
+        if (typeof t === "string" && t) {
+          fullText += t;
+          send("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: t } });
+        }
+      }
+    };
+    try {
+      const reader = upstream.body?.getReader();
+      if (reader) {
+        const dec = new TextDecoder();
+        let buf = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+          let idx: number;
+          while ((idx = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, idx);
+            buf = buf.slice(idx + 1);
+            parseLine(line);
+          }
+        }
+        if (buf.trim()) parseLine(buf);
+      }
+    } catch { /* stream closed */ }
+    send("content_block_stop", { type: "content_block_stop", index: 0 });
+    send("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: Math.max(1, Math.ceil(fullText.length / 4)) } });
+    send("message_stop", { type: "message_stop" });
+    rc.res.end();
   }
 
   private withUserInstruction(input: AgentRunInput, cfg: Record<string, unknown>, adapter: string, customInstruction: string): AgentRunInput {

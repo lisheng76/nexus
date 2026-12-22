@@ -609,14 +609,16 @@ async function runClaudeLike(input: AgentRunInput, col: ProcCollector, cfg: Reco
   const command = String(cfg.command || defaultCommand);
   const sessionId = col.sessionId || randomUUID();
   setSession(input, col, sessionId);
+  const proxy = cfg._claudeProxy && typeof cfg._claudeProxy === "object" ? cfg._claudeProxy as { token?: string; url?: string } : null;
   const args = ["-p", "--output-format", "stream-json", "--verbose"];
   if (skipPermissions) args.push("--dangerously-skip-permissions");
   if (col.sessionId) {
     const isNew = !input.nativeSessionId;
     args.push(isNew ? "--session-id" : "--resume", sessionId);
   }
-  if (typeof cfg.model === "string" && cfg.model) args.push("--model", cfg.model);
+  if (!proxy?.token && typeof cfg.model === "string" && cfg.model) args.push("--model", cfg.model);
   let toolSeq = 0;
+  let claudeError = "";
   const parseLine = (line: string) => {
     const ev = parseJsonLine(line);
     if (!ev) {
@@ -648,18 +650,29 @@ async function runClaudeLike(input: AgentRunInput, col: ProcCollector, cfg: Reco
       if (!col.text && typeof ev.result === "string") emitText(input, col, ev.result);
       if (ev.is_error) {
         const msg = typeof ev.result === "string" ? ev.result : "执行失败";
+        claudeError = msg;
         input.onEvent({ type: "tool_end", id: "", name: "", output: msg, isError: true });
       }
     }
   };
-  return await runStreamingProcess(input, col, {
+  const claudeEnv = llmEnv(cfg);
+  if (proxy?.token && proxy?.url) {
+    claudeEnv.ANTHROPIC_BASE_URL = proxy.url;
+    claudeEnv.ANTHROPIC_AUTH_TOKEN = proxy.token;
+    claudeEnv.ANTHROPIC_API_KEY = proxy.token;
+    claudeEnv.ANTHROPIC_MODEL = "nexus";
+    claudeEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+  }
+  const res = await runStreamingProcess(input, col, {
     command,
     args,
     promptVia: "stdin",
     parseLine,
     timeoutMs: agentTimeoutMs(cfg),
-    extraEnv: llmEnv(cfg),
+    extraEnv: claudeEnv,
   });
+  if (claudeError) return { ...res, stopReason: "error", error: claudeError };
+  return res;
 }
 
 async function runGemini(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
@@ -682,12 +695,36 @@ async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record
   const command = String(cfg.command || "opencode");
   const args = ["run", "--format", "json"];
   if (col.sessionId) args.push("--session", col.sessionId);
-  if (typeof cfg.model === "string" && cfg.model && cfg.model !== "default") args.push("--model", cfg.model);
+  const llm = cfg._llm && typeof cfg._llm === "object" ? cfg._llm as Record<string, unknown> : null;
+  const extraEnv = llmEnv(cfg);
+  if (llm && typeof llm.baseUrl === "string" && llm.baseUrl && typeof llm.model === "string" && llm.model) {
+    const model = llm.model;
+    const provider: Record<string, unknown> = {
+      name: "Nexus LLM",
+      package: "@ai-sdk/openai-compatible",
+      settings: { baseURL: llm.baseUrl, ...(typeof llm.apiKey === "string" && llm.apiKey ? { apiKey: llm.apiKey } : {}) },
+      models: { [model]: { name: model } },
+    };
+    const content = {
+      $schema: "https://opencode.ai/v2/config.json",
+      model: `nexus/${model}`,
+      providers: { nexus: provider },
+    };
+    extraEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(content);
+    extraEnv.OPENCODE_DISABLE_AUTOUPDATE = "1";
+    args.push("--model", `nexus/${model}`);
+  } else if (typeof cfg.model === "string" && cfg.model && cfg.model !== "default") args.push("--model", cfg.model);
   let toolSeq = 0;
+  let runtimeError = "";
   const parseLine = (line: string) => {
     const ev = parseJsonLine(line);
     if (!ev) return;
     if (typeof ev.sessionID === "string" && ev.sessionID) setSession(input, col, ev.sessionID);
+    if (ev.type === "error") {
+      const err = ev.error ?? ev.message ?? ev;
+      runtimeError = extractText(typeof err === "string" ? err : err?.message ?? err?.data?.message ?? err) || "OpenCode 执行失败";
+      return;
+    }
     if (ev.type === "text" && ev.part && typeof ev.part.text === "string") emitText(input, col, ev.part.text);
     else if (ev.type === "reasoning" && ev.part && typeof ev.part.text === "string") emitThinking(input, col, ev.part.text);
     else if (ev.type === "tool_use" && ev.part) {
@@ -697,14 +734,18 @@ async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record
       input.onEvent({ type: "tool_end", id: String(ev.part.callID || ev.part.id || ""), name: String(ev.part.tool || ""), output: extractText(ev.part.state?.output ?? ev.part.output ?? ""), isError: !!ev.part.isError });
     }
   };
-  return await runStreamingProcess(input, col, {
+  const res = await runStreamingProcess(input, col, {
     command,
     args,
     promptVia: "stdin",
     parseLine,
     timeoutMs: agentTimeoutMs(cfg),
-    extraEnv: llmEnv(cfg),
+    extraEnv,
   });
+  if (runtimeError && (res.stopReason === "error" || !res.text.trim())) {
+    return { ...res, stopReason: "error", error: runtimeError };
+  }
+  return res;
 }
 
 async function runCodex(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
