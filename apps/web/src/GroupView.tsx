@@ -355,8 +355,11 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
           {groups.map((g) => (
             <div key={g.id} className={`chat-session-item ${g.id === selectedId ? "active" : ""}`}>
               <button className="chat-session-open" type="button" onClick={() => setSelectedId(g.id)}>
-                <span className="title">{g.title}</span>
-                <span className="muted small">{g.mode === "parallel" ? "并行" : "顺序"} · {g.memberCount ?? 0} 人{g.running ? " · 运行中" : ""}</span>
+                <span className="title-row">
+                  <span className="title">{g.title}</span>
+                  {g.running && <span className="running-dot" title="运行中" aria-label="运行中" />}
+                </span>
+                <span className="muted small">{g.mode === "parallel" ? "并行" : "顺序"} · {g.memberCount ?? 0} 人</span>
               </button>
               {g.ownerUserId === currentUserId && <button className="chat-session-del" type="button" title="删除群聊" onClick={() => deleteGroup(g.id)}>×</button>}
             </div>
@@ -404,8 +407,8 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
               <div className="group-members-row">
                 {detail.members.map((m) => (
                   <span key={`${m.type}:${m.id}`} className={`member-chip ${m.type}`} title={`${m.type} · ${m.id}`}>
-                    {MEMBER_ICON[m.type] || "👤"} {m.displayName}
-                    {isOwner && m.type !== "user" && <button type="button" className="chip-x" onClick={() => removeMember(m.type, m.id)}>×</button>}
+                    <span className="member-chip-label">{MEMBER_ICON[m.type] || "👤"} {m.displayName}</span>
+                    {isOwner && m.type !== "user" && <button type="button" className="chip-x member-chip-x" title="移出群聊" aria-label={`移出 ${m.displayName}`} onClick={() => removeMember(m.type, m.id)}>×</button>}
                   </span>
                 ))}
               </div>

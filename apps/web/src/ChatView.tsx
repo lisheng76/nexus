@@ -463,8 +463,11 @@ export default function ChatView({ agents }: { agents: Agent[] }) {
           {sessions.map((s) => (
             <div key={s.id} className={`chat-session-item ${s.id === selectedId ? "active" : ""}`}>
               <button type="button" className="chat-session-open" onClick={() => setSelectedId(s.id)}>
-                <span className="title">{s.title || "新会话"}</span>
-                <span className="muted small">{s.agentName || s.agentId}{s.running ? " · 运行中" : ""}</span>
+                <span className="title-row">
+                  <span className="title">{s.title || "新会话"}</span>
+                  {s.running && <span className="running-dot" title="运行中" aria-label="运行中" />}
+                </span>
+                <span className="muted small">{s.agentName || s.agentId}</span>
               </button>
               <button type="button" className="chat-session-del" title="删除会话" onClick={() => deleteSession(s.id)}>×</button>
             </div>

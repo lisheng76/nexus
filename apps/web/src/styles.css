@@ -126,6 +126,10 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .chat-session-item.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); }
 .chat-session-open { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; background: transparent; border: 0; text-align: left; padding: 7px 8px; }
 .chat-session-open .title { font-size: 0.84rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title-row { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; }
+.title-row .title { flex: 1; min-width: 0; max-width: 100%; }
+.running-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3b82f6; flex-shrink: 0; box-shadow: 0 0 0 2px color-mix(in srgb, #3b82f6 22%, transparent); animation: running-blink 1.1s ease-in-out infinite; }
+@keyframes running-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 .chat-session-del { background: transparent; border: 0; color: var(--muted); padding: 0 8px; font-size: 1rem; }
 .chat-session-del:hover { color: var(--danger); }
 .chat-main { flex: 1; min-width: 0; min-height: 0; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; overflow: hidden; }
@@ -172,7 +176,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .group-mode-select { padding: 5px 10px; font-size: 0.82rem; min-height: 34px; background: var(--panel2); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 8px; font-weight: 600; }
 .group-admin-toggle { min-height: 34px; }
 .group-members-row { display: flex; flex-wrap: wrap; gap: 4px; }
-.member-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 0.74rem; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel2); }
+.member-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 0.74rem; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel2); min-width: 0; }
+.member-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-chip-x { flex-shrink: 0; display: inline-grid; place-items: center; min-width: 20px; min-height: 20px; padding: 0 3px; font-size: 0.95rem; line-height: 1; }
 .member-chip.agent { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
 .member-chip.channel_contact { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 .group-add-member { margin-top: 4px; margin-bottom: 0; }
@@ -298,12 +304,12 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
     order: 2;
     width: 100%;
     flex-direction: row;
-    gap: 4px;
+    gap: 2px;
     border-right: 0;
     border-top: 1px solid var(--border);
-    padding: 5px 6px calc(5px + env(safe-area-inset-bottom));
-    padding-left: max(6px, env(safe-area-inset-left));
-    padding-right: max(6px, env(safe-area-inset-right));
+    padding: 3px 4px calc(3px + env(safe-area-inset-bottom));
+    padding-left: max(4px, env(safe-area-inset-left));
+    padding-right: max(4px, env(safe-area-inset-right));
     background: color-mix(in srgb, var(--panel) 92%, var(--bg));
   }
   .sidebar button {
@@ -311,15 +317,15 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    padding: 6px 2px;
-    min-height: 48px;
-    font-size: 0.76rem;
-    border-radius: 10px;
+    gap: 1px;
+    padding: 3px 2px;
+    min-height: 40px;
+    font-size: 0.68rem;
+    border-radius: 8px;
   }
   .sidebar button .small { display: none; }
-  .nav-label { flex-direction: column; gap: 2px; align-items: center; }
-  .nav-icon { font-size: 1.15rem; width: auto; }
+  .nav-label { flex-direction: column; gap: 1px; align-items: center; }
+  .nav-icon { font-size: 0.95rem; width: auto; }
 
   /* Settings: horizontal tab strip */
   .settings-layout { flex-direction: column; gap: 8px; }
@@ -404,9 +410,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .group-head-actions { gap: 4px; }
   .group-mode-select { font-size: 16px !important; min-height: 38px; padding: 4px 7px; max-width: 122px; flex-shrink: 0; }
   .group-admin-toggle { min-height: 38px; padding: 5px 7px; font-size: 0.74rem; flex-shrink: 0; }
-  .group-members-row { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
-  .group-members-row::-webkit-scrollbar { display: none; }
-  .member-chip { flex-shrink: 0; font-size: 0.72rem; white-space: nowrap; max-width: 55vw; overflow: hidden; text-overflow: ellipsis; }
+  .group-members-row { flex-wrap: wrap; overflow: visible; padding-bottom: 0; }
+  .member-chip { flex-shrink: 0; font-size: 0.72rem; white-space: nowrap; max-width: 100%; overflow: visible; }
+  .member-chip-x { min-width: 24px; min-height: 24px; padding: 0 5px; color: var(--muted); }
   .group-add-member { gap: 5px; }
   .group-add-member select { flex: 1 1 100px; }
   .group-add-member button { flex: 1 1 100%; min-height: 38px; }
@@ -470,7 +476,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .topbar .brand-row.small .logo { width: 26px; height: 26px; font-size: 0.85rem; }
   .brand-row.small b { font-size: 0.88rem; }
   .topbar-actions button { padding: 6px 7px; font-size: 0.8rem; }
-  .sidebar button { font-size: 0.7rem; }
+  .sidebar button { font-size: 0.62rem; }
   .group-mode-select { max-width: 102px; }
 }
 
@@ -480,8 +486,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .group-members-row { display: none; }
   .topbar { padding-top: calc(4px + env(safe-area-inset-top)); padding-bottom: 4px; }
   .main { padding: 6px; }
-  .sidebar { padding: 3px 6px calc(3px + env(safe-area-inset-bottom)); }
-  .sidebar button { min-height: 40px; padding: 4px 2px; }
+  .sidebar { padding: 2px 4px calc(2px + env(safe-area-inset-bottom)); }
+  .sidebar button { min-height: 34px; padding: 2px 2px; font-size: 0.64rem; }
+  .nav-icon { font-size: 0.85rem; }
   .chat-composer { padding: 4px 6px; }
   .composer-row textarea { min-height: 36px; max-height: 80px; }
   .chat-thread { padding: 6px; gap: 6px; }

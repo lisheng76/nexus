@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.3.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.3.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -47,6 +47,8 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
 - 附件上传（图片、音频、视频、HTML、PDF、CSV、JSON、文本等）
 - **`#` 工作区文件上下文**：从当前工作区选择文件，服务端校验并内联文本内容到 Prompt
 - **`/` 斜杠菜单**：列出可用智能体与命令（`/new`、`/stop`、`/clear`、`/help`），可即时切换当前会话智能体
+- **运行时长**：Agent 适配器默认**不设置运行超时**，长任务可长时间运行（可在 Agent `config.timeoutSeconds` 中显式配置超时秒数，未配置/0 表示不超时）；运行中的会话在标题旁显示蓝色闪烁圆点
+- **移动端细节**：底部导航按钮更紧凑；群成员标签（含智能体）的移除 `×` 始终可见可点；会话条单行横向滑动
 - **当前会话切换智能体**：单聊顶部下拉菜单（或 `/agent`）切换智能体后，原会话消息保留，下一条消息会把此前用户/助手对话作为上下文带入新智能体继续聊天
 - 运行中发送消息：无状态适配器自动 **steer**（中止当前运行并以新消息重启），有状态 CLI 适配器自动**排队**在当前回复结束后执行
 - 自动附件上下文：Agent 生成/修改的工作区文件自动挂到回复并内联渲染
@@ -323,6 +325,12 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.3.1 — 2026-12-22
+- 移除 Agent 适配器默认 600 秒超时（不再出现 `nexus timeout`）；长任务可长时间运行，需要限制时可通过 `config.timeoutSeconds` 显式配置
+- 运行中的会话在标题旁显示蓝色闪烁圆点，替换原来的「运行中」文字
+- 移动端底部导航按钮缩小；群聊顶部成员标签（含智能体）的移除 `×` 按钮在手机端始终可见可点
+- 共 11 个集成测试文件全部通过
 
 ### v1.3.0 — 2026-12-22
 - 管理员与普通用户共用同一套智能体管理界面（`AgentsTab`）与统一管理接口 `/api/v1/agents/manage`，仅权限不同

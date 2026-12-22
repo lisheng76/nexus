@@ -202,6 +202,13 @@ function setSession(input: AgentRunInput, col: ProcCollector, sid: string): void
   input.onEvent({ type: "session", nativeSessionId: sid });
 }
 
+function agentTimeoutMs(cfg: Record<string, unknown>): number {
+  const raw = cfg.timeoutSeconds;
+  if (raw === undefined || raw === null || raw === "") return 0;
+  const seconds = Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+}
+
 function llmEnv(cfg: Record<string, unknown>): Record<string, string> {
   const llm = (cfg as any)._llm;
   if (!llm || typeof llm !== "object") return {};
@@ -242,13 +249,16 @@ async function runStreamingProcess(
   let stderr = "";
   let finished = false;
   let abortListener: (() => void) | null = null;
-  const timeoutMs = opts.timeoutMs || 600000;
-  const timer = setTimeout(() => {
-    if (finished) return;
-    stderr += "\n[nexus] timeout";
-    killTree(proc);
-  }, timeoutMs);
-  if (timer.unref) timer.unref();
+  const timeoutMs = opts.timeoutMs ?? 0;
+  let timer: NodeJS.Timeout | null = null;
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      if (finished) return;
+      stderr += "\n[nexus] timeout";
+      killTree(proc);
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+  }
 
   if (input.signal) {
     abortListener = () => killTree(proc);
@@ -314,7 +324,7 @@ async function runStreamingProcess(
     proc.once("close", (c) => resolveExit(c));
   });
   finished = true;
-  clearTimeout(timer);
+  if (timer) clearTimeout(timer);
   if (abortListener && input.signal) input.signal.removeEventListener("abort", abortListener);
   if (input.signal?.aborted) {
     return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "aborted", error: "已中止" };
@@ -422,7 +432,7 @@ async function runPrimeAgent(input: AgentRunInput, col: ProcCollector, cfg: Reco
     args,
     promptVia: "stdin",
     parseLine: (line) => parser(line),
-    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
   });
 }
@@ -437,7 +447,7 @@ async function runDsh(input: AgentRunInput, col: ProcCollector, cfg: Record<stri
     args,
     promptVia: "stdin",
     parseLine: (line) => parser(line),
-    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
   });
 }
@@ -494,7 +504,7 @@ async function runClaudeLike(input: AgentRunInput, col: ProcCollector, cfg: Reco
     args,
     promptVia: "stdin",
     parseLine,
-    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
   });
 }
@@ -510,7 +520,7 @@ async function runGemini(input: AgentRunInput, col: ProcCollector, cfg: Record<s
     args,
     promptVia: "stdin",
     textMode: true,
-    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
   });
 }
@@ -539,7 +549,7 @@ async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record
     args,
     promptVia: "stdin",
     parseLine,
-    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
   });
 }
@@ -575,7 +585,7 @@ async function runCodex(input: AgentRunInput, col: ProcCollector, cfg: Record<st
     args,
     promptVia: "stdin",
     parseLine,
-    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
   });
 }
@@ -663,7 +673,7 @@ async function runGeneric(input: AgentRunInput, col: ProcCollector, cfg: Record<
     promptVia,
     textMode,
     parseLine: (line) => parser(line),
-    timeoutMs: Number(cfg.timeoutSeconds || 600) * 1000,
+    timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
   });
 }

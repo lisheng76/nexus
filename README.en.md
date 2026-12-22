@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.3.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.3.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -47,6 +47,8 @@ Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and
 - Attachments (images, audio, video, HTML, PDF, CSV, JSON, text, …)
 - **`#` workspace-file context**: pick files from the current workspace; server-validated content is inlined into the prompt
 - **`/` slash menu**: lists available agents and commands (`/new`, `/stop`, `/clear`, `/help`), with instant agent switching for the current session
+- **Long-running tasks**: agent adapters have **no default run timeout** (no more `nexus timeout`); set `config.timeoutSeconds` explicitly to enable a limit (unset/0 means unlimited). Running sessions show a blue blinking dot next to the title instead of text.
+- **Mobile polish**: more compact bottom navigation buttons; the remove `×` button on group member chips (including agents) is always visible and tappable on phones; single-row horizontally scrolling session strips.
 - **Switch agent in the current session**: picking another agent in the direct-chat dropdown (or `/agent`) keeps existing messages; the next message carries prior user/assistant turns as context into the new agent
 - Messages sent during a run: stateless adapters **steer** (abort + restart with the new message); stateful CLI adapters **queue** and run automatically after the current reply
 - Generated/changed workspace files are attached to assistant replies as `file` blocks and rendered inline
@@ -322,6 +324,12 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.3.1 — 2026-12-22
+- Removed the default 600-second agent adapter timeout (`nexus timeout`); long tasks can run indefinitely unless `config.timeoutSeconds` is explicitly configured
+- Running sessions show a blue blinking dot beside the title instead of the "运行中" text
+- Smaller mobile bottom navigation buttons; group member chip remove `×` buttons (including agents) stay visible and tappable on phones
+- All 11 integration test files pass
 
 ### v1.3.0 — 2026-12-22
 - Shared agent management UI (`AgentsTab`) and unified `/api/v1/agents/manage` APIs for both admins and regular users; behavior differs only by permissions
