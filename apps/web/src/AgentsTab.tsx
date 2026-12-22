@@ -275,7 +275,7 @@ export default function AgentsTab({ users, onChanged, isAdmin }: { users: User[]
           {isAdmin && <button type="button" onClick={() => void discover()} disabled={busy === "__discover"}>{busy === "__discover" ? "扫描中…" : "扫描本机智能体"}</button>}
         </div>
         <p className="muted small">{isAdmin ? "「别名」列可为每个 Agent 设置仅对自己生效的显示名称，保存后单聊、群聊、@ 提及等处都会优先显示别名；「默认大模型」可为每个 Agent 选择系统或个人的 LLM 供应商及模型，单聊和群聊都会使用该设置；远程 Agent 则跟随所选好友的智能体。系统会自动发现本机已安装的常见智能体 CLI（如 Pi、Aider、Claude Code、Codex、Gemini、OpenCode、CodeBuddy 等），新安装后会自动加入列表。" : "自己添加的智能体可修改默认大模型、启停和删除；「别名」列可设置仅对自己生效的显示名称，保存后单聊、群聊、@ 提及等处都会优先显示别名。管理员共享的智能体可通过默认模型下拉框或「个人设置」配置仅对自己生效的覆盖。"}</p>
-        <table className="table">
+        <table className="table agents-table">
           <thead><tr><th>ID</th><th>名称</th><th>别名</th><th>类型</th><th>范围</th><th>默认大模型 / 远程来源</th><th>启用</th><th>配置</th><th>操作</th></tr></thead>
           <tbody>
             {agents.map((a) => {
@@ -285,8 +285,8 @@ export default function AgentsTab({ users, onChanged, isAdmin }: { users: User[]
               return (
                 <Fragment key={a.id}>
                   <tr>
-                    <td><code>{a.id}</code></td><td>{a.name}<div className="muted small">{a.description}</div></td>
-                    <td>
+                    <td data-label="ID"><code>{a.id}</code></td><td data-label="名称">{a.name}<div className="muted small">{a.description}</div></td>
+                    <td data-label="别名">
                       <input
                         className="agent-alias-input"
                         maxLength={60}
@@ -302,12 +302,12 @@ export default function AgentsTab({ users, onChanged, isAdmin }: { users: User[]
                         title="仅对自己生效；留空恢复原名称"
                       />
                     </td>
-                    <td>{a.kind}</td>
-                    <td>{a.scope === "system" ? "system" : `user${a.ownerUserId ? ` · ${a.ownerUserId}` : ""}`}</td>
-                    <td>{isFriendRemote(a) ? <span className="muted small">远程调用：{remoteInfo(a)}</span> : <LlmModelSelect value={llmValue(a)} onChange={(v) => { if (isAdmin || a.own) void setAgentLlm(a, v); else void setPersonalModel(a, v); }} providers={providers} placeholder={isAdmin || a.own ? undefined : "跟随默认配置（不覆盖）"} />}</td>
-                    <td>{editable ? <input type="checkbox" checked={a.enabled} onChange={() => void toggle(a)} /> : <input type="checkbox" checked={a.enabled} disabled title="共享智能体由管理员启停" />}</td>
-                    <td>{editable && a.config ? <code className="ellipsis">{JSON.stringify(a.config)}</code> : <span className="muted small">管理员配置</span>}</td>
-                    <td className="actions">
+                    <td data-label="类型">{a.kind}</td>
+                    <td data-label="范围">{a.scope === "system" ? "system" : `user${a.ownerUserId ? ` · ${a.ownerUserId}` : ""}`}</td>
+                    <td data-label="默认大模型 / 远程来源">{isFriendRemote(a) ? <span className="muted small">远程调用：{remoteInfo(a)}</span> : <LlmModelSelect value={llmValue(a)} onChange={(v) => { if (isAdmin || a.own) void setAgentLlm(a, v); else void setPersonalModel(a, v); }} providers={providers} placeholder={isAdmin || a.own ? undefined : "跟随默认配置（不覆盖）"} />}</td>
+                    <td data-label="启用">{editable ? <input type="checkbox" checked={a.enabled} onChange={() => void toggle(a)} /> : <input type="checkbox" checked={a.enabled} disabled title="共享智能体由管理员启停" />}</td>
+                    <td data-label="配置">{editable && a.config ? <code className="ellipsis">{JSON.stringify(a.config)}</code> : <span className="muted small">管理员配置</span>}</td>
+                    <td className="actions" data-label="操作">
                       {!isAdmin && <button className="small-btn" type="button" onClick={() => setExpanded(isOpen ? "" : a.id)}>{isOpen ? "收起" : "个人设置"}</button>}
                       {canDelete && <button className="danger small-btn" onClick={() => void remove(a)} type="button">删除</button>}
                     </td>
@@ -337,7 +337,7 @@ export default function AgentsTab({ users, onChanged, isAdmin }: { users: User[]
                 </Fragment>
               );
             })}
-            {!agents.length && <tr><td colSpan={9} className="muted">暂无 Agent</td></tr>}
+            {!agents.length && <tr><td colSpan={9} className="muted" data-label="">暂无 Agent</td></tr>}
           </tbody>
         </table>
       </section>

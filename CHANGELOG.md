@@ -7,6 +7,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 ### Changed
 - Agents management table: removed the "别名" operation button; added an inline "别名" column after "名称" that saves on blur/Enter (admin-only alias panel removed, normal users keep "个人设置" for custom instructions).
 - Admin `/api/v1/admin/agents` now includes the current admin's alias; grant list displays alias when set. Aliases remain the preferred display name across chat/group/dropdown/@mention views.
+- Compacted the Agent management table; on mobile (`≤760px`) it renders as per-agent cards using `data-label` columns so the full table is visible without horizontal scrolling.
 
 ## [1.4.7] - 2026-12-22
 

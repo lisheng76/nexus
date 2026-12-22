@@ -328,6 +328,7 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 ### v1.4.8 — 2026-12-22
 - Agent (local/remote) list: removed the "别名" action button and added an "别名" column right after "名称"; entering an alias saves automatically on blur or Enter
 - Saved aliases are preferred everywhere in the UI: direct chat, group chat, member lists, @ mentions, agent dropdowns and the admin grant list
+- Compact Agent list table; on mobile each row becomes a compact card so all columns are fully visible without horizontal scrolling
 
 ### v1.4.7 — 2026-12-22
 - Group chat "成员已添加" (member added) notice now auto-dismisses after 5 seconds

@@ -74,7 +74,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .agent-personal-panel { display: flex; flex-direction: column; gap: 6px; max-width: 720px; white-space: normal; }
 .agent-personal-panel .form-label { display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; color: var(--muted); white-space: normal; }
 .agent-personal-panel textarea, .agent-personal-panel input { width: 100%; white-space: normal; }
-.agent-alias-input { width: 130px; max-width: 100%; }
+.table .agent-alias-input { width: 130px; max-width: 100%; height: 28px; padding: 3px 6px; font-size: 0.78rem; }
+.agents-table th, .agents-table td { padding: 6px 5px; font-size: 0.8rem; }
+.agents-table td .muted.small { font-size: 0.72rem; }
 
 /* App shell */
 .app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
@@ -385,6 +387,27 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .table { display: block; overflow-x: auto; white-space: nowrap; -webkit-overflow-scrolling: touch; max-width: 100%; }
   .table th, .table td { padding: 7px 8px; }
   .table select, .table input:not([type="checkbox"]) { font-size: 16px; padding: 6px 8px; }
+
+  /* Agent management table: compact card rows, fully visible without horizontal scrolling */
+  .table.agents-table { display: block; overflow: visible; white-space: normal; font-size: 0.78rem; width: 100%; }
+  .agents-table thead { display: none; }
+  .agents-table tbody { display: flex; flex-direction: column; gap: 6px; }
+  .agents-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3px 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+  .agents-table tr.agent-settings-row { display: block; border: 0; padding: 0; background: transparent; }
+  .agents-table td { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .agents-table td::before { content: attr(data-label); font-size: 0.62rem; line-height: 1.2; color: var(--muted); font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+  .agents-table td[data-label="名称"], .agents-table td[data-label="别名"], .agents-table td[data-label="默认大模型 / 远程来源"], .agents-table td[data-label="配置"] { grid-column: 1 / -1; }
+  .agents-table td[data-label="ID"], .agents-table td[data-label="类型"], .agents-table td[data-label="范围"], .agents-table td[data-label="启用"], .agents-table td[data-label="配置"] { flex-direction: row; align-items: baseline; gap: 4px; }
+  .agents-table td[data-label="别名"] { flex-direction: row; align-items: center; gap: 5px; }
+  .agents-table td.actions { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 5px; grid-column: 1 / -1; }
+  .agents-table td[data-label=""] { grid-column: 1 / -1; }
+  .agents-table td[data-label=""]::before { content: none; }
+  .agents-table .agent-settings-row td { display: block; }
+  .agents-table .agent-settings-row td::before { content: none; }
+  .agents-table .agent-alias-input { flex: 1 1 auto; width: auto; min-width: 0; height: 28px; font-size: 14px; padding: 2px 6px; }
+  .agents-table select, .agents-table input:not([type="checkbox"]) { font-size: 14px; padding: 3px 6px; }
+  .agents-table code.ellipsis { display: block; max-width: 100%; white-space: normal; word-break: break-all; }
+  .agents-table input[type="checkbox"] { width: 18px; height: 18px; }
   .ellipsis { max-width: 150px; }
   .checkbox-list { max-height: 45dvh; }
   .modal-backdrop { padding: 10px; }
