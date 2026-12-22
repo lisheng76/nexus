@@ -90,8 +90,6 @@ const BUILTIN_AGENTS: Array<{
   { id: "qwen", name: "Qwen Code", description: "Qwen Code CLI（-p 非交互）", kind: "local", commands: ["qwen"], config: { adapter: "generic", command: "qwen", args: ["-p"], promptVia: "arg", inputFormat: "text" } },
   { id: "crush", name: "Crush", description: "Charm Crush coding agent CLI", kind: "local", commands: ["crush"], config: { adapter: "generic", command: "crush", args: ["run", "-q"], promptVia: "arg", inputFormat: "text" } },
   { id: "cursor-agent", name: "Cursor Agent", description: "Cursor CLI agent（-p 非交互）", kind: "local", commands: ["cursor-agent"], config: { adapter: "generic", command: "cursor-agent", args: ["-p"], promptVia: "arg", inputFormat: "text" } },
-  { id: "copilot", name: "GitHub Copilot CLI", description: "GitHub Copilot CLI（-p 非交互）", kind: "local", commands: ["copilot"], config: { adapter: "generic", command: "copilot", args: ["-p"], promptVia: "arg", inputFormat: "text" } },
-  { id: "interpreter", name: "Open Interpreter", description: "Open Interpreter CLI（--message 非交互）", kind: "local", commands: ["interpreter", "interpreter-classic"], config: { adapter: "generic", command: "interpreter", args: ["--message"], promptVia: "arg", inputFormat: "text" } },
 ];
 
 export class AgentsService extends Service {
@@ -259,8 +257,26 @@ export class AgentsService extends Service {
     return row ? rowToAgent(row) : null;
   }
 
+  /** Remove locally discovered agents that are broken/unsupported (e.g. incomplete Copilot/Interpreter installs). */
+  private cleanupObsoleteBuiltins(): void {
+    for (const id of ["copilot", "interpreter"]) {
+      const row = this.db.get<any>("SELECT * FROM agents WHERE id = ?", id);
+      if (!row || row.scope !== "system") continue;
+      let cfg: Record<string, unknown> = {};
+      try { cfg = JSON.parse(row.config_json || "{}"); } catch { cfg = {}; }
+      if (cfg.command !== id) continue;
+      const refs = Number(this.db.get<any>("SELECT COUNT(*) AS c FROM chat_sessions WHERE agent_id = ?", id)?.c || 0);
+      if (refs > 0) {
+        this.db.run("UPDATE agents SET enabled = 0, updated_at = ? WHERE id = ?", nowIso(), id);
+      } else {
+        this.db.run("DELETE FROM agents WHERE id = ?", id);
+      }
+    }
+  }
+
   /** Discover known local agent CLIs in PATH and common install directories; returns newly added ids. */
   private seedBuiltins(): string[] {
+    this.cleanupObsoleteBuiltins();
     const now = nowIso();
     const added: string[] = [];
     for (const b of BUILTIN_AGENTS) {

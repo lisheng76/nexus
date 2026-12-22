@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.4.2] - 2026-12-22
+
+### Fixed
+- Copy button (speaker row in direct/group chat) verified to copy only the current message's text blocks; improved `clipboard.ts` fallback for mobile/non-secure HTTP (fixed 1px transparent readonly textarea, explicit selection, `execCommand('copy')`).
+- Removed unreliable discovery entries (GitHub Copilot CLI/Open Interpreter) and added `cleanupObsoleteBuiltins()` to delete/disable leftover rows discovered by v1.4.0.
+- Smoke-tested every remaining local agent via live gateway: Echo, Prime Agent, Pi, Aider, DeepSeek Harness, OpenCode, Gemini CLI, Claude Code, WorkBuddy Code and Codex all returned `done` with text.
+
 ## [1.4.1] - 2026-12-22
 
 ### Fixed
@@ -175,6 +182,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.4.2]: https://github.com/lisheng76/nexus/releases/tag/v1.4.2
 [1.4.1]: https://github.com/lisheng76/nexus/releases/tag/v1.4.1
 [1.4.0]: https://github.com/lisheng76/nexus/releases/tag/v1.4.0
 [1.3.9]: https://github.com/lisheng76/nexus/releases/tag/v1.3.9
