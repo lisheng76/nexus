@@ -78,6 +78,17 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .agents-table th, .agents-table td { padding: 6px 5px; font-size: 0.8rem; }
 .agents-table td .muted.small { font-size: 0.72rem; }
 
+/* LLM provider list: compact single-line rows */
+.table.providers-table th, .table.providers-table td { padding: 4px 6px; vertical-align: middle; }
+.providers-table td { font-size: 0.78rem; }
+.providers-table .provider-name { white-space: nowrap; }
+.providers-table .provider-url code { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.72rem; padding: 1px 5px; }
+.providers-table .provider-default select { width: 100%; min-width: 0; max-width: 190px; height: 28px; padding: 2px 6px; font-size: 0.74rem; }
+.providers-table .provider-models, .providers-table .provider-meta { font-size: 0.72rem; white-space: nowrap; }
+.providers-table .provider-actions { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.providers-table .provider-actions button.small-btn { padding: 3px 6px; font-size: 0.72rem; line-height: 1.2; }
+.providers-table .provider-row-status { margin-top: 2px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.68rem; line-height: 1.25; }
+
 /* App shell */
 .app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0; }
@@ -342,6 +353,32 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 @media (max-width: 1024px) {
   .sidebar { width: 150px; }
   .settings-nav { width: 160px; }
+  .providers-table .provider-meta { font-size: 0.68rem; }
+}
+
+@media (max-width: 1240px) {
+  /* Provider list: compact cards without horizontal scrolling */
+  .table.providers-table { display: block; overflow: visible; white-space: normal; font-size: 0.78rem; width: 100%; }
+  .providers-table thead { display: none; }
+  .providers-table tbody { display: flex; flex-direction: column; gap: 6px; }
+  .providers-table tr.provider-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+  .providers-table tr.provider-row td { display: flex; align-items: center; min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .providers-table tr.provider-row td.provider-name { grid-column: 1; grid-row: 1; font-size: 0.86rem; }
+  .providers-table tr.provider-row td.provider-meta { grid-column: 2; grid-row: 1; justify-content: flex-end; font-size: 0.68rem; white-space: nowrap; }
+  .providers-table tr.provider-row td.provider-url { grid-column: 1 / -1; grid-row: 2; }
+  .providers-table tr.provider-row td.provider-url code { width: 100%; max-width: 100%; font-size: 0.72rem; }
+  .providers-table tr.provider-row td.provider-default { grid-column: 1; grid-row: 3; }
+  .providers-table .provider-default select { width: 100%; max-width: 100%; height: 30px; padding: 3px 6px; font-size: 14px; }
+  .providers-table tr.provider-row td.provider-models { grid-column: 2; grid-row: 3; justify-content: flex-end; font-size: 0.7rem; white-space: nowrap; }
+  .providers-table tr.provider-row td.provider-actions-cell { grid-column: 1 / -1; grid-row: 4; flex-direction: column; align-items: stretch; gap: 3px; }
+  .providers-table .provider-actions { flex-wrap: wrap; gap: 4px; }
+  .providers-table .provider-actions button.small-btn { flex: 0 1 auto; padding: 4px 9px; min-height: 30px; font-size: 0.76rem; }
+  .providers-table .provider-row-status { max-width: 100%; white-space: normal; overflow-wrap: anywhere; font-size: 0.68rem; }
+  .providers-table tr.provider-empty-row td { display: block; padding: 6px 2px; border: 0; }
+}
+
+@media (max-width: 560px) {
+  .providers-table .provider-actions button.small-btn { flex: 1 1 auto; padding: 4px 6px; }
 }
 
 @media (max-width: 760px) {

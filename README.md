@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.11-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.12-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.12 — 2026-12-23
+- 优化大模型供应商设置界面的供应商列表显示：压缩桌面端表格行高与操作按钮尺寸，Base URL 超长时省略、操作按钮保持单行排列
+- 窄屏和移动端下自动切换为紧凑卡片布局，避免供应商列表横向滚动，并保持默认模型、模型数量、范围/Key 与操作按钮清晰可用
 
 ### v1.6.11 — 2026-12-23
 - 修复 OpenCode 智能体选择自定义 Nexus 供应商/模型时提示 `Model unavailable` 的问题：改用独立 standalone 进程和隔离配置目录，确保注入的供应商配置生效

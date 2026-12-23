@@ -348,16 +348,16 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
       </section>
       <section className="card">
         <h3>供应商列表（{providers.length}）</h3>
-        <table className="table">
+        <table className="table providers-table">
           <thead><tr><th>名称</th><th>Base URL</th><th>默认模型</th><th>模型</th><th>范围 / Key</th><th></th></tr></thead>
           <tbody>
             {providers.map((p) => {
               const models: string[] = Array.from(new Set([...(p.models || []), ...(p.defaultModel ? [p.defaultModel] : [])]));
               return (
-                <tr key={p.id}>
-                  <td><b>{p.name}</b>{!p.enabled && <span className="badge error">已禁用</span>}</td>
-                  <td><code>{p.baseUrl}</code></td>
-                  <td>
+                <tr key={p.id} className="provider-row">
+                  <td className="provider-name"><b>{p.name}</b>{!p.enabled && <span className="badge error">已禁用</span>}</td>
+                  <td className="provider-url"><code title={p.baseUrl}>{p.baseUrl}</code></td>
+                  <td className="provider-default">
                     {canManage(p) ? (
                       <select value={p.defaultModel || ""} onChange={(e) => void saveDefaultModel(p, e.target.value)}>
                         <option value="">未设置</option>
@@ -365,19 +365,21 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
                       </select>
                     ) : <span>{p.defaultModel || "-"}</span>}
                   </td>
-                  <td className="muted small">{models.length ? `${models.length} 个` : "未获取"}</td>
-                  <td className="muted small">{p.scope === "system" ? "系统" : "个人"} · {p.apiKeySet ? "Key 已设置" : "Key 未设置"}</td>
-                  <td className="actions">
-                    {canManage(p) && <button className="small-btn" type="button" onClick={() => void refreshProviderModels(p)}>刷新模型</button>}
-                    {canManage(p) && <button className="small-btn" type="button" onClick={() => startEdit(p)}>编辑</button>}
-                    {canManage(p) && <button className="small-btn" type="button" onClick={() => void test(p)}>测试</button>}
-                    {canManage(p) && <button className="danger small-btn" type="button" onClick={() => void remove(p.id, p.name)}>删除</button>}
-                    {rowStatus[p.id] && <span className="muted small" style={{ flexBasis: "100%" }}>{rowStatus[p.id]}</span>}
+                  <td className="provider-models muted small">{models.length ? `${models.length} 个` : "未获取"}</td>
+                  <td className="provider-meta muted small">{p.scope === "system" ? "系统" : "个人"} · {p.apiKeySet ? "Key 已设置" : "Key 未设置"}</td>
+                  <td className="provider-actions-cell">
+                    <div className="provider-actions">
+                      {canManage(p) && <button className="small-btn" type="button" onClick={() => void refreshProviderModels(p)}>刷新模型</button>}
+                      {canManage(p) && <button className="small-btn" type="button" onClick={() => startEdit(p)}>编辑</button>}
+                      {canManage(p) && <button className="small-btn" type="button" onClick={() => void test(p)}>测试</button>}
+                      {canManage(p) && <button className="danger small-btn" type="button" onClick={() => void remove(p.id, p.name)}>删除</button>}
+                    </div>
+                    {rowStatus[p.id] && <div className="provider-row-status muted small" title={rowStatus[p.id]}>{rowStatus[p.id]}</div>}
                   </td>
                 </tr>
               );
             })}
-            {!providers.length && <tr><td colSpan={6} className="muted">暂无供应商</td></tr>}
+            {!providers.length && <tr className="provider-empty-row"><td colSpan={6} className="muted">暂无供应商</td></tr>}
           </tbody>
         </table>
       </section>

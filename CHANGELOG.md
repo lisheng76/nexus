@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.12] - 2026-12-23
+
+### Changed
+- LLM provider settings list is now more compact: desktop table rows tightened from ~45px to ~37px, action buttons stay on one line with smaller padding, long Base URLs are truncated with an ellipsis (full URL in tooltip), and row status is compact.
+- On narrow screens (<=1240px, including tablets and phones) the provider list automatically becomes compact cards without horizontal scrolling, keeping name, scope/Key, Base URL, default model, model count, and actions readable.
+
 ## [1.6.11] - 2026-12-23
 
 ### Fixed
@@ -342,6 +348,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.12]: https://github.com/lisheng76/nexus/releases/tag/v1.6.12
 [1.6.11]: https://github.com/lisheng76/nexus/releases/tag/v1.6.11
 [1.6.10]: https://github.com/lisheng76/nexus/releases/tag/v1.6.10
 [1.6.9]: https://github.com/lisheng76/nexus/releases/tag/v1.6.9
