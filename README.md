@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.10-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.11-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.11 — 2026-12-23
+- 修复 OpenCode 智能体选择自定义 Nexus 供应商/模型时提示 `Model unavailable` 的问题：改用独立 standalone 进程和隔离配置目录，确保注入的供应商配置生效
+- 修复 WorkBuddy（CodeBuddy CLI）智能体选择自定义 Nexus 供应商/模型时报模型不支持的问题：自动注入项目级 `.codebuddy/models.json`，将所选供应商/模型映射为 OpenAI 兼容自定义模型
+- 大模型供应商“测试”现在会实际向所选默认模型发起一次 `chat/completions` 请求，不再只检查 `/models` 列表
 
 ### v1.6.10 — 2026-12-23
 - 彻底解决智能体响应慢/长时间无回复：不再整段串行 Agent 执行，改为每个会话/群聊使用独立执行工作区，生成文件在会话内隔离检测后合并回用户工作区

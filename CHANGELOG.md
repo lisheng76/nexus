@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.11] - 2026-12-23
+
+### Fixed
+- OpenCode adapter: when an agent selects a Nexus LLM provider, spawn `opencode --standalone` with an isolated `OPENCODE_CONFIG_DIR` so `OPENCODE_CONFIG_CONTENT` is honored even when a shared background OpenCode service is running (fixes `Model unavailable: nexus/<model>`).
+- WorkBuddy / CodeBuddy adapter: inject `<session cwd>/.codebuddy/models.json` declaring the selected Nexus provider/model as an OpenAI-compatible custom model (`url = <baseUrl>/chat/completions`, `apiKey = ${NEXUS_LLM_API_KEY}`, `supportsToolCall: true`), fixing CodeBuddy rejecting external model IDs.
+- Provider connection test now validates both `/models` and a minimal `chat/completions` call against the provider's default/selected model, returning the actual error when the model is unavailable.
+
 ## [1.6.10] - 2026-12-23
 
 ### Fixed
@@ -335,6 +342,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.11]: https://github.com/lisheng76/nexus/releases/tag/v1.6.11
 [1.6.10]: https://github.com/lisheng76/nexus/releases/tag/v1.6.10
 [1.6.9]: https://github.com/lisheng76/nexus/releases/tag/v1.6.9
 [1.6.8]: https://github.com/lisheng76/nexus/releases/tag/v1.6.8

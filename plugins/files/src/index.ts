@@ -19,7 +19,7 @@ interface AuthLike {
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
-const SNAPSHOT_SKIP_DIRS = new Set([".git", "node_modules", ".nexus", "__pycache__", ".venv", "venv"]);
+const SNAPSHOT_SKIP_DIRS = new Set([".git", "node_modules", ".nexus", ".codebuddy", "__pycache__", ".venv", "venv"]);
 const ENV_DIR_RE = /^\.?venv([-_.].*)?$/i;
 const IS_WINDOWS = process.platform === "win32";
 

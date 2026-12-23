@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, extname, isAbsolute, join } from "node:path";
@@ -665,6 +665,36 @@ async function runClaudeLike(input: AgentRunInput, col: ProcCollector, cfg: Reco
     claudeEnv.ANTHROPIC_MODEL = "nexus";
     claudeEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
   }
+  // WorkBuddy / CodeBuddy only accepts models declared in models.json; inject the selected Nexus
+  // provider as a project-local custom OpenAI-compatible model so it works with any provider/model.
+  const isWorkbuddy = String(cfg.adapter || "") === "workbuddy" || /codebuddy/i.test(command);
+  const llmForWorkbuddy = cfg._llm && typeof cfg._llm === "object" ? cfg._llm as Record<string, unknown> : null;
+  if (isWorkbuddy && !proxy?.token && llmForWorkbuddy && typeof llmForWorkbuddy.baseUrl === "string" && llmForWorkbuddy.baseUrl) {
+    const model = String(cfg.model || llmForWorkbuddy.model || "").trim();
+    if (model) {
+      try {
+        const baseUrl = String(llmForWorkbuddy.baseUrl).replace(/\/+$/, "");
+        const url = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
+        const cbDir = join(input.cwd, ".codebuddy");
+        mkdirSync(cbDir, { recursive: true });
+        writeFileSync(join(cbDir, "models.json"), JSON.stringify({
+          models: [{
+            id: model,
+            name: model,
+            vendor: String(llmForWorkbuddy.providerName || "Nexus"),
+            apiKey: "${NEXUS_LLM_API_KEY}",
+            maxInputTokens: 131072,
+            maxOutputTokens: 16384,
+            url,
+            supportsToolCall: true,
+            supportsImages: false,
+          }],
+          availableModels: [model],
+        }, null, 2), "utf8");
+        claudeEnv.CODEBUDDY_MODEL = model;
+      } catch { /* ignore custom model config errors */ }
+    }
+  }
   const res = await runStreamingProcess(input, col, {
     command,
     args,
@@ -706,6 +736,7 @@ async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record
   if (col.sessionId) args.push("--session", col.sessionId);
   const llm = cfg._llm && typeof cfg._llm === "object" ? cfg._llm as Record<string, unknown> : null;
   const extraEnv = llmEnv(cfg);
+  let configDir = "";
   if (llm && typeof llm.baseUrl === "string" && llm.baseUrl && typeof llm.model === "string" && llm.model) {
     const model = llm.model;
     const provider: Record<string, unknown> = {
@@ -719,8 +750,14 @@ async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record
       model: `nexus/${model}`,
       providers: { nexus: provider },
     };
+    // A private standalone server plus an empty config directory guarantees OPENCODE_CONFIG_CONTENT
+    // is applied (the shared background service ignores per-run environment overrides).
+    configDir = mkdtempSync(join(tmpdir(), "nexus-opencode-"));
+    extraEnv.OPENCODE_CONFIG_DIR = configDir;
     extraEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(content);
     extraEnv.OPENCODE_DISABLE_AUTOUPDATE = "1";
+    extraEnv.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
+    args.unshift("--standalone");
     args.push("--model", `nexus/${model}`);
   } else if (typeof cfg.model === "string" && cfg.model && cfg.model !== "default") args.push("--model", cfg.model);
   let toolSeq = 0;
@@ -743,14 +780,21 @@ async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record
       input.onEvent({ type: "tool_end", id: String(ev.part.callID || ev.part.id || ""), name: String(ev.part.tool || ""), output: extractText(ev.part.state?.output ?? ev.part.output ?? ""), isError: !!ev.part.isError });
     }
   };
-  const res = await runStreamingProcess(input, col, {
-    command,
-    args,
-    promptVia: "stdin",
-    parseLine,
-    timeoutMs: agentTimeoutMs(cfg),
-    extraEnv,
-  });
+  let res: AgentRunResult;
+  try {
+    res = await runStreamingProcess(input, col, {
+      command,
+      args,
+      promptVia: "stdin",
+      parseLine,
+      timeoutMs: agentTimeoutMs(cfg),
+      extraEnv,
+    });
+  } finally {
+    if (configDir) {
+      try { rmSync(configDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
   if (runtimeError && (res.stopReason === "error" || !res.text.trim())) {
     return { ...res, stopReason: "error", error: runtimeError };
   }

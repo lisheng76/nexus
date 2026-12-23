@@ -178,7 +178,30 @@ export class ProvidersService extends Service {
           const j = JSON.parse(text);
           if (Array.isArray(j.data)) modelCount = j.data.length;
         } catch { /* ignore */ }
-        rc.sendJson(200, { ok: res.ok, status: res.status, modelCount, error: res.ok ? "" : text.slice(0, 300) });
+        if (!res.ok) {
+          rc.sendJson(200, { ok: false, status: res.status, modelCount, error: text.slice(0, 300) });
+          return;
+        }
+        const body = await rc.readJson().catch(() => ({}));
+        const requested = isRecord(body) && typeof body.model === "string" ? body.model.trim() : "";
+        const models = parseModels(row.models_json);
+        const testModel = requested || String(row.default_model || "").trim() || models[0] || "";
+        if (!testModel) {
+          rc.sendJson(200, { ok: true, status: res.status, modelCount, error: "" });
+          return;
+        }
+        const chatRes = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
+          body: JSON.stringify({ model: testModel, messages: [{ role: "user", content: "ping" }], max_tokens: 1, stream: false }),
+          signal: AbortSignal.timeout(20000),
+        });
+        const chatText = await chatRes.text();
+        if (!chatRes.ok) {
+          rc.sendJson(200, { ok: false, status: chatRes.status, modelCount, model: testModel, error: chatText.slice(0, 500) });
+          return;
+        }
+        rc.sendJson(200, { ok: true, status: chatRes.status, modelCount, model: testModel, error: "" });
       } catch (e) {
         rc.sendJson(200, { ok: false, error: String((e as Error)?.message || e) });
       }
