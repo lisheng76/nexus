@@ -218,6 +218,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const lastOutputAtRef = useRef(0);
   const bargeProbeRef = useRef<{ startedAt: number; baseRms: number; baseOut: number; dropFrames: number; voiceFrames: number } | null>(null);
   const utteranceFloorRef = useRef(0.0015);
+  const utteranceBargeModeRef = useRef(false);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
@@ -533,7 +534,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
   }, [stopPlayback]);
 
-  const sendUtterance = useCallback(async (blob: Blob) => {
+  const sendUtterance = useCallback(async (blob: Blob, bargeMode = false) => {
     const c = callRef.current;
     if (!c || endedRef.current) return;
     setError("");
@@ -543,7 +544,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         if (frame && cameraOnRef.current) ws.send(JSON.stringify({ type: "frame", mime: "image/jpeg", data: frame.base64 }));
-        ws.send(JSON.stringify({ type: "utterance", audio: await blobToBase64(blob), mime }));
+        ws.send(JSON.stringify({ type: "utterance", audio: await blobToBase64(blob), mime, barge: bargeMode }));
         return;
       } catch { /* fall back to HTTP */ }
     }
@@ -555,7 +556,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           body: frame.blob,
         });
       }
-      const res = await fetch(`/api/v1/realtime/calls/${c.id}/utterance`, {
+      const res = await fetch(`/api/v1/realtime/calls/${c.id}/utterance${bargeMode ? "?barge=1" : ""}`, {
         method: "POST", credentials: "same-origin",
         headers: { "content-type": mime, "x-audio-mime": mime },
         body: blob,
@@ -578,17 +579,22 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     utteranceSamplesRef.current = [];
     listeningRef.current = false;
     setListening(false);
+    const bargeMode = utteranceBargeModeRef.current;
+    utteranceBargeModeRef.current = false;
     const duration = Date.now() - utteranceStartRef.current;
     let total = 0;
     for (const c of chunks) total += c.length;
-    if (duration < 150 || total <= 0) return;
+    if (duration < 150 || total <= 0) {
+      if (bargeMode) setOutputDuck(false);
+      return;
+    }
     const merged = new Float32Array(total);
     let offset = 0;
     for (const c of chunks) { merged.set(c, offset); offset += c.length; }
     const wavSamples = resampleTo16k(merged, captureSampleRateRef.current || 48000);
     const blob = encodeWavPcm16(wavSamples, 16000);
-    void sendUtterance(blob);
-  }, [sendUtterance]);
+    void sendUtterance(blob, bargeMode);
+  }, [sendUtterance, setOutputDuck]);
 
   const sendBarge = useCallback(async () => {
     const cid = callRef.current?.id;
@@ -614,20 +620,14 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     listeningRef.current = true;
     setListening(true);
     const oldAudioActive = audioPlayingRef.current || playbackQueueRef.current.length > 0 || stageRef.current === "speaking";
-    if (activeTurnRef.current || oldAudioActive) {
-      // Immediate local barge-in: as soon as spectral VAD identifies human voice, drop the old playback,
-      // ignore any late audio chunks from the old turn, and tell the server to abort its run right away.
-      const oldIds = new Set<string>();
-      if (activeTurnRef.current) oldIds.add(activeTurnRef.current);
-      if (playingTurnRef.current) oldIds.add(playingTurnRef.current);
-      for (const item of playbackQueueRef.current) oldIds.add(item.turnId);
-      for (const id of oldIds) ignoredTurnsRef.current.add(id);
-      bargeSentRef.current = true;
-      stopPlayback();
-      setOutputDuck(false);
-      void sendBarge();
+    const replyingNow = !!(activeTurnRef.current || oldAudioActive || stageRef.current === "thinking" || (lastOutputAtRef.current && Date.now() - lastOutputAtRef.current < 700));
+    utteranceBargeModeRef.current = replyingNow;
+    if (replyingNow) {
+      // Guarded barge-in: don't stop playback or abort the agent yet. Duck the reply while capturing
+      // and let the server confirm at least 3 recognized characters before actually interrupting.
+      setOutputDuck(true);
     }
-  }, [sendBarge, setOutputDuck, stopPlayback]);
+  }, [setOutputDuck]);
 
   const dispatchEvent = useCallback((ev: any) => {
     if (!ev || typeof ev !== "object") return;
@@ -729,7 +729,10 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
     if (type === "noise_ignored") {
       setOutputDuck(false);
-      if (!activeTurnRef.current) setStageBoth("idle");
+      if (ev.code === "BARGE_TOO_SHORT") addWarning(String(ev.message || "识别内容不足 3 个字，未打断当前回复"));
+      if (audioPlayingRef.current || playbackQueueRef.current.length > 0) setStageBoth("speaking");
+      else if (!activeTurnRef.current) setStageBoth("idle");
+      else if (stageRef.current === "recognizing") setStageBoth("thinking");
       return;
     }
     if (type === "interrupted") {
@@ -933,6 +936,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     lastOutputAtRef.current = 0;
     bargeProbeRef.current = null;
     utteranceFloorRef.current = 0.0015;
+    utteranceBargeModeRef.current = false;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
     if (wsPingTimerRef.current) { window.clearInterval(wsPingTimerRef.current); wsPingTimerRef.current = null; }
     if (wsReconnectTimerRef.current) { window.clearTimeout(wsReconnectTimerRef.current); wsReconnectTimerRef.current = null; }
@@ -1178,15 +1182,17 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           bargeProbeRef.current = null;
           if (human) {
             startUtterance();
-          } else if (probe.baseOut > 0.003 && rms < probe.baseRms * 0.45) {
-            // Echo-like drop (assistant audio muted) -> learn echo coefficient.
-            echoFactorRef.current = Math.min(1.5, Math.max(echoFactorRef.current, probe.baseRms / probe.baseOut));
-            echoCalibratedRef.current = true;
           } else {
-            // Ambient noise: raise the noise floor so it won't repeatedly trigger.
-            noiseFloorRef.current = Math.max(noiseFloorRef.current, Math.min(0.25, probe.baseRms * 0.85));
+            if (probe.baseOut > 0.003 && rms < probe.baseRms * 0.45) {
+              // Echo-like drop (assistant audio muted) -> learn echo coefficient.
+              echoFactorRef.current = Math.min(1.5, Math.max(echoFactorRef.current, probe.baseRms / probe.baseOut));
+              echoCalibratedRef.current = true;
+            } else {
+              // Ambient noise: raise the noise floor so it won't repeatedly trigger.
+              noiseFloorRef.current = Math.max(noiseFloorRef.current, Math.min(0.25, probe.baseRms * 0.85));
+            }
+            setOutputGainLevel(1, false);
           }
-          setOutputGainLevel(1, false);
         }
         return;
       }

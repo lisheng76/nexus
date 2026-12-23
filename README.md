@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.21-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.22-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.22 — 2026-12-24
+- 防误打断加强：回复过程中识别到 **3 个字以上** 才真正打断
+  - 检测到人声起音后不再立即停止播报/发送 barge，而是先轻微压低播报音量并录音，等待服务端语音识别确认
+  - 服务端对回复期间的语音（`barge=true`）确认识别有效字符数 ≥ 3 才中止旧回复并开始新回复；不足 3 个字（如“嗯”“好”）只提示并恢复播报，不打断、不生成新轮次
+  - 正常非打断语音（助手中/思考/无播报时）仍按原逻辑处理
+  - 集成测试新增不足 3 字不打断 + ≥3 字正常打断并立即新建轮次的覆盖
 
 ### v1.7.21 — 2026-12-24
 - 改善手机熄屏/切后台后的通话可用性：

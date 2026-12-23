@@ -173,7 +173,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
       const body = Buffer.concat(chunks);
       if (req.url === "/v1/audio/transcriptions" && req.method === "POST") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ text: "ping" }));
+        res.end(JSON.stringify({ text: body.includes(Buffer.from("SHORT")) ? "嗯" : "ping" }));
         return;
       }
       if (req.url === "/v1/audio/speech" && req.method === "POST") {
@@ -405,9 +405,13 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
     slowWs.sendJson({ type: "utterance", audio: Buffer.from("FAKE-AUDIO").toString("base64"), mime: "audio/webm" });
     const firstStart = await slowWs.nextEvent((e) => e.type === "turn_start");
     await slowWs.nextEvent((e) => e.type === "assistant_delta" && String(e.delta).includes("第一段内容"));
+    // Guarded barge-in: fewer than 3 recognized characters must not interrupt the active reply.
+    slowWs.sendJson({ type: "utterance", audio: Buffer.from("SHORT").toString("base64"), mime: "audio/webm", barge: true });
+    const shortIgnored = await slowWs.nextEvent((e) => e.type === "noise_ignored" && e.code === "BARGE_TOO_SHORT", 3000);
+    assert.match(String(shortIgnored.message), /3/, JSON.stringify(shortIgnored));
+    assert.equal(slowWs.events.filter((e) => e.type === "turn_start").length, 1, JSON.stringify(slowWs.events));
     const bargeAt = Date.now();
-    slowWs.sendJson({ type: "barge" });
-    slowWs.sendJson({ type: "utterance", audio: Buffer.from("FAKE-AUDIO").toString("base64"), mime: "audio/webm" });
+    slowWs.sendJson({ type: "utterance", audio: Buffer.from("FAKE-AUDIO").toString("base64"), mime: "audio/webm", barge: true });
     const nextStart = await slowWs.nextEvent((e) => e.type === "turn_start" && e.turnId !== firstStart.turnId, 3000);
     const bargeToNextTurn = Date.now() - bargeAt;
     assert.ok(bargeToNextTurn < 1500, `new turn should start immediately after barge, took ${bargeToNextTurn}ms: ${JSON.stringify(slowWs.events)}`);
