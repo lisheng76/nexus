@@ -178,6 +178,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const [listening, setListening] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [transport, setTransport] = useState<"connecting" | "websocket" | "http">("connecting");
+  const [wakeState, setWakeState] = useState<"idle" | "active" | "unsupported" | "failed">("idle");
   const [ending, setEnding] = useState(false);
   const [ended, setEnded] = useState(false);
   const [endingReason, setEndingReason] = useState("");
@@ -201,6 +202,10 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const initRef = useRef(false);
   const wsRef = useRef<WebSocket | null>(null);
   const wsOpenRef = useRef(false);
+  const wsPingTimerRef = useRef<number | null>(null);
+  const wsReconnectTimerRef = useRef<number | null>(null);
+  const connectWsRef = useRef<(callId: string) => Promise<boolean>>(async () => false);
+  const wakeLockRef = useRef<any>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const outputGainRef = useRef<GainNode | null>(null);
   const outputAnalyserRef = useRef<AnalyserNode | null>(null);
@@ -253,6 +258,39 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const recEnabledRef = useRef(false);
   const lastLevelUiRef = useRef(0);
   const frameWarnedRef = useRef(false);
+
+  const releaseWakeLock = useCallback(() => {
+    const wl = wakeLockRef.current;
+    wakeLockRef.current = null;
+    try { if (wl && !wl.released) void wl.release(); } catch { /* ignore */ }
+  }, []);
+
+  /** Keep the phone screen awake during a call (HTTPS + Screen Wake Lock API). */
+  const acquireWakeLock = useCallback(async (): Promise<boolean> => {
+    if (endedRef.current) return false;
+    const wlApi = (navigator as any).wakeLock;
+    if (!wlApi?.request) { setWakeState("unsupported"); return false; }
+    try {
+      const current = wakeLockRef.current;
+      if (current && !current.released) { setWakeState("active"); return true; }
+      const wl = await wlApi.request("screen");
+      if (endedRef.current) { try { await wl.release(); } catch { /* ignore */ } return false; }
+      wakeLockRef.current = wl;
+      setWakeState("active");
+      try {
+        wl.addEventListener("release", () => {
+          if (wakeLockRef.current === wl) {
+            wakeLockRef.current = null;
+            setWakeState((s) => s === "active" ? "idle" : s);
+          }
+        });
+      } catch { /* ignore */ }
+      return true;
+    } catch {
+      setWakeState("failed");
+      return false;
+    }
+  }, []);
 
   const setStageBoth = useCallback((next: string) => {
     stageRef.current = next;
@@ -756,11 +794,53 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     return new Promise<boolean>((resolve) => {
       let settled = false;
       let ws: WebSocket;
+      const clearPing = () => {
+        if (wsPingTimerRef.current) { window.clearInterval(wsPingTimerRef.current); wsPingTimerRef.current = null; }
+      };
+      const scheduleReconnect = () => {
+        if (endedRef.current || callRef.current?.id !== callId) return;
+        if (wsReconnectTimerRef.current) return;
+        wsReconnectTimerRef.current = window.setTimeout(() => {
+          wsReconnectTimerRef.current = null;
+          if (endedRef.current || callRef.current?.id !== callId) return;
+          const cur = wsRef.current;
+          if (!cur || cur.readyState === WebSocket.CLOSED || cur.readyState === WebSocket.CLOSING) {
+            void connectWsRef.current(callId).then((ok) => { if (!ok) scheduleReconnect(); });
+          }
+        }, 2000);
+      };
+      const resyncTurns = () => {
+        void api<any>(`/api/v1/realtime/calls/${encodeURIComponent(callId)}`).then((detail) => {
+          if (endedRef.current || callRef.current?.id !== callId) return;
+          const rows: any[] = Array.isArray(detail?.turns) ? detail.turns : [];
+          const streaming = rows.some((t: any) => String(t.status || "") === "streaming");
+          const mapped: Turn[] = rows.map((t: any) => ({
+            id: String(t.id), seq: Number(t.seq || 0), userText: String(t.userText || ""),
+            assistantText: String(t.assistantText || ""), status: String(t.status || "done"),
+            error: t.error ? String(t.error) : undefined,
+          }));
+          setTurns((cur) => {
+            const prev = new Map(cur.map((t) => [t.id, t]));
+            return mapped.map((m) => {
+              const old = prev.get(m.id);
+              if (old && old.status === "streaming" && m.status === "streaming" && !m.assistantText) {
+                return { ...m, assistantText: old.assistantText, userText: old.userText || m.userText };
+              }
+              return m;
+            });
+          });
+          if (!streaming && activeTurnRef.current && (stageRef.current === "thinking" || stageRef.current === "speaking")) {
+            activeTurnRef.current = "";
+            setStageBoth("idle");
+          }
+        }).catch(() => {});
+      };
       try {
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
         ws = new WebSocket(`${proto}//${window.location.host}/api/v1/realtime/ws?callId=${encodeURIComponent(callId)}`);
       } catch {
         setTransport("http");
+        scheduleReconnect();
         resolve(false);
         return;
       }
@@ -769,7 +849,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         if (!settled) {
           settled = true;
           try { ws.close(); } catch { /* ignore */ }
+          if (wsRef.current === ws) wsRef.current = null;
           resolve(false);
+          scheduleReconnect();
         }
       }, 5000);
       ws.onopen = () => {
@@ -778,6 +860,14 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         window.clearTimeout(timer);
         wsOpenRef.current = true;
         setTransport("websocket");
+        clearPing();
+        wsPingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try { ws.send(JSON.stringify({ type: "ping" })); } catch { /* ignore */ }
+          }
+        }, 20000);
+        try { void audioCtxRef.current?.resume(); } catch { /* ignore */ }
+        resyncTurns();
         resolve(true);
       };
       ws.onmessage = (ev) => {
@@ -785,14 +875,17 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         try { dispatchEvent(JSON.parse(ev.data)); } catch { /* ignore */ }
       };
       ws.onclose = () => {
+        clearPing();
         wsOpenRef.current = false;
         if (wsRef.current === ws) wsRef.current = null;
         if (!settled) {
           settled = true;
           window.clearTimeout(timer);
           resolve(false);
+          scheduleReconnect();
         } else if (!endedRef.current) {
           setTransport("http");
+          scheduleReconnect();
         }
       };
       ws.onerror = () => {
@@ -800,10 +893,12 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           settled = true;
           window.clearTimeout(timer);
           resolve(false);
+          scheduleReconnect();
         }
       };
     });
-  }, [dispatchEvent]);
+  }, [dispatchEvent, setStageBoth]);
+  connectWsRef.current = connectWs;
 
   const cleanupMedia = useCallback(() => {
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
@@ -839,12 +934,15 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     bargeProbeRef.current = null;
     utteranceFloorRef.current = 0.0015;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
+    if (wsPingTimerRef.current) { window.clearInterval(wsPingTimerRef.current); wsPingTimerRef.current = null; }
+    if (wsReconnectTimerRef.current) { window.clearTimeout(wsReconnectTimerRef.current); wsReconnectTimerRef.current = null; }
+    releaseWakeLock();
     try { wsRef.current?.close(); } catch { /* ignore */ }
     wsRef.current = null; wsOpenRef.current = false;
     try { audioCtxRef.current?.close(); } catch { /* ignore */ }
     audioCtxRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-  }, [stopPlayback]);
+  }, [releaseWakeLock, stopPlayback]);
 
   const setupMedia = useCallback(async (prefs: any) => {
     if (!isSecureOrigin() || !navigator.mediaDevices?.getUserMedia) {
@@ -1130,6 +1228,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
 
   const init = useCallback(async () => {
     setError("");
+    // Request screen wake lock while user activation from opening the call is still valid.
+    void acquireWakeLock();
     let activeCall: CallInfo | null = null;
     try {
       if (initialCallId) {
@@ -1168,6 +1268,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const voicesRes = await api<{ voices: Array<{ id: string; label: string; provider: string }> }>("/api/v1/tts/voices").catch(() => ({ voices: [] }));
       setVoices(voicesRes.voices || []);
       await setupMedia(voiceCfg?.personal?.prefs || {});
+      void acquireWakeLock();
       const wsOk = await connectWs(ac.id);
       if (!wsOk) setTransport("http");
       if (ac.recordingEnabled && !recStoppedRef.current) {
@@ -1189,7 +1290,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       endedRef.current = true;
       setEnded(true);
     }
-  }, [agentId, cleanupMedia, connectWs, initialCallId, scope, setStageBoth, setupMedia, startRecSegment, startVad, targetId]);
+  }, [acquireWakeLock, agentId, cleanupMedia, connectWs, initialCallId, scope, setStageBoth, setupMedia, startRecSegment, startVad, targetId]);
 
   const initFnRef = useRef(init);
   initFnRef.current = init;
@@ -1203,14 +1304,31 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       void initFnRef.current();
     }
     const onPageHide = () => {
+      // Mobile browsers fire pagehide when the screen locks or the app goes to background; keep the
+      // call alive so unlocking can resume it (server idle timeout cleans up abandoned calls).
+      if (MOBILE_CLIENT) return;
       const cid = callRef.current?.id;
       if (cid && !endedRef.current) {
         try { fetch(`/api/v1/realtime/calls/${cid}/end`, { method: "POST", credentials: "same-origin", keepalive: true }); } catch { /* ignore */ }
       }
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      if (endedRef.current || !callRef.current) return;
+      void acquireWakeLock();
+      try { void audioCtxRef.current?.resume(); } catch { /* ignore */ }
+      const cid = callRef.current.id;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (wsReconnectTimerRef.current) { window.clearTimeout(wsReconnectTimerRef.current); wsReconnectTimerRef.current = null; }
+        void connectWsRef.current(cid).then((ok) => { if (!ok && !endedRef.current) setTransport("http"); });
+      }
+    };
     window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       cleanupFnRef.current();
       if (recRef.current && recRef.current.state !== "inactive") { try { recRef.current.stop(); } catch { /* ignore */ } }
     };
@@ -1464,6 +1582,13 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           </div>
         )}
         {warnings.map((w, i) => <div className="banner warn" key={`${i}:${w}`}>{w}</div>)}
+        {initialized && !ended && (wakeState === "unsupported" || wakeState === "failed") && (
+          <div className="banner warn">
+            {wakeState === "unsupported"
+              ? "当前浏览器不支持屏幕常亮，手机自动熄屏会暂停麦克风和语音播放。请调高系统自动锁屏时间，或使用支持屏幕常亮（Wake Lock）的浏览器。"
+              : "屏幕常亮未生效：请点击“开启屏幕常亮”授权，或调高系统自动锁屏时间；熄屏会暂停通话。"}
+          </div>
+        )}
 
         {cameraOn ? (
           <div className="call-stage">
@@ -1494,6 +1619,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         {!ended && (
           <div className="call-controls">
             <button type="button" className={muted ? "active" : ""} onClick={() => void toggleMic()}>{muted ? "取消静音" : "静音麦克风"}</button>
+            <button type="button" className={wakeState === "active" ? "active" : ""} onClick={() => void acquireWakeLock()} disabled={wakeState === "unsupported"}>{wakeState === "active" ? "屏幕常亮已开启" : "开启屏幕常亮"}</button>
             <button type="button" className={cameraOn ? "active" : ""} onClick={() => void toggleCamera()}>{cameraOn ? "关闭摄像头" : "开启摄像头"}</button>
             <button type="button" onClick={() => void switchCamera()} disabled={!cameraOn} title="切换前置/后置摄像头">切换摄像头</button>
             <button type="button" className={speakMuted ? "active" : ""} onClick={toggleSpeakMuted}>{speakMuted ? "恢复播报" : "停止播报"}</button>

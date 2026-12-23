@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.20-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.21-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.21 — 2026-12-24
+- 改善手机熄屏/切后台后的通话可用性：
+  - 通话期间自动申请 Screen Wake Lock 保持屏幕常亮，页面重新可见时自动重新申请，挂断/结束时释放；新增“屏幕常亮”按钮与不支持/申请失败提示
+  - WebSocket 增加 20 秒心跳保活与断线自动重连，重连后同步会话记录与状态；重新可见时恢复 AudioContext 并立即重连
+  - 移动端页面触发 pagehide（锁屏/切后台）时不再主动结束通话，解锁返回后可继续（超时未返回由服务端空闲超时清理）
+  - 浏览器限制说明：手机物理熄屏后系统会暂停网页麦克风与播放，网页只能通过保持屏幕常亮规避；真正锁屏后台通话需要原生 App（Android 前台服务 / iOS CallKit 音频后台）
 
 ### v1.7.20 — 2026-12-24
 - 修复手机端外界杂音误触发打断的问题：

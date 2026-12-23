@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.20-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.21-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.21 — 2026-12-24
+- Better mobile screen-lock/background call handling:
+  - Automatically requests Screen Wake Lock during calls, reacquires when visible, releases on hangup/end; screen-awake button and unsupported/failed warning added
+  - WebSocket heartbeat every 20s and auto-reconnect with turn/state resync; AudioContext resumes and WS reconnects immediately when the page becomes visible
+  - Mobile `pagehide` (screen lock/background) no longer ends the call; returning unlocks and resumes, abandoned calls are cleaned by server idle timeout
+  - Browser limitation: physical screen-off suspends web mic/playback; web can only prevent it by keeping the screen awake. True locked-screen background calls require a native app (Android foreground service / iOS CallKit audio background)
 
 ### v1.7.20 — 2026-12-24
 - Fixed mobile false barge-in from ambient noise:
