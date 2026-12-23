@@ -85,7 +85,13 @@ interface TurnState {
   ttsActive: number;
   ttsEmitSeq: number;
   ttsIdleWaiters: Array<() => void>;
+  ttsEpoch: number;
   ttsSeq: number;
+  toolSafeSpeech: boolean;
+  toolSeen: boolean;
+  speakAfterTool: boolean;
+  sawTextAfterTool: boolean;
+  preToolText: string;
   sawTextDelta: boolean;
   aborted: boolean;
   finished: boolean;
@@ -818,7 +824,13 @@ export class RealtimeService extends Service {
       ttsActive: 0,
       ttsEmitSeq: 1,
       ttsIdleWaiters: [],
+      ttsEpoch: 0,
       ttsSeq: 0,
+      toolSafeSpeech: this.isToolAgent(call.agent_id),
+      toolSeen: false,
+      speakAfterTool: false,
+      sawTextAfterTool: false,
+      preToolText: "",
       sawTextDelta: false,
       aborted: false,
       finished: false,
@@ -826,6 +838,18 @@ export class RealtimeService extends Service {
       donePromise,
       startedAt: Date.now(),
     };
+  }
+
+  private isToolAgent(agentId: string): boolean {
+    const agent = this.agents.getAgent(agentId);
+    const cfg = (agent?.config || {}) as Record<string, unknown>;
+    const adapter = String(cfg.adapter || "").toLowerCase();
+    if (["opencode", "workbuddy", "claude", "codex", "gemini", "prime-agent", "pi", "aider", "dsh"].includes(adapter)) return true;
+    if (!adapter) {
+      const cmd = String(cfg.command || agentId || "");
+      return /opencode|codebuddy|claude|codex|gemini|prime-agent|aider|(^|[\/\\])pi(\.|$)|dsh/i.test(cmd);
+    }
+    return false;
   }
 
   private async runTurn(call: CallRow, user: UserPublic, input: { text?: string; audio?: Buffer; mime?: string; frame: FrameData | null; mode: "voice" | "look" }): Promise<void> {
@@ -942,10 +966,28 @@ export class RealtimeService extends Service {
       state.sawTextDelta = true;
       state.assistantText += delta;
       this.emitCall(state.call.id, { type: "assistant_delta", turnId: state.turnId, delta });
-      this.appendSpeak(state, delta);
+      if (state.toolSafeSpeech) {
+        if (!state.toolSeen && !state.speakAfterTool) state.preToolText += delta;
+        else if (state.speakAfterTool) { state.sawTextAfterTool = true; this.appendSpeak(state, delta); }
+      } else {
+        this.appendSpeak(state, delta);
+      }
       return;
     }
-    if (type === "thinking_delta" || type === "tool_start" || type === "tool_end" || type === "session" || type === "run_start" || type === "member_start" || type === "files_synced") {
+    if (type === "tool_start") {
+      if (state.toolSafeSpeech) {
+        state.toolSeen = true;
+        state.speakAfterTool = false;
+        state.speakBuffer = "";
+        this.cancelSpeech(state);
+      }
+      return;
+    }
+    if (type === "tool_end") {
+      if (state.toolSafeSpeech) state.speakAfterTool = true;
+      return;
+    }
+    if (type === "thinking_delta" || type === "session" || type === "run_start" || type === "member_start" || type === "files_synced") {
       return;
     }
     if (type === "message") {
@@ -995,18 +1037,19 @@ export class RealtimeService extends Service {
   private pumpTts(state: TurnState): void {
     while (state.ttsActive < 2 && state.ttsQueue.length && !state.aborted) {
       const job = state.ttsQueue.shift()!;
+      const epoch = state.ttsEpoch;
       state.ttsActive++;
       void (async () => {
         try {
-          if (state.aborted) return;
+          if (state.aborted || epoch !== state.ttsEpoch) return;
           const call = this.getCallRow(state.call.id);
           if (!call || call.status !== "active") return;
           const audio = await this.tts.synthesizeReliable(state.user.id, job.text, call.voice_provider, call.voice_id);
-          if (state.aborted) return;
+          if (state.aborted || epoch !== state.ttsEpoch) return;
           state.ttsBuffered.set(job.seq, { mime: audio.mime, buffer: audio.buffer });
           this.flushTts(state);
         } catch (e) {
-          if (!state.aborted) {
+          if (!state.aborted && epoch === state.ttsEpoch) {
             state.ttsBuffered.set(job.seq, { mime: "", buffer: Buffer.alloc(0) });
             this.emitCall(state.call.id, { type: "warning", turnId: state.turnId, code: "TTS_FAILED", message: `语音合成失败：${String((e as Error)?.message || e)}` });
             this.flushTts(state);
@@ -1019,6 +1062,15 @@ export class RealtimeService extends Service {
       })();
     }
     this.notifyTtsIdle(state);
+  }
+
+  private cancelSpeech(state: TurnState): void {
+    state.ttsEpoch++;
+    state.ttsQueue = [];
+    state.ttsBuffered.clear();
+    state.ttsSeq = 0;
+    state.ttsEmitSeq = 1;
+    this.emitCall(state.call.id, { type: "audio_cancel", turnId: state.turnId });
   }
 
   private flushTts(state: TurnState): void {
@@ -1100,7 +1152,18 @@ export class RealtimeService extends Service {
     if (!state.finalText && state.assistantText) state.finalText = state.assistantText;
     const status = state.aborted ? "aborted" : (state.finalStatus || (state.error ? "error" : "done"));
     if (!state.aborted && status === "done") {
-      if (!state.sawTextDelta && state.finalText) this.appendSpeak(state, state.finalText);
+      if (state.toolSafeSpeech) {
+        if (!state.toolSeen) {
+          if (state.preToolText) this.appendSpeak(state, state.preToolText);
+        } else if (!state.sawTextAfterTool && state.finalText) {
+          const answerText = state.preToolText && state.finalText.startsWith(state.preToolText)
+            ? state.finalText.slice(state.preToolText.length).trim()
+            : state.finalText;
+          if (answerText) this.appendSpeak(state, answerText);
+        }
+      } else if (!state.sawTextDelta && state.finalText) {
+        this.appendSpeak(state, state.finalText);
+      }
       const remaining = state.speakBuffer.trim();
       if (remaining) {
         state.speakBuffer = "";

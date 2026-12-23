@@ -19,6 +19,22 @@ def strip_sensevoice_tags(text):
     return text.strip()
 
 
+def to_simplified(text):
+    """Convert Traditional Chinese output (common with Whisper) to Simplified Chinese."""
+    value = str(text or "")
+    if not value:
+        return value
+    try:
+        from zhconv import convert
+        return convert(value, "zh-cn")
+    except Exception:
+        try:
+            from opencc import OpenCC
+            return OpenCC("t2s").convert(value)
+        except Exception:
+            return value
+
+
 def write_wav_from_tensor(tensor, path):
     try:
         import soundfile as sf
@@ -56,13 +72,21 @@ class FasterWhisperEngine:
 
     def transcribe(self, audio_path, language=""):
         lang = (language or "").strip() or None
-        segments, _info = self.model.transcribe(audio_path, language=lang, beam_size=1, vad_filter=False)
+        kwargs = {
+            "language": lang,
+            "beam_size": 1,
+            "vad_filter": False,
+            "condition_on_previous_text": False,
+        }
+        if lang and lang.lower().startswith("zh"):
+            kwargs["initial_prompt"] = "以下是普通话的句子，请使用简体中文输出。"
+        segments, _info = self.model.transcribe(audio_path, **kwargs)
         parts = []
         for seg in segments:
             text = getattr(seg, "text", "")
             if text:
                 parts.append(str(text))
-        return "".join(parts).strip()
+        return to_simplified("".join(parts).strip())
 
     def synthesize(self, text, voice, out_path):
         raise RuntimeError("faster-whisper does not support speech synthesis")
@@ -82,10 +106,10 @@ class SenseVoiceEngine:
         if isinstance(res, list) and res:
             first = res[0]
             if isinstance(first, dict):
-                return strip_sensevoice_tags(first.get("text", ""))
-            return strip_sensevoice_tags(first)
+                return to_simplified(strip_sensevoice_tags(first.get("text", "")))
+            return to_simplified(strip_sensevoice_tags(first))
         if isinstance(res, str):
-            return strip_sensevoice_tags(res)
+            return to_simplified(strip_sensevoice_tags(res))
         return ""
 
     def synthesize(self, text, voice, out_path):

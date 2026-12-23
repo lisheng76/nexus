@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.4 — 2026-12-23
+- 修复 edge-tts 偶发 `NoAudioReceived`/无音频错误：自动清洗不可朗读符号（如 ℃/℉/emoji），使用备用音色重试，并过滤纯符号片段；`<think>`/`<thinking>` 思考块不再朗读
+- 修复推理型工具智能体（OpenCode、WorkBuddy 等）朗读思考过程的问题：工具调用前的过程性文本不播报，工具调用开始会取消该轮未播报语音，只播报工具结束后的最终回答
+- faster-whisper / SenseVoice 中文识别结果强制转换为简体中文（新增 zhconv 依赖），并增加简体中文提示词
+- 修复语音识别丢失第一个字：麦克风改为连续 PCM 采集并保留约 0.5 秒预录音（pre-roll），VAD 触发时自动附带语音起始前的音频，以 16k 单声道 WAV 发送
 
 ### v1.7.3 — 2026-12-23
 - 实时通话 TTS 支持多句并行合成（最多 2 路并发）并按顺序播报，显著缩短长回复的语音总等待时间；打断时立即丢弃未播报结果

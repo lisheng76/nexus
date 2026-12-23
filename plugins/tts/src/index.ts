@@ -143,6 +143,7 @@ export function sanitizeSpeechText(input: string): string {
   text = text.replace(/```[\s\S]*?```/g, "\n");
   text = text.replace(/~~~[\s\S]*?~~~/g, "\n");
   text = text.replace(/<!--[\s\S]*?-->/g, " ");
+  text = text.replace(/<(think|thinking|reasoning|analysis)>[\s\S]*?<\/\1>/gi, "\n");
   const mathToSpeech = (s: string) => String(s || "")
     .replace(/\\ce\{([\s\S]*?)\}/g, "$1")
     .replace(/\\pu\{([\s\S]*?)\}/g, "$1")
@@ -814,6 +815,7 @@ export class TtsService extends Service {
   async synthesize(userId: string, text: string, providerRaw: string, voiceRaw: string): Promise<{ buffer: Buffer; mime: string; file: string }> {
     const speechText = sanitizeSpeechText(text);
     if (!speechText) throw new HttpError(400, "EMPTY_SPEECH", "没有可朗读的文本");
+    if (!/[\p{L}\p{N}]/u.test(speechText)) throw new HttpError(400, "EMPTY_SPEECH", "没有可朗读的文本");
     const cfg = this.getConfig();
     let choice = this.resolveTtsChoice(userId, providerRaw, voiceRaw);
     let provider = choice.provider;
@@ -886,13 +888,35 @@ export class TtsService extends Service {
       buffer = Buffer.from(await res.arrayBuffer());
       mime = (res.headers.get("content-type") || "audio/mpeg").split(";")[0] || "audio/mpeg";
     } else {
-      const command = resolveCommand(cfg.edgeTts.command);
-      if (!command) throw new HttpError(500, "TTS_UNAVAILABLE", `edge-tts command not found: ${cfg.edgeTts.command}`);
+      buffer = await this.synthesizeEdge(speechText, voice || cfg.edgeTts.defaultVoice);
+    }
+    writeFileSync(actualCacheFile, buffer);
+    return { buffer, mime, file: actualCacheFile };
+  }
+
+  private async synthesizeEdge(speechText: string, voice: string): Promise<Buffer> {
+    const cfg = this.getConfig();
+    const command = resolveCommand(cfg.edgeTts.command);
+    if (!command) throw new HttpError(500, "TTS_UNAVAILABLE", `edge-tts command not found: ${cfg.edgeTts.command}`);
+    const normalized = speechText
+      .replace(/℃/g, "摄氏度")
+      .replace(/℉/g, "华氏度")
+      .replace(/[~～]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const fallbackVoice = /[\u3400-\u9fff]/.test(normalized) ? "zh-CN-XiaoxiaoNeural" : "en-US-AriaNeural";
+    const stripped = normalized.replace(/[^\p{L}\p{N}\s，。！？、；：,.!?;:]/gu, "").replace(/\s+/g, " ").trim();
+    const attempts: Array<{ voice: string; text: string }> = [{ voice: voice || cfg.edgeTts.defaultVoice, text: normalized }];
+    if ((voice || cfg.edgeTts.defaultVoice) !== fallbackVoice) attempts.push({ voice: fallbackVoice, text: normalized });
+    if (stripped && stripped !== normalized) attempts.push({ voice: fallbackVoice, text: stripped });
+    let lastErr: Error | null = null;
+    for (const attempt of attempts) {
+      if (!/[\p{L}\p{N}]/u.test(attempt.text)) continue;
       const textFile = join(tmpdir(), `nexus-tts-${newId("txt")}.txt`);
       const outFile = join(tmpdir(), `nexus-tts-${newId("mp3")}.mp3`);
-      writeFileSync(textFile, speechText, "utf8");
+      writeFileSync(textFile, attempt.text, "utf8");
       try {
-        const args = ["--file", textFile, "--voice", voice, "--write-media", outFile, "--no-progress"];
+        const args = ["--file", textFile, "--voice", attempt.voice, "--write-media", outFile, "--no-progress"];
         if (cfg.edgeTts.proxy) args.push("--proxy", cfg.edgeTts.proxy);
         await new Promise<void>((resolveRun, rejectRun) => {
           const isCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
@@ -910,14 +934,17 @@ export class TtsService extends Service {
           });
         });
         if (!existsSync(outFile)) throw new HttpError(502, "TTS_FAILED", "edge-tts produced no output");
-        buffer = readFileSync(outFile);
+        const buf = readFileSync(outFile);
+        if (!buf.length) throw new HttpError(502, "TTS_FAILED", "edge-tts produced empty audio");
+        return buf;
+      } catch (e) {
+        lastErr = e instanceof Error ? e : new Error(String(e));
       } finally {
         try { rmSync(textFile, { force: true }); } catch { /* ignore */ }
         try { rmSync(outFile, { force: true }); } catch { /* ignore */ }
       }
     }
-    writeFileSync(actualCacheFile, buffer);
-    return { buffer, mime, file: actualCacheFile };
+    throw lastErr || new HttpError(502, "TTS_FAILED", "edge-tts produced no audio");
   }
 
   /** Realtime-friendly TTS: tries the selected provider, then falls back to Edge TTS on failure. */

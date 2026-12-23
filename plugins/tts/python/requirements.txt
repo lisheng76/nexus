@@ -4,3 +4,4 @@ huggingface_hub>=0.26.0
 soundfile>=0.12.1
 numpy>=1.26.0
 funasr>=1.2.0
+zhconv>=1.4.3

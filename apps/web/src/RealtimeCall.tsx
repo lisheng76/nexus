@@ -95,6 +95,48 @@ function fmtTime(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
+function resampleTo16k(input: Float32Array, fromRate: number): Float32Array {
+  if (!fromRate || fromRate === 16000) return input;
+  const ratio = fromRate / 16000;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const frac = pos - i0;
+    const s0 = input[i0] || 0;
+    const s1 = input[Math.min(input.length - 1, i0 + 1)] || 0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
+function encodeWavPcm16(samples: Float32Array, sampleRate = 16000): Blob {
+  const data = new ArrayBuffer(samples.length * 2);
+  const view = new DataView(data);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, Math.round(s * 32767), true);
+  }
+  const header = new ArrayBuffer(44);
+  const hv = new DataView(header);
+  const writeStr = (offset: number, str: string) => { for (let i = 0; i < str.length; i++) hv.setUint8(offset + i, str.charCodeAt(i)); };
+  writeStr(0, "RIFF");
+  hv.setUint32(4, 36 + data.byteLength, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  hv.setUint32(16, 16, true);
+  hv.setUint16(20, 1, true);
+  hv.setUint16(22, 1, true);
+  hv.setUint32(24, sampleRate, true);
+  hv.setUint32(28, sampleRate * 2, true);
+  hv.setUint16(32, 2, true);
+  hv.setUint16(34, 16, true);
+  writeStr(36, "data");
+  hv.setUint32(40, data.byteLength, true);
+  return new Blob([header, data], { type: "audio/wav" });
+}
+
 function stageLabel(stage: string, listening: boolean): string {
   if (listening) return "正在聆听…";
   switch (stage) {
@@ -164,6 +206,12 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const utteranceMimeRef = useRef("");
   const utteranceActiveRef = useRef(false);
   const utteranceStartRef = useRef(0);
+  const captureNodeRef = useRef<ScriptProcessorNode | null>(null);
+  const captureSinkRef = useRef<GainNode | null>(null);
+  const captureSampleRateRef = useRef(48000);
+  const preRollChunksRef = useRef<Float32Array[]>([]);
+  const preRollSamplesRef = useRef(0);
+  const utteranceSamplesRef = useRef<Float32Array[]>([]);
   const stageRef = useRef("preparing");
   const listeningRef = useRef(false);
   const activeTurnRef = useRef("");
@@ -174,6 +222,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const playbackQueueRef = useRef<Array<{ turnId: string; mime: string; base64: string }>>([]);
   const playbackRunningRef = useRef(false);
   const playingSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const playingTurnRef = useRef("");
   const playbackEpochRef = useRef(0);
   const audioPlayingRef = useRef(false);
   const recRef = useRef<MediaRecorder | null>(null);
@@ -207,14 +256,28 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     playbackQueueRef.current = [];
     playbackEpochRef.current++;
     audioPlayingRef.current = false;
+    playingTurnRef.current = "";
     const src = playingSourceRef.current;
     playingSourceRef.current = null;
     if (src) {
-      try { src.onended = null; src.stop(); } catch { /* ignore */ }
+      try { src.stop(); } catch { /* ignore */ }
       try { src.disconnect(); } catch { /* ignore */ }
     }
     setStageBoth(stageRef.current === "speaking" ? "idle" : stageRef.current);
   }, [setStageBoth]);
+
+  const cancelTurnAudio = useCallback((turnId: string) => {
+    playbackQueueRef.current = playbackQueueRef.current.filter((item) => item.turnId !== turnId);
+    if (playingTurnRef.current === turnId) {
+      const src = playingSourceRef.current;
+      playingSourceRef.current = null;
+      playingTurnRef.current = "";
+      if (src) {
+        try { src.stop(); } catch { /* ignore */ }
+        try { src.disconnect(); } catch { /* ignore */ }
+      }
+    }
+  }, []);
 
   const drainPlayback = useCallback(async () => {
     if (playbackRunningRef.current) return;
@@ -242,6 +305,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           try { src.connect(recordingDestRef.current); } catch { /* ignore */ }
         }
         playingSourceRef.current = src;
+        playingTurnRef.current = item.turnId;
         audioPlayingRef.current = true;
         setStageBoth("speaking");
         await new Promise<void>((resolve) => {
@@ -250,6 +314,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         });
         try { src.disconnect(); } catch { /* ignore */ }
         if (playingSourceRef.current === src) playingSourceRef.current = null;
+        if (playingTurnRef.current === item.turnId) playingTurnRef.current = "";
         if (epoch === playbackEpochRef.current) audioPlayingRef.current = false;
       }
     } finally {
@@ -428,54 +493,37 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   }, [captureFrame]);
 
   const finishUtterance = useCallback(() => {
-    const rec = utteranceRecRef.current;
-    if (!rec || rec.state === "inactive") return;
+    if (!utteranceActiveRef.current) return;
     utteranceActiveRef.current = false;
-    try { rec.stop(); } catch { /* ignore */ }
-  }, []);
+    const chunks = utteranceSamplesRef.current;
+    utteranceSamplesRef.current = [];
+    listeningRef.current = false;
+    setListening(false);
+    const duration = Date.now() - utteranceStartRef.current;
+    let total = 0;
+    for (const c of chunks) total += c.length;
+    if (duration < 200 || total <= 0) return;
+    const merged = new Float32Array(total);
+    let offset = 0;
+    for (const c of chunks) { merged.set(c, offset); offset += c.length; }
+    const wavSamples = resampleTo16k(merged, captureSampleRateRef.current || 48000);
+    const blob = encodeWavPcm16(wavSamples, 16000);
+    void sendUtterance(blob);
+  }, [sendUtterance]);
 
   const startUtterance = useCallback(() => {
     if (endedRef.current || mutedRef.current || utteranceActiveRef.current) return;
-    if (typeof MediaRecorder === "undefined" || !micStreamRef.current) return;
+    if (!micStreamRef.current || !analyserRef.current) return;
     const mic = micStreamRef.current;
     if (!mic.getAudioTracks().some((t) => t.readyState === "live")) return;
     utteranceActiveRef.current = true;
     utteranceStartRef.current = Date.now();
     lastSpeechRef.current = Date.now();
+    utteranceSamplesRef.current = preRollChunksRef.current.slice();
     listeningRef.current = true;
     setListening(true);
     if (activeTurnRef.current || audioPlayingRef.current) void interruptCurrent();
-    const mime = pickAudioMime();
-    utteranceMimeRef.current = mime;
-    let rec: MediaRecorder;
-    try {
-      rec = mime ? new MediaRecorder(mic, { mimeType: mime }) : new MediaRecorder(mic);
-    } catch {
-      utteranceActiveRef.current = false;
-      listeningRef.current = false;
-      setListening(false);
-      return;
-    }
-    utteranceRecRef.current = rec;
-    utteranceChunksRef.current = [];
-    rec.ondataavailable = (ev) => { if (ev.data.size) utteranceChunksRef.current.push(ev.data); };
-    rec.onstop = () => {
-      listeningRef.current = false;
-      setListening(false);
-      const chunks = utteranceChunksRef.current;
-      utteranceChunksRef.current = [];
-      utteranceRecRef.current = null;
-      const duration = Date.now() - utteranceStartRef.current;
-      const audioMime = rec.mimeType || utteranceMimeRef.current || "audio/webm";
-      const blob = new Blob(chunks, { type: audioMime });
-      if (duration >= 250 && blob.size > 0) void sendUtterance(blob);
-    };
-    try { rec.start(); } catch {
-      utteranceActiveRef.current = false;
-      listeningRef.current = false;
-      setListening(false);
-    }
-  }, [interruptCurrent, sendUtterance]);
+  }, [interruptCurrent]);
 
   const dispatchEvent = useCallback((ev: any) => {
     if (!ev || typeof ev !== "object") return;
@@ -566,8 +614,12 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       setRecordings((cur) => cur.some((r) => r.id === ev.recording.id) ? cur : [...cur, ev.recording]);
       return;
     }
+    if (type === "audio_cancel") {
+      cancelTurnAudio(String(ev.turnId || ""));
+      return;
+    }
     if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "interrupted" || type === "vision") return;
-  }, [addWarning, enqueueAudio, onEnded, setStageBoth, stopPlayback, stopRecSegment, updateTurn]);
+  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, setStageBoth, stopPlayback, stopRecSegment, updateTurn]);
 
   const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
     const reader = res.body?.getReader();
@@ -679,6 +731,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     if (rec && rec.state !== "inactive") { try { rec.stop(); } catch { /* ignore */ } }
     utteranceRecRef.current = null;
     utteranceActiveRef.current = false;
+    utteranceSamplesRef.current = [];
+    preRollChunksRef.current = [];
+    preRollSamplesRef.current = 0;
     listeningRef.current = false;
     setListening(false);
     stopPlayback();
@@ -686,6 +741,10 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     videoTrackRef.current = null;
     try { micStreamRef.current?.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
     micStreamRef.current = null;
+    try { captureNodeRef.current?.disconnect(); } catch { /* ignore */ }
+    try { captureSinkRef.current?.disconnect(); } catch { /* ignore */ }
+    captureNodeRef.current = null;
+    captureSinkRef.current = null;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
     try { wsRef.current?.close(); } catch { /* ignore */ }
     wsRef.current = null; wsOpenRef.current = false;
@@ -762,6 +821,38 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     const dest = ctx.createMediaStreamDestination();
     recordingDestRef.current = dest;
     source.connect(dest);
+    // Continuous PCM capture with pre-roll keeps the first syllable that VAD would otherwise miss.
+    captureSampleRateRef.current = ctx.sampleRate || 48000;
+    preRollChunksRef.current = [];
+    preRollSamplesRef.current = 0;
+    const processor = ctx.createScriptProcessor(2048, 1, 1);
+    const muteGain = ctx.createGain();
+    muteGain.gain.value = 0;
+    processor.onaudioprocess = (ev) => {
+      const input = ev.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(input.length);
+      copy.set(input);
+      preRollChunksRef.current.push(copy);
+      preRollSamplesRef.current += copy.length;
+      const maxPre = Math.floor((ctx.sampleRate || 48000) * 0.5);
+      while (preRollSamplesRef.current > maxPre && preRollChunksRef.current.length) {
+        const first = preRollChunksRef.current[0];
+        const excess = preRollSamplesRef.current - maxPre;
+        if (first.length <= excess) {
+          preRollChunksRef.current.shift();
+          preRollSamplesRef.current -= first.length;
+        } else {
+          preRollChunksRef.current[0] = first.slice(excess);
+          preRollSamplesRef.current -= excess;
+        }
+      }
+      if (utteranceActiveRef.current) utteranceSamplesRef.current.push(copy);
+    };
+    source.connect(processor);
+    processor.connect(muteGain);
+    muteGain.connect(ctx.destination);
+    captureNodeRef.current = processor;
+    captureSinkRef.current = muteGain;
   }, []);
 
   const startVad = useCallback(() => {
