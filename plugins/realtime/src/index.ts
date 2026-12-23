@@ -429,9 +429,8 @@ export class RealtimeService extends Service {
       this.addSink(call.id, sink);
       const hb = setInterval(() => sink({ type: "heartbeat" }), 15000);
       hb.unref?.();
-      const bargeGuard = String(rc.query.get("barge") || "") === "1";
       try {
-        await this.handleUtterance(call.id, user, audio, mime, frame, { bargeGuard });
+        await this.handleUtterance(call.id, user, audio, mime, frame);
       } catch (e) {
         sink({ type: "error", message: String((e as Error)?.message || e), code: (e as any)?.code || "REALTIME_ERROR" });
       } finally {
@@ -756,8 +755,7 @@ export class RealtimeService extends Service {
         const frame = this.latestFrames.get(callId) || null;
         this.latestFrames.delete(callId);
         const mime = typeof msg.mime === "string" ? msg.mime : "audio/webm";
-        const bargeGuard = msg.barge === true || msg.bargeGuard === true;
-        await this.handleUtterance(callId, user, Buffer.from(raw, "base64"), mime, frame, { bargeGuard });
+        await this.handleUtterance(callId, user, Buffer.from(raw, "base64"), mime, frame);
       } else if (type === "look") {
         const prompt = typeof msg.prompt === "string" && msg.prompt.trim() ? msg.prompt.trim().slice(0, 2000) : "请查看当前画面，简要描述你看到的内容";
         let frame: FrameData | null = null;
@@ -786,10 +784,6 @@ export class RealtimeService extends Service {
     } catch (e) {
       this.emitCall(callId, { type: "error", code: (e as any)?.code || "REALTIME_ERROR", message: String((e as Error)?.message || e) });
     }
-  }
-
-  private countSpokenChars(text: string): number {
-    return Array.from(String(text || "").replace(/[\s\p{P}\p{S}]/gu, "")).length;
   }
 
   private meaningfulSpeech(text: string): boolean {
@@ -842,25 +836,13 @@ export class RealtimeService extends Service {
     return start > 0 ? paragraphs.slice(start).join("\n\n").trim() : t;
   }
 
-  private async handleUtterance(
-    callId: string,
-    user: UserPublic,
-    audio: Buffer,
-    mime: string,
-    frame: FrameData | null,
-    opts: { bargeGuard?: boolean } = {},
-  ): Promise<void> {
+  private async handleUtterance(callId: string, user: UserPublic, audio: Buffer, mime: string, frame: FrameData | null): Promise<void> {
     const call = this.getCallRow(callId);
     if (!call || call.status !== "active") throw new HttpError(409, "CALL_ENDED", "通话已结束");
     if (call.user_id !== user.id) throw new HttpError(404, "CALL_NOT_FOUND", "Call not found");
-    if (!opts.bargeGuard) this.emitCall(callId, { type: "status", stage: "recognizing" });
+    this.emitCall(callId, { type: "status", stage: "recognizing" });
     const result = await this.tts.transcribe(user.id, audio, mime);
     const text = String(result.text || "").trim();
-    if (opts.bargeGuard && this.countSpokenChars(text) < 3) {
-      // Barge-in guard: require at least 3 recognized characters before interrupting the current reply.
-      this.emitCall(callId, { type: "noise_ignored", code: "BARGE_TOO_SHORT", message: `识别内容不足 3 个字（“${text || "空"}”），未打断当前回复` });
-      return;
-    }
     if (!this.meaningfulSpeech(text)) {
       this.emitCall(callId, { type: "noise_ignored", message: "未识别到有效人声" });
       return;

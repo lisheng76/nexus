@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.22-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.21-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,13 +324,6 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
-
-### v1.7.22 — 2026-12-24
-- Stronger false-interrupt protection: barge-in only when the server recognizes **at least 3 meaningful characters**:
-  - On voice onset while replying, playback is only ducked and recorded instead of stopping/sending barge immediately
-  - Server handles reply-time utterances (`barge=true`): fewer than 3 recognized valid characters (e.g. "嗯"/"好") emit a notice and restore playback without interrupting or starting a new turn; >=3 characters abort the old reply and start the new turn
-  - Non-barge utterances (assistant idle or not speaking) keep normal behavior
-  - Integration test covers <3 char non-interrupt and >=3 char immediate new turn
 
 ### v1.7.21 — 2026-12-24
 - Better mobile screen-lock/background call handling:
