@@ -706,18 +706,6 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
       <section className="chat-main">
         {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
         {notice && <div className="banner ok">{notice}<button className="small-btn" type="button" onClick={() => setNotice("")}>关闭</button></div>}
-        {selectedId && (
-          <div className="call-entry-bar">
-            <span className="call-entry-title">实时语音视频 · {agentLabelOf(agents.find((a) => a.id === activeAgentId), activeAgentId || "智能体")}{activeCall ? " · 通话进行中" : ""}</span>
-            {activeCall ? (
-              activeCall.isOwner
-                ? <button className="small-btn primary" type="button" onClick={() => setCallPanel({ callId: activeCall.id })}>进入通话</button>
-                : <span className="badge">通话中</span>
-            ) : (
-              <button className="small-btn" type="button" onClick={() => setCallPanel({})}>发起实时通话</button>
-            )}
-          </div>
-        )}
         {latestRollback && (
           <div className="banner warn">已撤回到历史节点（原分支已保留）<button className="small-btn" type="button" onClick={() => void restoreRollback(latestRollback.id)}>恢复撤回前分支</button></div>
         )}
@@ -832,6 +820,13 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                 />
                 {running ? <button className="danger" type="button" onClick={abort}>停止</button> : null}
                 <button className="primary" type="button" onClick={() => void send()} disabled={callLocked || sending || uploading || (!draft.trim() && !attachments.length && !contextFiles.length)}>{sending || uploading ? "发送中…" : "发送"}</button>
+                <button
+                  type="button"
+                  className={activeCall?.isOwner ? "primary" : ""}
+                  disabled={!!activeCall && !activeCall.isOwner}
+                  title={activeCall?.isOwner ? "进入通话" : "发起实时通话"}
+                  onClick={() => setCallPanel(activeCall?.isOwner ? { callId: activeCall.id } : {})}
+                >通话</button>
               </div>
             </div>
           </>

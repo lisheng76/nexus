@@ -447,13 +447,6 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                     ariaLabel="群聊发言方式"
                     title="切换群聊发言方式"
                   />
-                  {!activeCall && detail.members.some((m) => m.type === "agent") && (
-                    <button type="button" className="small-btn group-call-btn" onClick={() => setCallPickerOpen(true)} title="发起实时语音视频通话">实时通话</button>
-                  )}
-                  {activeCall && activeCall.isOwner && (
-                    <button type="button" className="small-btn primary" onClick={() => setCallPanel({ callId: activeCall.id, agentId: activeCall.agentId, agentName: agentLabel(activeCall.agentId, "") })}>进入通话</button>
-                  )}
-                  {activeCall && !activeCall.isOwner && <span className="badge">{activeCall.userName || "群成员"} 正在通话</span>}
                   {isOwner && (
                     <button type="button" className={`small-btn group-admin-toggle${showAddMember ? " active" : ""}`} onClick={() => setShowAddMember((v) => !v)} title="管理群成员">
                       {showAddMember ? "收起" : "＋成员"}
@@ -492,14 +485,6 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 </div>
               )}
             </div>
-            {activeCall && (
-              <div className="call-entry-bar">
-                <span className="call-entry-title">
-                  {activeCall.isOwner ? "实时通话进行中" : `群聊正在通话中${activeCall.userName ? `（${activeCall.userName}）` : ""}`} · 文字发送已锁定
-                </span>
-                {activeCall.isOwner && <button className="small-btn primary" type="button" onClick={() => setCallPanel({ callId: activeCall.id, agentId: activeCall.agentId })}>进入通话</button>}
-              </div>
-            )}
             {latestRollback && (
               <div className="banner warn">已撤回到历史节点（原分支已保留）<button className="small-btn" type="button" onClick={() => restoreRollback(latestRollback.id)}>恢复撤回前分支</button></div>
             )}
@@ -599,6 +584,16 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 />
                 {running && <button className="danger" type="button" onClick={() => void abort()}>停止</button>}
                 <button className="primary" type="button" onClick={() => void send()} disabled={callLocked || (!draft.trim() && !attachments.length && !contextFiles.length)}>发送</button>
+                <button
+                  type="button"
+                  className={activeCall?.isOwner ? "primary" : ""}
+                  disabled={(!!activeCall && !activeCall.isOwner) || (!activeCall && !detail?.members.some((m) => m.type === "agent"))}
+                  title={activeCall ? (activeCall.isOwner ? "进入通话" : `群聊正在通话中${activeCall.userName ? `（${activeCall.userName}）` : ""}`) : "发起实时通话"}
+                  onClick={() => {
+                    if (activeCall?.isOwner) setCallPanel({ callId: activeCall.id, agentId: activeCall.agentId, agentName: agentLabel(activeCall.agentId, "") });
+                    else if (!activeCall) setCallPickerOpen(true);
+                  }}
+                >通话</button>
               </div>
             </div>
           </>
