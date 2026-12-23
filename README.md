@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.7 — 2026-12-23
+- 修复设备互联列表中残留大量已下线测试/历史设备的问题：内嵌中继自动清理长时间无心跳的设备，本机同步时下线并移除过期中继设备及其代理智能体/全局供应商镜像
+- 测试进程不再默认连接生产内置中继，避免测试设备污染设备列表
+- 新增 `phase22` 集成测试覆盖中继过期清理与本地设备列表清理
 
 ### v1.6.6 — 2026-12-22
 - 修复 Claude Code 在配置全局大模型后仍返回空回复的问题：本地桥接未产出内容时自动改用 Nexus 全局大模型直连回复

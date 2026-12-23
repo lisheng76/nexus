@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.7] - 2026-12-23
+
+### Fixed
+- Device federation list accumulated stale offline devices: embedded relay now expires devices after 120s without heartbeat (configurable via `NEXUS_RELAY_DEVICE_TTL_MS`), and local sync uses the relay's `lastSeen` then deletes expired relay devices and their proxy agents/providers instead of keeping them offline forever.
+- Integration tests now set `NEXUS_RELAY_URL: ""` so test gateways do not register to the production relay and add ghost devices.
+- Added `phase22` test covering relay TTL expiry and local stale-device removal.
+
 ## [1.6.6] - 2026-12-22
 
 ### Fixed
@@ -300,6 +307,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.7]: https://github.com/lisheng76/nexus/releases/tag/v1.6.7
 [1.6.6]: https://github.com/lisheng76/nexus/releases/tag/v1.6.6
 [1.6.5]: https://github.com/lisheng76/nexus/releases/tag/v1.6.5
 [1.6.4]: https://github.com/lisheng76/nexus/releases/tag/v1.6.4

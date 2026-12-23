@@ -96,6 +96,8 @@ test("System admin: check for updates, upgrade from Git repo, and restart system
       NEXUS_DATA_DIR: dataDir,
       NEXUS_ADMIN_USER: "admin",
       NEXUS_ADMIN_PASSWORD: "admin12345",
+      NEXUS_RELAY_URL: "",
+      NEXUS_DISCOVERY_DISABLED: "1",
       NEXUS_UPDATE_ROOT: workDir,
       NEXUS_PNPM: fakePnpm,
       NEXUS_RESTART_DISABLED: "1",

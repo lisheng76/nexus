@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.6.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.6.7 — 2026-12-23
+- Fixed stale offline/test devices piling up in the Device Federation list: the embedded relay expires devices that stop heartbeating, and local sync now removes expired relay devices along with their proxy agents and mirrored global providers
+- Test processes no longer register with the production embedded relay by default, preventing test devices from polluting the device list
+- Added `phase22` integration test for relay expiry and local device list cleanup
 
 ### v1.6.6 — 2026-12-22
 - Fixed Claude Code returning an empty reply when configured with a global LLM provider: if the local bridge yields no content, Nexus falls back to a direct reply through the configured global provider

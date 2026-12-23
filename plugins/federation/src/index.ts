@@ -110,6 +110,13 @@ const DEFAULT_RELAY_URL = "http://82.157.11.229:8090/";
 const MAX_SYNC_FILE = 5 * 1024 * 1024;
 const MAX_SYNC_TOTAL = 15 * 1024 * 1024;
 
+function envMs(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+const RELAY_ONLINE_MS = 30_000;
+const RELAY_DEVICE_TTL_MS = envMs("NEXUS_RELAY_DEVICE_TTL_MS", 120_000);
+
 function sha256Hex(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -206,7 +213,8 @@ export class FederationService extends Service {
       const name = `${hostname()}-${deviceId.slice(-4)}`;
       const publicKey = pair.publicKey.export({ type: "spki", format: "pem" }).toString();
       const privateKey = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-      const relayUrl = normalizeRelayUrl(process.env.NEXUS_RELAY_URL || DEFAULT_RELAY_URL);
+      const relayEnv = process.env.NEXUS_RELAY_URL;
+      const relayUrl = normalizeRelayUrl(relayEnv === undefined ? DEFAULT_RELAY_URL : relayEnv);
       const now = nowIso();
       this.db.run(
         "INSERT INTO local_device (id, device_id, name, token, token_hash, public_key, private_key, relay_url, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -499,10 +507,11 @@ export class FederationService extends Service {
   private registerEmbeddedRelayRoutes(http: HttpServer): void {
     const relayHealth = (rc: RouteContext) => {
       const now = Date.now();
+      this.pruneEmbeddedRelay(now);
       rc.sendJson(200, {
         ok: true, name: "nexus-relay", version: NEXUS_VERSION,
         devices: this.embeddedRelayDevices.size,
-        online: Array.from(this.embeddedRelayDevices.values()).filter((d) => now - d.lastSeen <= 30_000).length,
+        online: Array.from(this.embeddedRelayDevices.values()).filter((d) => now - d.lastSeen <= RELAY_ONLINE_MS).length,
       });
     };
     http.get("/health", relayHealth);
@@ -537,6 +546,7 @@ export class FederationService extends Service {
       rc.sendJson(200, { ok: true });
     });
     http.get("/api/devices", (rc) => {
+      this.pruneEmbeddedRelay();
       const id = String(rc.query.get("deviceId") || "");
       const token = String(rc.query.get("token") || "");
       const dev = this.embeddedRelayDevices.get(id);
@@ -546,7 +556,7 @@ export class FederationService extends Service {
       const requesterIp = String(rc.ip || "").replace(/^::ffff:/, "");
       const devices = Array.from(this.embeddedRelayDevices.values()).filter((d) => d.id !== id).map((d) => ({
         id: d.id, name: d.name, address: d.address, port: d.port, publicKey: d.publicKey,
-        observedIp: d.observedIp || requesterIp, online: now - d.lastSeen <= 30_000,
+        observedIp: d.observedIp || requesterIp, online: now - d.lastSeen <= RELAY_ONLINE_MS,
         lastSeen: new Date(d.lastSeen).toISOString(),
         directCandidates: [d.address, d.observedIp ? `http://${d.observedIp}:${d.port || 8091}` : ""].filter(Boolean),
       }));
@@ -582,6 +592,14 @@ export class FederationService extends Service {
       this.embeddedRelayInbox.delete(id);
       rc.sendJson(200, { messages });
     });
+  }
+
+  private pruneEmbeddedRelay(now = Date.now()): void {
+    for (const [id, dev] of this.embeddedRelayDevices) {
+      if (now - dev.lastSeen <= RELAY_DEVICE_TTL_MS) continue;
+      this.embeddedRelayDevices.delete(id);
+      this.embeddedRelayInbox.delete(id);
+    }
   }
 
   private cleanupStaleLanDevices(): void {
@@ -640,8 +658,9 @@ export class FederationService extends Service {
     } catch { /* ignore */ }
     throw new HttpError(400, "VALIDATION_ERROR", "无效的设备邀请串");
   }
-  private upsertDevice(input: { id: string; name?: string; address?: string; port?: number; publicKey?: string; source: string; online?: boolean; observedIp?: string; relayUrl?: string; token?: string }) {
+  private upsertDevice(input: { id: string; name?: string; address?: string; port?: number; publicKey?: string; source: string; online?: boolean; observedIp?: string; relayUrl?: string; token?: string; lastSeen?: string }) {
     const now = nowIso();
+    const seenAt = input.lastSeen || now;
     const existing = this.getDevice(input.id);
     if (existing) {
       const online = input.online === undefined ? existing.online : input.online ? 1 : 0;
@@ -652,7 +671,7 @@ export class FederationService extends Service {
         input.port || existing.port || 8091,
         input.publicKey || existing.public_key || "",
         online,
-        now,
+        seenAt,
         input.observedIp !== undefined ? input.observedIp : existing.observed_ip,
         input.relayUrl !== undefined ? input.relayUrl : existing.relay_url,
         input.token || existing.token || "",
@@ -663,7 +682,7 @@ export class FederationService extends Service {
       this.db.run(
         "INSERT INTO devices (id, name, address, port, public_key, token, source, online, last_seen, observed_ip, relay_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         input.id, input.name || input.id, input.address || "", input.port || 8091, input.publicKey || "", input.token || "", input.source,
-        input.online === false ? 0 : 1, now, input.observedIp || "", input.relayUrl || "", now, now,
+        input.online === false ? 0 : 1, seenAt, input.observedIp || "", input.relayUrl || "", now, now,
       );
     }
   }
@@ -734,7 +753,8 @@ export class FederationService extends Service {
     const t2 = setInterval(inbox, 500); t2.unref?.();
     const t3 = setInterval(friends, 4000); t3.unref?.();
     const t4 = setInterval(() => this.cleanupStaleLanDevices(), 10000); t4.unref?.();
-    this.timers.push(t1, t2, t3, t4);
+    const t5 = setInterval(() => this.pruneEmbeddedRelay(), 15_000); t5.unref?.();
+    this.timers.push(t1, t2, t3, t4, t5);
     setTimeout(tick, 200).unref?.();
     setTimeout(inbox, 300).unref?.();
     this.startLanDiscovery();
@@ -761,11 +781,13 @@ export class FederationService extends Service {
         seen.add(id);
         const address = String(d.address || (d.observedIp ? `http://${d.observedIp}:${d.port || 8091}` : ""));
         const existing = this.getDevice(id);
+        const parsedSeen = typeof d.lastSeen === "string" ? Date.parse(d.lastSeen) : NaN;
+        const lastSeen = Number.isFinite(parsedSeen) ? new Date(parsedSeen).toISOString() : nowIso();
         this.upsertDevice({
           id, name: String(d.name || id), address: existing?.source === "manual" && existing.address ? existing.address : address,
           port: Number(d.port || 8091), publicKey: String(d.publicKey || ""), source: existing?.source === "manual" ? "manual" : "relay",
           online: !!d.online, observedIp: String(d.observedIp || ""), relayUrl: this.local.relay_url,
-          token: existing?.token || "",
+          token: existing?.token || "", lastSeen,
         });
         const dev = this.getDevice(id);
         if (dev && Number(dev.online) !== 0 && this.canUseRelay(dev)) {
@@ -778,6 +800,14 @@ export class FederationService extends Service {
           this.db.run("UPDATE devices SET online = 0, updated_at = ? WHERE id = ?", nowIso(), row.id);
           this.setProxiesEnabled(String(row.id), false);
         }
+      }
+      const staleCutoff = new Date(Date.now() - RELAY_DEVICE_TTL_MS).toISOString();
+      const staleDevices = this.db.all<any>("SELECT id FROM devices WHERE source = 'relay' AND online = 0 AND (last_seen IS NULL OR last_seen < ?)", staleCutoff);
+      for (const row of staleDevices) {
+        const id = String(row.id);
+        this.removeDeviceProxies(id);
+        this.db.run("DELETE FROM devices WHERE id = ?", id);
+        this.lastSyncAt.delete(id);
       }
     } catch {
       this.relayOnline = false;
@@ -1369,6 +1399,7 @@ export class FederationService extends Service {
 
   // ---------- LAN UDP discovery ----------
   private startLanDiscovery(): void {
+    if (process.env.NEXUS_DISCOVERY_DISABLED === "1" || process.env.NEXUS_DISCOVERY_DISABLED === "true") return;
     try {
       const port = Number(process.env.NEXUS_DISCOVERY_PORT || 40964);
       const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });

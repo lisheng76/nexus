@@ -73,6 +73,8 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
       NEXUS_DATA_DIR: dataDir,
       NEXUS_ADMIN_USER: "admin",
       NEXUS_ADMIN_PASSWORD: "admin12345",
+      NEXUS_RELAY_URL: "",
+      NEXUS_DISCOVERY_DISABLED: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

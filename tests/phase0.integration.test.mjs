@@ -50,6 +50,8 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
       NEXUS_DATA_DIR: dataDir,
       NEXUS_ADMIN_USER: "admin",
       NEXUS_ADMIN_PASSWORD: "admin12345",
+      NEXUS_RELAY_URL: "",
+      NEXUS_DISCOVERY_DISABLED: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -81,7 +83,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   const health = await api("GET", "/api/v1/health", undefined, { cookie: false });
   assert.equal(health.status, 200);
   assert.equal(health.data.name, "nexus");
-  assert.equal(health.data.version, "1.6.6");
+  assert.equal(health.data.version, "1.6.7");
   assert.equal(health.data.phase, 3);
 
   const setup = await api("GET", "/api/v1/auth/setup", undefined, { cookie: false });

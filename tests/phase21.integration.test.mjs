@@ -70,6 +70,7 @@ test("CLI adapters use Nexus LLM providers: Claude proxy bridge + OpenCode confi
       NEXUS_PORT: String(port), NEXUS_HOST: "127.0.0.1", NEXUS_DATA_DIR: dataDir,
       NEXUS_ADMIN_USER: "admin", NEXUS_ADMIN_PASSWORD: "admin12345",
       NEXUS_RESTART_DISABLED: "1", NEXUS_RELAY_URL: "",
+      NEXUS_DISCOVERY_DISABLED: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -92,6 +93,9 @@ test("CLI adapters use Nexus LLM providers: Claude proxy bridge + OpenCode confi
     return { status: res.status, data };
   }
   assert.equal((await api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+  const fedInfo = await api("GET", "/api/v1/federation/info");
+  assert.equal(fedInfo.status, 200, JSON.stringify(fedInfo.data));
+  assert.equal(fedInfo.data.device.relayUrl, "");
   const provider = await api("POST", "/api/v1/providers", { name: "CLI Test Provider", baseUrl: mockBase, apiKey: "sk-test-key", models: ["mock-model"], defaultModel: "mock-model", scope: "system" });
   assert.equal(provider.status, 201);
   const providerId = provider.data.provider.id;
