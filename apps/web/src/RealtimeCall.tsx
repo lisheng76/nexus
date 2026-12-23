@@ -186,6 +186,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const [initialized, setInitialized] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
   const callRef = useRef<CallInfo | null>(null);
   const endedRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -1002,6 +1003,14 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   useEffect(() => { speakMutedRef.current = speakMuted; }, [speakMuted]);
   useEffect(() => { mutedRef.current = muted; const tracks = micStreamRef.current?.getAudioTracks() || []; for (const t of tracks) t.enabled = !muted; }, [muted]);
   useEffect(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    const frame = window.requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [turns, warnings, stage, listening, cameraOn]);
+  useEffect(() => {
     callRef.current = call ? { ...callRef.current, ...call } as CallInfo : call;
   }, [call]);
 
@@ -1134,8 +1143,15 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     if (ending || ended) return;
     setEnding(true);
     const c = callRef.current;
+    endedRef.current = true;
+    setEnded(true);
+    setStageBoth("ended");
+    if (recRef.current && recRef.current.state !== "inactive") {
+      void stopRecSegment(true);
+    }
+    const cleanup = cleanupRef.current;
+    if (cleanup) { cleanupRef.current = null; cleanup(); }
     try {
-      if (recRef.current && recRef.current.state !== "inactive") await stopRecSegment(true);
       if (c) {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           try { wsRef.current.send(JSON.stringify({ type: "end" })); } catch { /* ignore */ }
@@ -1143,13 +1159,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         await api(`/api/v1/realtime/calls/${c.id}/end`, { method: "POST" }).catch(() => {});
       }
     } finally {
-      endedRef.current = true;
-      setEnded(true);
-      setStageBoth("ended");
       setEnding(false);
-      const cleanup = cleanupRef.current;
-      if (cleanup) { cleanupRef.current = null; cleanup(); }
       onEnded?.();
+      onClose?.();
     }
   }
 
@@ -1258,7 +1270,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           </div>
         )}
 
-        <div className="call-transcript">
+        <div className="call-transcript" ref={transcriptRef}>
           {turns.map((t) => (
             <div key={t.id} className="call-turn">
               {t.userText && <div className="call-bubble user"><span className="call-who">你</span><div>{t.userText}</div></div>}

@@ -665,7 +665,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .call-controls button { padding: 4px 9px; font-size: 0.78rem; }
 .call-voice-select { display: flex; align-items: center; gap: 5px; margin-left: auto; font-size: 0.76rem; color: var(--muted); min-width: 0; }
 .call-voice-select select { max-width: 220px; padding: 3px 6px; font-size: 0.74rem; }
-.call-transcript { flex: 1; min-height: 110px; overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.call-transcript { flex: 1; min-height: 110px; overflow-y: auto; overscroll-behavior: contain; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .call-turn { display: flex; flex-direction: column; gap: 6px; }
 .call-bubble { max-width: 88%; padding: 6px 10px; border-radius: 10px; font-size: 0.84rem; line-height: 1.5; overflow-wrap: anywhere; }
 .call-bubble.user { align-self: flex-end; background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; border-bottom-right-radius: 4px; }

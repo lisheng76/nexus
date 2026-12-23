@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.5 — 2026-12-23
+- 实时通话字幕区域自动滚动到最新内容：用户转写、Agent 流式回复、状态与警告更新时始终显示最新字幕
+- 点击“挂断”后立即停止音视频并关闭通话面板，直接返回主界面/原聊天页面
 
 ### v1.7.4 — 2026-12-23
 - 修复 edge-tts 偶发 `NoAudioReceived`/无音频错误：自动清洗不可朗读符号（如 ℃/℉/emoji），使用备用音色重试，并过滤纯符号片段；`<think>`/`<thinking>` 思考块不再朗读
