@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.17-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.18-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.18 — 2026-12-24
+- 彻底修复手机端语音通话时助手被自己回复声音打断的问题：
+  - 输出参考改成滚动窗口最大值，覆盖移动端音频延迟、TTS 停顿与播报结束后的回声拖尾
+  - 移动端/存在回声时采用“静音探测”确认：检测到疑似人声起音先把播放降到极低音量约 0.3 秒，若此时麦克风能量消失则判定为自身回声，立即恢复播放且不打断；若人声持续存在才真正打断并发送 barge（预录窗口扩大到 0.7 秒保证起音完整）
+  - 探测确认回声后自动更新回声系数，后续回复直接通过回声门控过滤，避免反复探测
+  - PC 端回声消除良好且无回声时仍保持即时打断，不增加延迟
 
 ### v1.7.17 — 2026-12-24
 - 修复 OpenCode 等工具型智能体偶发朗读思考过程的问题：

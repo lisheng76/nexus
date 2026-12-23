@@ -154,6 +154,14 @@ function isSecureOrigin(): boolean {
   return !!window.isSecureContext || window.location.protocol === "https:" || host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 }
 
+function isMobileClient(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
+  return (navigator.maxTouchPoints || 0) > 1 && /Macintosh/i.test(ua);
+}
+const MOBILE_CLIENT = isMobileClient();
+
 function currentHttpsUrl(): string {
   const port = window.location.port ? `:${window.location.port}` : "";
   return `https://${window.location.hostname}${port}${window.location.pathname}${window.location.search}`;
@@ -201,6 +209,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const echoCalibFramesRef = useRef(0);
   const echoCalibratedRef = useRef(false);
   const wasReplyingRef = useRef(false);
+  const outHistoryRef = useRef<number[]>([]);
+  const lastOutputAtRef = useRef(0);
+  const bargeProbeRef = useRef<{ startedAt: number; baseRms: number; baseOut: number; dropFrames: number } | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
@@ -263,6 +274,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
 
   const stopPlayback = useCallback(() => {
     playbackQueueRef.current = [];
+    bargeProbeRef.current = null;
     playbackEpochRef.current++;
     audioPlayingRef.current = false;
     playingTurnRef.current = "";
@@ -288,18 +300,23 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
   }, []);
 
-  const setOutputDuck = useCallback((duck: boolean) => {
+  const setOutputGainLevel = useCallback((level: number, immediate = false) => {
     const gain = outputGainRef.current;
     const ctx = audioCtxRef.current;
     if (!gain || !ctx) return;
     try {
       const t = ctx.currentTime;
       gain.gain.cancelScheduledValues(t);
-      gain.gain.setTargetAtTime(duck ? 0.15 : 1, t, 0.04);
+      if (immediate) gain.gain.setValueAtTime(level, t);
+      else gain.gain.setTargetAtTime(level, t, 0.04);
     } catch {
-      gain.gain.value = duck ? 0.15 : 1;
+      gain.gain.value = level;
     }
   }, []);
+
+  const setOutputDuck = useCallback((duck: boolean) => {
+    setOutputGainLevel(duck ? 0.15 : 1);
+  }, [setOutputGainLevel]);
 
   const drainPlayback = useCallback(async () => {
     if (playbackRunningRef.current) return;
@@ -815,6 +832,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     echoCalibFramesRef.current = 0;
     echoCalibratedRef.current = false;
     wasReplyingRef.current = false;
+    outHistoryRef.current = [];
+    lastOutputAtRef.current = 0;
+    bargeProbeRef.current = null;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
     try { wsRef.current?.close(); } catch { /* ignore */ }
     wsRef.current = null; wsOpenRef.current = false;
@@ -879,6 +899,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     echoCalibFramesRef.current = 0;
     echoCalibratedRef.current = false;
     wasReplyingRef.current = false;
+    outHistoryRef.current = [];
+    lastOutputAtRef.current = 0;
+    bargeProbeRef.current = null;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     analyser.smoothingTimeConstant = 0.12;
@@ -900,7 +923,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       copy.set(input);
       preRollChunksRef.current.push(copy);
       preRollSamplesRef.current += copy.length;
-      const maxPre = Math.floor((ctx.sampleRate || 48000) * 0.35);
+      const maxPre = Math.floor((ctx.sampleRate || 48000) * 0.7);
       while (preRollSamplesRef.current > maxPre && preRollChunksRef.current.length) {
         const first = preRollChunksRef.current[0];
         const excess = preRollSamplesRef.current - maxPre;
@@ -967,7 +990,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const playing = audioPlayingRef.current || stageRef.current === "speaking";
       const replying = !!activeTurnRef.current || audioPlayingRef.current || playing;
       // Measure the assistant's own output so echo leaking into the microphone (common on phones) can be
-      // gated out. Calibrate the mic/output ratio over the first assistant audio frames of the call.
+      // gated out. Keep a rolling max so delayed echo / TTS pauses are covered too.
       let outRms = 0;
       const outA = outputAnalyserRef.current;
       if (outA) {
@@ -977,12 +1000,18 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         for (let i = 0; i < outTimeData.length; i++) osum += outTimeData[i] * outTimeData[i];
         outRms = Math.sqrt(osum / outTimeData.length);
       }
+      if (outRms > 0.005) lastOutputAtRef.current = now;
+      const outHist = outHistoryRef.current;
+      outHist.push(outRms);
+      if (outHist.length > 14) outHist.shift();
+      let maxOut = 0;
+      for (const v of outHist) if (v > maxOut) maxOut = v;
       if (!replying) {
         wasReplyingRef.current = false;
       } else {
         wasReplyingRef.current = true;
         if (!echoCalibratedRef.current && outRms > 0.006 && !utteranceActiveRef.current) {
-          const ratio = Math.min(1.0, rms / Math.max(0.001, outRms));
+          const ratio = Math.min(1.2, rms / Math.max(0.001, maxOut));
           echoFactorRef.current = Math.max(echoFactorRef.current, ratio);
           echoCalibFramesRef.current++;
           if (echoCalibFramesRef.current >= 12) echoCalibratedRef.current = true;
@@ -993,20 +1022,64 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const baseThreshold = replying
         ? Math.max(0.0045, nf * 1.35 + 0.0015)
         : Math.max(0.007, nf * 1.7 + 0.0025);
-      const echoGate = replying && echoCalibratedRef.current
-        ? echoFactorRef.current * outRms * 1.35 + 0.004
+      const echoRecent = replying || (now - lastOutputAtRef.current < 700);
+      const echoGate = echoRecent && echoCalibratedRef.current
+        ? echoFactorRef.current * maxOut * 1.4 + 0.004
         : 0;
       const effectiveThreshold = Math.max(baseThreshold, echoGate);
-      const voiceShape = replying
+      const voiceShape = echoRecent
         ? (voiceRatio >= 0.15 && flatness <= 0.95)
         : (voiceRatio >= 0.3 && flatness <= 0.75);
+
+      // Echo probe: while assistant audio is playing and echo risk is high (mobile, or calibrated echo
+      // present), duck playback briefly and check whether the sound persists. Echo disappears when the
+      // assistant is muted; real human voice stays. Prevents mobile speaker echo from ever barging in.
+      const probe = bargeProbeRef.current;
+      if (probe) {
+        speechFramesRef.current = 0;
+        const elapsed = now - probe.startedAt;
+        if (rms < baseThreshold * 0.8) probe.dropFrames++;
+        else probe.dropFrames = 0;
+        if (elapsed >= 120 && probe.dropFrames >= 3) {
+          // Sustained drop after ducking -> it was assistant echo.
+          if (probe.baseOut > 0.003) {
+            echoFactorRef.current = Math.min(1.5, Math.max(echoFactorRef.current, probe.baseRms / probe.baseOut));
+          }
+          echoCalibratedRef.current = true;
+          bargeProbeRef.current = null;
+          setOutputGainLevel(1, false);
+        } else if (elapsed >= 320) {
+          const human = rms > baseThreshold * 1.05 && voiceShape && rms > probe.baseRms * 0.18;
+          bargeProbeRef.current = null;
+          if (human) startUtterance();
+          else {
+            if (probe.baseOut > 0.003) {
+              echoFactorRef.current = Math.min(1.5, Math.max(echoFactorRef.current, probe.baseRms / probe.baseOut));
+            }
+            echoCalibratedRef.current = true;
+          }
+          setOutputGainLevel(1, false);
+        }
+        return;
+      }
+
       const candidate = !calibrating && rms > effectiveThreshold && voiceShape;
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
         const strongVoice = rms > effectiveThreshold * 1.35 && voiceRatio >= 0.3 && flatness <= 0.8;
         const needed = replying ? (strongVoice ? 1 : 2) : 3;
-        if (speechFramesRef.current >= needed && !utteranceActiveRef.current) startUtterance();
+        if (speechFramesRef.current >= needed && !utteranceActiveRef.current) {
+          const audioEchoActive = (replying || echoRecent) && (audioPlayingRef.current || outRms > 0.003 || maxOut > 0.01);
+          const needProbe = audioEchoActive && echoCalibratedRef.current && (MOBILE_CLIENT || echoFactorRef.current > 0.04);
+          if (needProbe) {
+            bargeProbeRef.current = { startedAt: now, baseRms: rms, baseOut: Math.max(0.004, maxOut), dropFrames: 0 };
+            setOutputGainLevel(0.02, true);
+            speechFramesRef.current = 0;
+          } else {
+            startUtterance();
+          }
+        }
       } else {
         speechFramesRef.current = 0;
         if (utteranceActiveRef.current) {
@@ -1017,13 +1090,13 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
           const silenceMs = replyingNow ? 300 : (cameraOnRef.current ? 500 : 320);
           if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
-        } else if (!utteranceActiveRef.current && !replying) {
+        } else if (!utteranceActiveRef.current && !replying && !echoRecent) {
           noiseFloorRef.current = noiseFloorRef.current * 0.96 + rms * 0.04;
         }
       }
       if (utteranceActiveRef.current && now - utteranceStartRef.current > 30000) finishUtterance();
     }, 50);
-  }, [finishUtterance, startUtterance]);
+  }, [finishUtterance, setOutputGainLevel, startUtterance]);
 
   const init = useCallback(async () => {
     setError("");

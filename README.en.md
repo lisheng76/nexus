@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.17-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.18-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.18 — 2026-12-24
+- Completely fixed mobile self-interruption by the assistant's own voice:
+  - Output reference now uses a rolling max window covering mobile audio latency, TTS pauses and echo tail after playback ends
+  - On mobile / detected echo, a silent probe confirms suspicions: playback ducks to near-zero for ~0.3s; echo disappears -> resume playback without barge, while persistent human voice triggers barge (pre-roll extended to 0.7s to keep utterance onset)
+  - Confirmed echo updates the echo coefficient so later replies are filtered without repeated probes
+  - PC with good echo cancellation still barges instantly with no added latency
 
 ### v1.7.17 — 2026-12-24
 - Fixed tool agents (e.g. OpenCode) occasionally speaking chain-of-thought:
