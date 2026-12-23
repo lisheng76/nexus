@@ -793,6 +793,49 @@ export class RealtimeService extends Service {
     return !/^(谢谢(大家)?观看|感谢(您的|您的)?观看|请不吝点赞|点赞订阅|字幕(由|提供|校对)?|subtitles?|thank you( for watching)?|bye|mbc|amara\.org|please subscribe)/i.test(cleaned);
   }
 
+  /**
+   * Drop chain-of-thought text that some coding agents/models emit as normal text (typically English
+   * meta-reasoning "The user is saying… / I should… / Let me…" before a Chinese answer). Keeps the
+   * actual user-facing answer and strips complete <think> blocks.
+   */
+  private stripLeakedReasoning(text: string): string {
+    let t = String(text || "");
+    t = t.replace(/<(think|thinking|reasoning|analysis)>[\s\S]*?<\/\1>/gi, "\n").trim();
+    if (!t) return "";
+    const paragraphs = t.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+    if (!paragraphs.length) return t;
+    const metaPatterns = [
+      /\bthe user (is|said|says|asked|asks|wants|meant|means|sent|seems|probably|may)\b/i,
+      /\buser (saying|asking|requested|wants|meant)\b/i,
+      /\bprevious (context|conversation|exchange)\b/i,
+      /\bi (should|need to|will|'ll|think|want to)\b/i,
+      /\blet me\b/i,
+      /\blet's\b/i,
+      /\bmaybe i\b/i,
+      /\bthe best approach\b/i,
+      /\bthis is (ambiguous|good|pretty|a good)\b/i,
+      /\bkeep it short\b|\bno preamble\b|\bwrite naturally\b/i,
+    ];
+    const looksLikeReasoning = (p: string): boolean => {
+      const cjk = (p.match(/[\u3400-\u9fff]/g) || []).length;
+      const latin = (p.match(/[A-Za-z]/g) || []).length;
+      if (latin < 24 || cjk > latin * 0.15) return false;
+      const hits = metaPatterns.reduce((n, re) => n + (re.test(p) ? 1 : 0), 0);
+      if (hits === 0) return false;
+      const metaWords = (p.match(/\b(i|me|my|the user|they|we|let|should|maybe|okay|so|this)\b/gi) || []).length;
+      return hits >= 2 || metaWords >= 4;
+    };
+    const totalCjk = (t.match(/[\u3400-\u9fff]/g) || []).length;
+    const totalLatin = (t.match(/[A-Za-z]/g) || []).length;
+    const reasoningCount = paragraphs.filter(looksLikeReasoning).length;
+    if (totalLatin > 80 && totalCjk < totalLatin * 0.12 && reasoningCount >= Math.max(1, Math.ceil(paragraphs.length * 0.5))) {
+      return "";
+    }
+    let start = 0;
+    while (start < paragraphs.length && looksLikeReasoning(paragraphs[start])) start++;
+    return start > 0 ? paragraphs.slice(start).join("\n\n").trim() : t;
+  }
+
   private async handleUtterance(callId: string, user: UserPublic, audio: Buffer, mime: string, frame: FrameData | null): Promise<void> {
     const call = this.getCallRow(callId);
     if (!call || call.status !== "active") throw new HttpError(409, "CALL_ENDED", "通话已结束");
@@ -1208,12 +1251,14 @@ export class RealtimeService extends Service {
     if (!state.aborted && status === "done") {
       if (state.toolSafeSpeech) {
         if (!state.toolSeen) {
-          if (state.preToolText) this.appendSpeak(state, state.preToolText);
+          const cleaned = this.stripLeakedReasoning(state.preToolText);
+          if (cleaned) this.appendSpeak(state, cleaned);
         } else if (!state.sawTextAfterTool && state.finalText) {
           const answerText = state.preToolText && state.finalText.startsWith(state.preToolText)
             ? state.finalText.slice(state.preToolText.length).trim()
             : state.finalText;
-          if (answerText) this.appendSpeak(state, answerText);
+          const cleaned = this.stripLeakedReasoning(answerText);
+          if (cleaned) this.appendSpeak(state, cleaned);
         }
       } else if (!state.sawTextDelta && state.finalText) {
         this.appendSpeak(state, state.finalText);

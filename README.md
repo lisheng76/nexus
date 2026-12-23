@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.16-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.17-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.17 — 2026-12-24
+- 修复 OpenCode 等工具型智能体偶发朗读思考过程的问题：
+  - OpenCode CLI 调用增加 `--thinking`，让模型思考进入独立 `reasoning` 事件而非混入文本
+  - 实时通话对工具型智能体的待播报文本增加推理内容过滤：识别并丢弃英文元思考内容（如 “The user is saying… / I should… / Let me…”）以及 `<think>` 块，只朗读真正面向用户的回答；中英文正常回答不受影响
 
 ### v1.7.16 — 2026-12-24
 - 修复手机端语音通话时助手回复声音被自己的声音打断的问题：

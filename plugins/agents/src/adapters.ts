@@ -732,7 +732,8 @@ async function runGemini(input: AgentRunInput, col: ProcCollector, cfg: Record<s
 
 async function runOpenCode(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
   const command = String(cfg.command || "opencode");
-  const args = ["run", "--format", "json"];
+  // --thinking keeps model reasoning in separate `reasoning` events instead of leaking into spoken text.
+  const args = ["run", "--format", "json", "--thinking"];
   if (col.sessionId) args.push("--session", col.sessionId);
   const llm = cfg._llm && typeof cfg._llm === "object" ? cfg._llm as Record<string, unknown> : null;
   const extraEnv = llmEnv(cfg);
