@@ -74,6 +74,9 @@ importers:
       '@nexus/plugin-rbac':
         specifier: workspace:*
         version: link:../../plugins/rbac
+      '@nexus/plugin-realtime':
+        specifier: workspace:*
+        version: link:../../plugins/realtime
       '@nexus/plugin-rollback':
         specifier: workspace:*
         version: link:../../plugins/rollback
@@ -388,6 +391,39 @@ importers:
       '@nexus/plugin-storage-sqlite':
         specifier: workspace:*
         version: link:../storage-sqlite
+
+  plugins/realtime:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.2.1
+        version: 4.2.1(@deepseek-ai/cordis-plugin-loader@1.2.1)
+      '@nexus/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@nexus/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@nexus/plugin-agents':
+        specifier: workspace:*
+        version: link:../agents
+      '@nexus/plugin-chat':
+        specifier: workspace:*
+        version: link:../chat
+      '@nexus/plugin-files':
+        specifier: workspace:*
+        version: link:../files
+      '@nexus/plugin-group-chat':
+        specifier: workspace:*
+        version: link:../group-chat
+      '@nexus/plugin-providers':
+        specifier: workspace:*
+        version: link:../providers
+      '@nexus/plugin-storage-sqlite':
+        specifier: workspace:*
+        version: link:../storage-sqlite
+      '@nexus/plugin-tts':
+        specifier: workspace:*
+        version: link:../tts
 
   plugins/rollback:
     dependencies:

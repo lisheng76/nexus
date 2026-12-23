@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.12-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,14 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.0 — 2026-12-23
+- 新增内置“实时通话”插件：在单聊/群聊中发起浏览器与 Agent 的实时语音视频通话，支持 VAD 免打扰对话、说话打断、逐句语音播报并同步显示文字；群聊一次只呼叫选定 Agent，通话期间锁定会话，转写和产物写入原会话/群聊
+- 实时传输采用同源 WebSocket（无需 WebRTC/TURN），失败时自动降级 HTTP 流式通道；前端与 WebSocket 地址均基于当前访问地址推导，不硬编码公网域名或端口，支持 HTTPS 反向代理与移动端
+- 视频支持本地摄像头预览、每轮自动附带当前画面及“看当前画面”按钮；视觉理解跟随被呼叫 Agent 的 Nexus LLM 配置，先由该模型理解画面再注入 Agent，失败时降级提示不阻断语音
+- “语音模型”设置页改为所有登录用户可见：个人区支持 TTS 供应商/音色、自定义 OpenAI 兼容 TTS/STT API、录制开关、默认麦克风/摄像头；管理员区支持全局 TTS/STT API、实时通话时长/静音超时、录制策略、模型目录/代理/Python 路径
+- 本地语音引擎管理：支持一键安装独立 Python 依赖、下载/删除 Faster Whisper（base/small/medium）、SenseVoice、CosyVoice2 模型，自动启动常驻本地 worker；默认本地 ASR 为 Faster Whisper small，支持个人自定义 API 优先于全局与内置方案
+- 通话录制：个人设置默认关闭自动保存，管理员可强制关闭；开启后按浏览器能力自适应 WebM/MP4 保存摄像头画面与用户+Agent 混音，文件仅发起人可下载；默认不落盘原始音视频
 
 ### v1.6.12 — 2026-12-23
 - 优化大模型供应商设置界面的供应商列表显示：压缩桌面端表格行高与操作按钮尺寸，Base URL 超长时省略、操作按钮保持单行排列

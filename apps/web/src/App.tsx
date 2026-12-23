@@ -3,7 +3,8 @@ import { ApiError, api } from "./api";
 import ChatView from "./ChatView";
 import FilesView from "./FilesView";
 import GroupView from "./GroupView";
-import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsSections";
+import { ChannelsTab, FriendsTab, ProvidersTab } from "./SettingsSections";
+import VoiceModelsTab from "./VoiceModelsTab";
 import AgentsTab from "./AgentsTab";
 import SystemUpdatePanel from "./SystemUpdatePanel";
 import FederationTab from "./FederationTab";
@@ -629,13 +630,13 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
     ...(!isManager ? [{ id: "agents", label: "智能体" }] : []),
     { id: "friends", label: "好友与联系人" },
     { id: "providers", label: "大模型供应商" },
+    { id: "tts", label: "语音模型" },
     ...(isManager ? [
       { id: "users", label: "用户与权限" },
       { id: "agents", label: "智能体" },
     ] : []),
     ...(isSuperadmin ? [
       { id: "federation", label: "设备互联" },
-      { id: "tts", label: "语音模型" },
       { id: "channels", label: "渠道（微信/QQ）" },
       { id: "plugins", label: "插件" },
       { id: "system", label: "系统设置" },
@@ -655,7 +656,7 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
         {tab === "providers" && <ProvidersTab isAdmin={isSuperadmin} />}
         {tab === "users" && isManager && <UsersTab currentUser={user} agents={agents} canManageUsers={isSuperadmin} onChanged={async () => { await loadAdmin(); await onUserUpdated(); }} />}
         {tab === "federation" && isSuperadmin && <FederationTab />}
-        {tab === "tts" && isSuperadmin && <TtsAdminTab />}
+        {tab === "tts" && <VoiceModelsTab isSuperadmin={isSuperadmin} />}
         {tab === "channels" && isSuperadmin && <ChannelsTab />}
         {tab === "plugins" && isSuperadmin && <PluginsTab />}
         {tab === "system" && isSuperadmin && <SystemTab system={system} onSaved={onSystemUpdated} />}
@@ -670,7 +671,7 @@ export default function App() {
   const [setup, setSetup] = useState<SetupInfo>({ needsSetup: false, registrationEnabled: false, registrationRequiresApproval: false });
   const [user, setUser] = useState<User | null>(null);
   const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false });
-  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "edge-tts", promptSuggestionsEnabled: true, promptSuggestionsCount: 1 });
+  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1 });
   const [view, setView] = useState("chat");
   const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
   const [runningActivity, setRunningActivity] = useState({ chat: false, group: false });

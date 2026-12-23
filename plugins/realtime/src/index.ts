@@ -1,0 +1,1152 @@
+import { createReadStream } from "node:fs";
+import { Context, Service } from "@deepseek-ai/cordis";
+import type { UserPublic } from "@nexus/contracts";
+import {
+  HttpError,
+  acceptWebSocket,
+  asString,
+  isRecord,
+  newId,
+  nowIso,
+  type HttpServer,
+  type RouteContext,
+  type UpgradeContext,
+  type WebSocketConnection,
+} from "@nexus/core";
+import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
+import type { TtsService } from "@nexus/plugin-tts";
+import type { ChatService } from "@nexus/plugin-chat";
+import type { GroupChatService } from "@nexus/plugin-group-chat";
+import type { AgentsService } from "@nexus/plugin-agents";
+import type { FilesService } from "@nexus/plugin-files";
+
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    realtime: RealtimeService;
+  }
+}
+
+interface AuthLike {
+  requireUser(rc: RouteContext): Promise<UserPublic>;
+  authenticate(req: any): UserPublic | null;
+}
+interface AuditLike {
+  log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
+}
+interface RbacLike {
+  canUseAgent(user: UserPublic, agentId: string): boolean;
+}
+
+interface CallRow {
+  id: string;
+  user_id: string;
+  scope: "chat" | "group";
+  target_id: string;
+  agent_id: string;
+  workspace_user_id: string;
+  status: "active" | "ended";
+  voice_provider: string;
+  voice_id: string;
+  camera_enabled: number;
+  recording_enabled: number;
+  started_at: string;
+  ended_at: string | null;
+  last_activity_at: string;
+  end_reason: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface FrameData {
+  buffer: Buffer;
+  mime: string;
+  at: number;
+}
+
+interface TurnState {
+  call: CallRow;
+  user: UserPublic;
+  turnId: string;
+  seq: number;
+  phase: "starting" | "agent" | "aborting";
+  runId: string;
+  assistantText: string;
+  finalText: string;
+  finalStatus: string;
+  error: string;
+  userText: string;
+  asrProvider: string;
+  asrModel: string;
+  visionText: string;
+  framePath: string;
+  speakBuffer: string;
+  ttsChain: Promise<void>;
+  ttsSeq: number;
+  sawTextDelta: boolean;
+  aborted: boolean;
+  finished: boolean;
+  resolveDone: () => void;
+  donePromise: Promise<void>;
+  startedAt: number;
+}
+
+interface LoggedConn {
+  callId: string;
+  userId: string;
+  conn: WebSocketConnection;
+}
+
+function parseOpts(json: string | null | undefined): Record<string, unknown> {
+  if (!json) return {};
+  try {
+    const v = JSON.parse(json);
+    return isRecord(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function blocksToText(content: any): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((b: any) => (b && typeof b === "object" && (b.type === "text" || typeof b.text === "string") ? String(b.text || "") : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function messageText(msg: any): string {
+  if (!msg) return "";
+  return blocksToText(msg.content);
+}
+
+function mimeExt(mime: string): string {
+  const m = String(mime || "").toLowerCase();
+  if (m.includes("png")) return "png";
+  if (m.includes("webp")) return "webp";
+  if (m.includes("jpeg") || m.includes("jpg")) return "jpg";
+  return "jpg";
+}
+
+async function readRaw(req: any, limit = 16 * 1024 * 1024): Promise<Buffer> {
+  return await new Promise<Buffer>((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    req.on("data", (chunk: Buffer) => {
+      if (done) return;
+      size += chunk.length;
+      if (size > limit) {
+        done = true;
+        rejectBody(new HttpError(413, "PAYLOAD_TOO_LARGE", "Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => { if (!done) { done = true; resolveBody(Buffer.concat(chunks)); } });
+    req.on("error", (err: any) => { if (!done) { done = true; rejectBody(err); } });
+  });
+}
+
+function rejectUpgrade(socket: any, status: number, text: string): void {
+  try {
+    const body = JSON.stringify({ error: { code: status === 401 ? "UNAUTHENTICATED" : status === 403 ? "FORBIDDEN" : "UPGRADE_REJECTED", message: text } });
+    socket.write(`HTTP/1.1 ${status} ${text}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+  } catch { /* ignore */ }
+  try { socket.destroy(); } catch { /* ignore */ }
+}
+
+function findSpeakSplit(buf: string): number {
+  const min = 2;
+  for (let i = 0; i < buf.length; i++) {
+    const ch = buf[i];
+    if (i + 1 >= min && /[。！？!?；;\n]/.test(ch)) return i;
+  }
+  if (buf.length >= 80) {
+    for (let i = Math.min(buf.length - 1, 180); i >= 30; i--) {
+      if (/[，,、\s]/.test(buf[i])) return i;
+    }
+    return Math.min(buf.length - 1, 160);
+  }
+  return -1;
+}
+
+export class RealtimeService extends Service {
+  static inject = ["db", "http", "auth", "rbac", "agents", "files", "tts", "chat", "groups", "audit"] as string[];
+  private activeTurns = new Map<string, TurnState>();
+  private conns = new Map<string, Set<LoggedConn>>();
+  private httpSinks = new Map<string, Set<(event: Record<string, unknown>) => void>>();
+  private latestFrames = new Map<string, FrameData>();
+  private disposers: Array<() => void> = [];
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(ctx: Context) {
+    super(ctx, "realtime");
+    const db = this.db;
+    this.initTables();
+    try {
+      db.run("UPDATE realtime_calls SET status = 'ended', ended_at = ?, end_reason = 'gateway_restart', updated_at = ? WHERE status = 'active'", nowIso(), nowIso());
+      db.run("UPDATE realtime_turns SET status = 'error', error = '网关重启导致通话中断', updated_at = ? WHERE status = 'streaming'", nowIso());
+    } catch { /* ignore */ }
+
+    this.disposers.push(this.chat.onEvent((sessionId, runId, type, payload) => {
+      this.onAgentEvent("chat", sessionId, runId, type, payload);
+    }));
+    this.disposers.push(this.groups.onGroupEvent((groupId, type, payload) => {
+      this.onAgentEvent("group", groupId, "", type, payload);
+    }));
+    try {
+      (ctx as any).effect?.(() => () => this.dispose());
+    } catch { /* ignore */ }
+
+    this.timer = setInterval(() => { void this.checkTimeouts(); }, 15000);
+    this.timer.unref?.();
+
+    const http = ctx.http as HttpServer;
+    this.registerRoutes(http);
+  }
+
+  private get db(): SqliteDatabase {
+    return this.ctx.db as SqliteDatabase;
+  }
+  private get tts(): TtsService {
+    return (this.ctx as any).tts as TtsService;
+  }
+  private get chat(): ChatService {
+    return (this.ctx as any).chat as ChatService;
+  }
+  private get groups(): GroupChatService {
+    return (this.ctx as any).groups as GroupChatService;
+  }
+  private get agents(): AgentsService {
+    return (this.ctx as any).agents as AgentsService;
+  }
+  private get files(): FilesService {
+    return (this.ctx as any).files as FilesService;
+  }
+  private get rbac(): RbacLike {
+    return (this.ctx as any).rbac as RbacLike;
+  }
+  private get auth(): AuthLike {
+    return (this.ctx as any).auth as AuthLike;
+  }
+  private get audit(): AuditLike | null {
+    const a = (this.ctx as any).audit;
+    return a && typeof a.log === "function" ? a : null;
+  }
+
+  private initTables(): void {
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS realtime_calls (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        workspace_user_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        voice_provider TEXT NOT NULL DEFAULT '',
+        voice_id TEXT NOT NULL DEFAULT '',
+        camera_enabled INTEGER NOT NULL DEFAULT 0,
+        recording_enabled INTEGER NOT NULL DEFAULT 0,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        last_activity_at TEXT NOT NULL,
+        end_reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_realtime_calls_status ON realtime_calls(status, scope, target_id)");
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_realtime_calls_user ON realtime_calls(user_id, status)");
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS realtime_turns (
+        id TEXT PRIMARY KEY,
+        call_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        user_text TEXT NOT NULL DEFAULT '',
+        assistant_text TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'streaming',
+        asr_provider TEXT NOT NULL DEFAULT '',
+        asr_model TEXT NOT NULL DEFAULT '',
+        frame_path TEXT NOT NULL DEFAULT '',
+        vision_text TEXT NOT NULL DEFAULT '',
+        error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `);
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_realtime_turns_call ON realtime_turns(call_id, seq)");
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS realtime_recordings (
+        id TEXT PRIMARY KEY,
+        call_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `);
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_realtime_recordings_call ON realtime_recordings(call_id, created_at)");
+  }
+
+  private registerRoutes(http: HttpServer): void {
+    http.post("/api/v1/realtime/calls", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const result = this.createCall(user, body);
+      rc.sendJson(result.resumed ? 200 : 201, result);
+    });
+
+    http.get("/api/v1/realtime/calls/active", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const scope = String(rc.query.get("scope") || "").trim();
+      const targetId = String(rc.query.get("targetId") || "").trim();
+      let row: any = null;
+      if ((scope === "chat" || scope === "group") && targetId) {
+        row = this.db.get<any>("SELECT * FROM realtime_calls WHERE status = 'active' AND scope = ? AND target_id = ? LIMIT 1", scope, targetId);
+      } else {
+        row = this.db.get<any>("SELECT * FROM realtime_calls WHERE status = 'active' AND user_id = ? ORDER BY started_at DESC LIMIT 1", user.id);
+      }
+      if (!row) { rc.sendJson(200, { call: null }); return; }
+      const owner = row.user_id === user.id;
+      if (owner) {
+        rc.sendJson(200, { call: { ...this.publicCall(row), isOwner: true } });
+      } else {
+        const ownerUser = this.db.get<any>("SELECT display_name, username FROM users WHERE id = ?", row.user_id);
+        rc.sendJson(200, {
+          call: {
+            id: row.id,
+            scope: row.scope,
+            targetId: row.target_id,
+            agentId: row.agent_id,
+            userId: row.user_id,
+            userName: String(ownerUser?.display_name || ownerUser?.username || ""),
+            startedAt: row.started_at,
+            isOwner: false,
+            status: row.status,
+          },
+        });
+      }
+    });
+
+    http.get("/api/v1/realtime/calls/:id", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id);
+      rc.sendJson(200, this.callDetail(call));
+    });
+
+    http.patch("/api/v1/realtime/calls/:id", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id, true);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      if (body.voiceProvider !== undefined || body.voice !== undefined || body.voiceId !== undefined) {
+        const requestedProvider = typeof body.voiceProvider === "string" ? body.voiceProvider : "";
+        const requestedVoice = typeof (body.voice ?? body.voiceId) === "string" ? String(body.voice ?? body.voiceId) : "";
+        const choice = this.tts.resolveTtsChoice(user.id, requestedProvider, requestedVoice);
+        this.db.run("UPDATE realtime_calls SET voice_provider = ?, voice_id = ?, updated_at = ? WHERE id = ?", choice.provider, choice.voice, nowIso(), call.id);
+      }
+      if (body.cameraEnabled !== undefined) {
+        this.db.run("UPDATE realtime_calls SET camera_enabled = ?, updated_at = ? WHERE id = ?", body.cameraEnabled ? 1 : 0, nowIso(), call.id);
+      }
+      const updated = this.getCallRow(call.id)!;
+      this.emitCall(call.id, { type: "call_update", call: this.publicCall(updated) });
+      rc.sendJson(200, { call: this.publicCall(updated) });
+    });
+
+    http.post("/api/v1/realtime/calls/:id/interrupt", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id, true);
+      await this.interruptActiveTurn(call.id, true);
+      rc.sendJson(200, { ok: true });
+    });
+
+    http.post("/api/v1/realtime/calls/:id/end", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id);
+      await this.endCallInternal(call, "user_hangup");
+      rc.sendJson(200, { ok: true, call: this.publicCall(this.getCallRow(call.id)!) });
+    });
+
+    http.post("/api/v1/realtime/calls/:id/frame", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id, true);
+      const audio = await readRaw(rc.req, 8 * 1024 * 1024);
+      if (!audio.length) throw new HttpError(400, "VALIDATION_ERROR", "image body is required");
+      const mime = String(rc.req.headers["x-frame-mime"] || rc.req.headers["content-type"] || "image/jpeg").split(";")[0].trim();
+      this.latestFrames.set(call.id, { buffer: audio, mime, at: Date.now() });
+      this.touchCall(call.id);
+      rc.sendJson(200, { ok: true, mime, size: audio.length });
+    });
+
+    http.post("/api/v1/realtime/calls/:id/utterance", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id, true);
+      const audio = await readRaw(rc.req, 16 * 1024 * 1024);
+      if (!audio.length) throw new HttpError(400, "VALIDATION_ERROR", "audio body is required");
+      const mime = String(rc.req.headers["x-audio-mime"] || rc.req.headers["content-type"] || "audio/webm").split(";")[0].trim();
+      const frame = this.latestFrames.get(call.id) || null;
+      this.latestFrames.delete(call.id);
+
+      const res = rc.res;
+      res.writeHead(200, {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      });
+      res.flushHeaders?.();
+      let closed = false;
+      const sink = (event: Record<string, unknown>) => {
+        if (closed) return;
+        try { res.write(JSON.stringify(event) + "\n"); } catch { closed = true; }
+      };
+      this.addSink(call.id, sink);
+      const hb = setInterval(() => sink({ type: "heartbeat" }), 15000);
+      hb.unref?.();
+      try {
+        await this.handleUtterance(call.id, user, audio, mime, frame);
+      } catch (e) {
+        sink({ type: "error", message: String((e as Error)?.message || e), code: (e as any)?.code || "REALTIME_ERROR" });
+      } finally {
+        clearInterval(hb);
+        this.removeSink(call.id, sink);
+        closed = true;
+        try { res.end(); } catch { /* ignore */ }
+      }
+    });
+
+    http.post("/api/v1/realtime/calls/:id/look", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id, true);
+      const body = await rc.readJson().catch(() => ({}));
+      const rec = isRecord(body) ? body : {};
+      const prompt = typeof rec.prompt === "string" && rec.prompt.trim() ? rec.prompt.trim().slice(0, 2000) : "请查看当前画面，简要描述你看到的内容";
+      let frame: FrameData | null = null;
+      if (typeof rec.frame === "string" && rec.frame.trim()) {
+        const base64 = rec.frame.includes(",") ? rec.frame.split(",").pop()! : rec.frame;
+        frame = { buffer: Buffer.from(base64, "base64"), mime: typeof rec.frameMime === "string" ? rec.frameMime : "image/jpeg", at: Date.now() };
+      } else {
+        frame = this.latestFrames.get(call.id) || null;
+      }
+      this.latestFrames.delete(call.id);
+      if (frame) this.touchCall(call.id);
+      const res = rc.res;
+      res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
+      res.flushHeaders?.();
+      let closed = false;
+      const sink = (event: Record<string, unknown>) => {
+        if (closed) return;
+        try { res.write(JSON.stringify(event) + "\n"); } catch { closed = true; }
+      };
+      this.addSink(call.id, sink);
+      const hb = setInterval(() => sink({ type: "heartbeat" }), 15000);
+      hb.unref?.();
+      try {
+        await this.handleLook(call.id, user, prompt, frame);
+      } catch (e) {
+        sink({ type: "error", message: String((e as Error)?.message || e), code: (e as any)?.code || "REALTIME_ERROR" });
+      } finally {
+        clearInterval(hb);
+        this.removeSink(call.id, sink);
+        closed = true;
+        try { res.end(); } catch { /* ignore */ }
+      }
+    });
+
+    http.post("/api/v1/realtime/calls/:id/recordings", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id);
+      const policy = this.tts.getRealtimeConfig();
+      if (policy.recordingPolicy === "forced-off") throw new HttpError(403, "RECORDING_DISABLED", "管理员已禁止保存通话音视频");
+      if (!call.recording_enabled) throw new HttpError(403, "RECORDING_DISABLED", "本次通话未开启录制");
+      const buf = await readRaw(rc.req, 256 * 1024 * 1024);
+      if (!buf.length) throw new HttpError(400, "VALIDATION_ERROR", "recording body is empty");
+      const mime = String(rc.req.headers["x-recording-mime"] || rc.req.headers["content-type"] || "video/webm").split(";")[0].trim();
+      const extRaw = String(rc.req.headers["x-recording-ext"] || "").trim().toLowerCase();
+      const ext = extRaw && /^[a-z0-9]{2,5}$/.test(extRaw) ? extRaw : (mime.includes("mp4") ? "mp4" : mime.startsWith("audio/") ? (mime.includes("wav") ? "wav" : "webm") : "webm");
+      const relPath = `.nexus/realtime-recordings/${call.id}-${Date.now()}.${ext}`;
+      await this.files.saveUpload(user.id, relPath, buf);
+      const recId = newId("rec");
+      const now = nowIso();
+      this.db.run(
+        "INSERT INTO realtime_recordings (id, call_id, user_id, path, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        recId, call.id, user.id, relPath, mime, buf.length, now,
+      );
+      const recording = { id: recId, callId: call.id, path: relPath, mime, size: buf.length, createdAt: now };
+      this.emitCall(call.id, { type: "recording_saved", recording });
+      rc.sendJson(201, { recording });
+    });
+
+    http.get("/api/v1/realtime/recordings/:id", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const row = this.db.get<any>("SELECT * FROM realtime_recordings WHERE id = ? AND user_id = ?", rc.params.id, user.id);
+      if (!row) throw new HttpError(404, "RECORDING_NOT_FOUND", "Recording not found");
+      const abs = await this.files.resolveSafe(user.id, String(row.path));
+      const ext = String(row.path).split(".").pop() || "webm";
+      rc.res.writeHead(200, {
+        "content-type": String(row.mime || "application/octet-stream"),
+        "content-length": Number(row.size || 0),
+        "content-disposition": `inline; filename="call-${String(row.call_id)}.${ext}"`,
+        "cache-control": "private, no-store",
+      });
+      createReadStream(abs).pipe(rc.res);
+    });
+
+    http.upgrade("/api/v1/realtime/ws", async (u: UpgradeContext) => {
+      const user = this.auth.authenticate(u.req);
+      if (!user) { rejectUpgrade(u.socket, 401, "Unauthorized"); return; }
+      const callId = String(u.query.get("callId") || "");
+      if (!callId) { rejectUpgrade(u.socket, 400, "Bad Request"); return; }
+      const call = this.db.get<any>("SELECT * FROM realtime_calls WHERE id = ?", callId) as CallRow | undefined;
+      if (!call) { rejectUpgrade(u.socket, 404, "Not Found"); return; }
+      if (call.user_id !== user.id) { rejectUpgrade(u.socket, 403, "Forbidden"); return; }
+      if (call.status !== "active") { rejectUpgrade(u.socket, 409, "Call Ended"); return; }
+      let conn: WebSocketConnection;
+      try {
+        conn = acceptWebSocket(u.req, u.socket, u.head, {
+          onMessage: (data) => { void this.onWsMessage(call.id, user, conn, data); },
+          onClose: () => { this.removeConn(call.id, conn); },
+        });
+      } catch (e) {
+        rejectUpgrade(u.socket, 400, "Upgrade Failed");
+        return;
+      }
+      this.addConn(call.id, user.id, conn);
+      conn.send(JSON.stringify({ type: "hello", call: this.publicCall(call), transport: "websocket" }));
+      conn.send(JSON.stringify({ type: "call_update", call: this.publicCall(call) }));
+    });
+  }
+
+  private createCall(user: UserPublic, body: Record<string, unknown>): { call: any; resumed: boolean } {
+    const scope = body.scope === "group" ? "group" : body.scope === "chat" ? "chat" : "";
+    if (!scope) throw new HttpError(400, "VALIDATION_ERROR", "scope must be chat or group");
+    const targetId = asString(body.targetId, "targetId", { min: 1, max: 120 });
+    let agentId = "";
+    let workspaceUserId = user.id;
+    if (scope === "chat") {
+      const session = this.chat.getSessionForUser(targetId, user.id);
+      agentId = String(session.agentId);
+      const agent = this.agents.getAgent(agentId);
+      if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+      if (this.chat.hasActiveRun(targetId)) throw new HttpError(409, "SESSION_RUNNING", "当前会话正在回复中，请稍后再发起通话");
+      workspaceUserId = user.id;
+    } else {
+      const group = this.groups.requireGroupAccess(user, targetId);
+      const rawAgentId = typeof body.agentId === "string" ? body.agentId.trim() : "";
+      if (!rawAgentId) throw new HttpError(400, "AGENT_REQUIRED", "群聊通话需要选择 Agent");
+      const member = this.db.get<any>("SELECT 1 AS ok FROM group_members WHERE group_id = ? AND member_type = 'agent' AND member_id = ?", targetId, rawAgentId);
+      if (!member) throw new HttpError(400, "AGENT_NOT_IN_GROUP", "所选 Agent 不在该群聊中");
+      const agent = this.agents.getAgent(rawAgentId);
+      if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, rawAgentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+      if (this.groups.hasActiveRun(targetId)) throw new HttpError(409, "GROUP_RUNNING", "当前群聊正在回复中，请稍后再发起通话");
+      agentId = rawAgentId;
+      workspaceUserId = String(group.ownerUserId);
+    }
+
+    const existingTarget = this.db.get<any>("SELECT * FROM realtime_calls WHERE status = 'active' AND scope = ? AND target_id = ? LIMIT 1", scope, targetId);
+    if (existingTarget) {
+      if (existingTarget.user_id === user.id) return { call: this.publicCall(existingTarget), resumed: true };
+      throw new HttpError(409, "TARGET_IN_CALL", "当前会话或群聊正在通话中");
+    }
+    const existingUser = this.db.get<any>("SELECT id FROM realtime_calls WHERE status = 'active' AND user_id = ? LIMIT 1", user.id);
+    if (existingUser) throw new HttpError(409, "USER_IN_CALL", "你已有一个进行中的实时通话，请先挂断");
+
+    const realtimeCfg = this.tts.getRealtimeConfig();
+    const prefs = this.tts.getUserVoicePrefs(user.id);
+    const choice = this.tts.resolveTtsChoice(
+      user.id,
+      typeof body.voiceProvider === "string" ? body.voiceProvider : "",
+      typeof body.voice === "string" ? body.voice : "",
+    );
+    const recordingEnabled = realtimeCfg.recordingPolicy !== "forced-off" && (body.recording === false ? false : prefs.recordingEnabled);
+    const id = newId("rtc");
+    const now = nowIso();
+    this.db.run(
+      `INSERT INTO realtime_calls (id, user_id, scope, target_id, agent_id, workspace_user_id, status, voice_provider, voice_id, camera_enabled, recording_enabled, started_at, last_activity_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, user.id, scope, targetId, agentId, workspaceUserId, choice.provider, choice.voice, body.cameraEnabled ? 1 : 0, recordingEnabled ? 1 : 0, now, now, now, now,
+    );
+    const row = this.getCallRow(id)!;
+    this.audit?.log(user, "realtime.call.start", "realtime_call", id, { scope, targetId, agentId });
+    return { call: { ...this.publicCall(row), maxCallMinutes: realtimeCfg.maxCallMinutes, idleMinutes: realtimeCfg.idleMinutes, recordingPolicy: realtimeCfg.recordingPolicy, recordingAllowed: realtimeCfg.recordingPolicy !== "forced-off" }, resumed: false };
+  }
+
+  private getCallRow(id: string): CallRow | null {
+    return (this.db.get<any>("SELECT * FROM realtime_calls WHERE id = ?", id) as CallRow) || null;
+  }
+
+  private requireOwnedCall(id: string, userId: string, activeOnly = false): CallRow {
+    const call = this.getCallRow(id);
+    if (!call || call.user_id !== userId) throw new HttpError(404, "CALL_NOT_FOUND", "Call not found");
+    if (activeOnly && call.status !== "active") throw new HttpError(409, "CALL_ENDED", "通话已结束");
+    return call;
+  }
+
+  private publicCall(row: any) {
+    return {
+      id: row.id,
+      userId: row.user_id,
+      scope: row.scope,
+      targetId: row.target_id,
+      agentId: row.agent_id,
+      status: row.status,
+      voiceProvider: row.voice_provider,
+      voiceId: row.voice_id,
+      cameraEnabled: Number(row.camera_enabled) !== 0,
+      recordingEnabled: Number(row.recording_enabled) !== 0,
+      startedAt: row.started_at,
+      endedAt: row.ended_at || null,
+      lastActivityAt: row.last_activity_at,
+      endReason: row.end_reason || "",
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private callDetail(call: CallRow) {
+    const turns = this.db.all<any>("SELECT * FROM realtime_turns WHERE call_id = ? ORDER BY seq ASC, created_at ASC", call.id).map((t) => ({
+      id: t.id,
+      callId: t.call_id,
+      seq: Number(t.seq),
+      userText: t.user_text,
+      assistantText: t.assistant_text,
+      status: t.status,
+      asrProvider: t.asr_provider,
+      asrModel: t.asr_model,
+      framePath: t.frame_path,
+      visionText: t.vision_text,
+      error: t.error,
+      createdAt: t.created_at,
+      updatedAt: t.updated_at,
+    }));
+    const recordings = this.db.all<any>("SELECT * FROM realtime_recordings WHERE call_id = ? AND user_id = ? ORDER BY created_at ASC", call.id, call.user_id).map((r) => ({
+      id: r.id,
+      callId: r.call_id,
+      path: r.path,
+      mime: r.mime,
+      size: Number(r.size),
+      createdAt: r.created_at,
+      downloadUrl: `/api/v1/realtime/recordings/${r.id}`,
+    }));
+    const realtimeCfg = this.tts.getRealtimeConfig();
+    const voiceOptions = this.tts.resolveTtsChoice(call.user_id);
+    return {
+      call: {
+        ...this.publicCall(call),
+        maxCallMinutes: realtimeCfg.maxCallMinutes,
+        idleMinutes: realtimeCfg.idleMinutes,
+        recordingPolicy: realtimeCfg.recordingPolicy,
+        recordingAllowed: realtimeCfg.recordingPolicy !== "forced-off",
+      },
+      turns,
+      recordings,
+      effectiveVoice: voiceOptions,
+    };
+  }
+
+  private touchCall(callId: string): void {
+    try { this.db.run("UPDATE realtime_calls SET last_activity_at = ?, updated_at = ? WHERE id = ? AND status = 'active'", nowIso(), nowIso(), callId); } catch { /* ignore */ }
+  }
+
+  private addConn(callId: string, userId: string, conn: WebSocketConnection): void {
+    let set = this.conns.get(callId);
+    if (!set) { set = new Set(); this.conns.set(callId, set); }
+    set.add({ callId, userId, conn });
+  }
+  private removeConn(callId: string, conn: WebSocketConnection): void {
+    const set = this.conns.get(callId);
+    if (!set) return;
+    for (const item of set) if (item.conn === conn) set.delete(item);
+    if (!set.size) this.conns.delete(callId);
+  }
+  private addSink(callId: string, sink: (event: Record<string, unknown>) => void): void {
+    let set = this.httpSinks.get(callId);
+    if (!set) { set = new Set(); this.httpSinks.set(callId, set); }
+    set.add(sink);
+  }
+  private removeSink(callId: string, sink: (event: Record<string, unknown>) => void): void {
+    const set = this.httpSinks.get(callId);
+    if (!set) return;
+    set.delete(sink);
+    if (!set.size) this.httpSinks.delete(callId);
+  }
+
+  private emitCall(callId: string, event: Record<string, unknown>): void {
+    const payload = JSON.stringify(event);
+    const set = this.conns.get(callId);
+    if (set) {
+      for (const item of Array.from(set)) {
+        try {
+          if (item.conn.open) item.conn.send(payload);
+          else set.delete(item);
+        } catch { set.delete(item); }
+      }
+    }
+    const sinks = this.httpSinks.get(callId);
+    if (sinks) {
+      for (const sink of Array.from(sinks)) {
+        try { sink(event); } catch { sinks.delete(sink); }
+      }
+    }
+  }
+
+  private async onWsMessage(callId: string, user: UserPublic, conn: WebSocketConnection, data: string | Buffer): Promise<void> {
+    const call = this.getCallRow(callId);
+    if (!call || call.status !== "active" || call.user_id !== user.id) {
+      try { conn.send(JSON.stringify({ type: "error", code: "CALL_ENDED", message: "通话已结束" })); } catch { /* ignore */ }
+      return;
+    }
+    if (Buffer.isBuffer(data)) {
+      try {
+        const frame = this.latestFrames.get(callId) || null;
+        this.latestFrames.delete(callId);
+        await this.handleUtterance(callId, user, data, "audio/webm", frame);
+      } catch (e) {
+        this.emitCall(callId, { type: "error", code: (e as any)?.code || "REALTIME_ERROR", message: String((e as Error)?.message || e) });
+      }
+      return;
+    }
+    let msg: any;
+    try { msg = JSON.parse(String(data)); } catch { return; }
+    if (!isRecord(msg)) return;
+    const type = String(msg.type || "");
+    try {
+      if (type === "ping") {
+        conn.send(JSON.stringify({ type: "pong", time: Date.now() }));
+      } else if (type === "frame") {
+        const base64 = typeof msg.data === "string" ? msg.data : "";
+        if (!base64) return;
+        const raw = base64.includes(",") ? base64.split(",").pop()! : base64;
+        this.latestFrames.set(callId, { buffer: Buffer.from(raw, "base64"), mime: typeof msg.mime === "string" ? msg.mime : "image/jpeg", at: Date.now() });
+        this.touchCall(callId);
+        conn.send(JSON.stringify({ type: "frame_ready" }));
+      } else if (type === "utterance") {
+        const base64 = typeof msg.audio === "string" ? msg.audio : "";
+        if (!base64) return;
+        const raw = base64.includes(",") ? base64.split(",").pop()! : base64;
+        const frame = this.latestFrames.get(callId) || null;
+        this.latestFrames.delete(callId);
+        const mime = typeof msg.mime === "string" ? msg.mime : "audio/webm";
+        await this.handleUtterance(callId, user, Buffer.from(raw, "base64"), mime, frame);
+      } else if (type === "look") {
+        const prompt = typeof msg.prompt === "string" && msg.prompt.trim() ? msg.prompt.trim().slice(0, 2000) : "请查看当前画面，简要描述你看到的内容";
+        let frame: FrameData | null = null;
+        if (typeof msg.frame === "string" && msg.frame.trim()) {
+          const raw = msg.frame.includes(",") ? msg.frame.split(",").pop()! : msg.frame;
+          frame = { buffer: Buffer.from(raw, "base64"), mime: typeof msg.frameMime === "string" ? msg.frameMime : "image/jpeg", at: Date.now() };
+        } else {
+          frame = this.latestFrames.get(callId) || null;
+        }
+        this.latestFrames.delete(callId);
+        await this.handleLook(callId, user, prompt, frame);
+      } else if (type === "interrupt") {
+        await this.interruptActiveTurn(callId, true);
+      } else if (type === "set_voice") {
+        const choice = this.tts.resolveTtsChoice(user.id, typeof msg.provider === "string" ? msg.provider : "", typeof msg.voice === "string" ? msg.voice : "");
+        this.db.run("UPDATE realtime_calls SET voice_provider = ?, voice_id = ?, updated_at = ? WHERE id = ?", choice.provider, choice.voice, nowIso(), callId);
+        const updated = this.getCallRow(callId)!;
+        this.emitCall(callId, { type: "call_update", call: this.publicCall(updated) });
+      } else if (type === "camera") {
+        this.db.run("UPDATE realtime_calls SET camera_enabled = ?, updated_at = ? WHERE id = ?", msg.enabled ? 1 : 0, nowIso(), callId);
+        const updated = this.getCallRow(callId)!;
+        this.emitCall(callId, { type: "call_update", call: this.publicCall(updated) });
+      } else if (type === "end") {
+        await this.endCallInternal(call, "user_hangup");
+      }
+    } catch (e) {
+      this.emitCall(callId, { type: "error", code: (e as any)?.code || "REALTIME_ERROR", message: String((e as Error)?.message || e) });
+    }
+  }
+
+  private async handleUtterance(callId: string, user: UserPublic, audio: Buffer, mime: string, frame: FrameData | null): Promise<void> {
+    const call = this.getCallRow(callId);
+    if (!call || call.status !== "active") throw new HttpError(409, "CALL_ENDED", "通话已结束");
+    if (call.user_id !== user.id) throw new HttpError(404, "CALL_NOT_FOUND", "Call not found");
+    await this.interruptActiveTurn(callId, true);
+    await this.runTurn(call, user, { audio, mime, frame, mode: "voice" });
+  }
+
+  private async handleLook(callId: string, user: UserPublic, prompt: string, frame: FrameData | null): Promise<void> {
+    const call = this.getCallRow(callId);
+    if (!call || call.status !== "active") throw new HttpError(409, "CALL_ENDED", "通话已结束");
+    if (call.user_id !== user.id) throw new HttpError(404, "CALL_NOT_FOUND", "Call not found");
+    if (!frame || !frame.buffer.length) throw new HttpError(400, "FRAME_REQUIRED", "请先开启摄像头或抓取当前画面");
+    await this.interruptActiveTurn(callId, true);
+    await this.runTurn(call, user, { text: prompt, frame, mode: "look" });
+  }
+
+  private createTurnState(call: CallRow, user: UserPublic): TurnState {
+    const seqRow = this.db.get<any>("SELECT COALESCE(MAX(seq), 0) AS m FROM realtime_turns WHERE call_id = ?", call.id);
+    const seq = Number(seqRow?.m || 0) + 1;
+    const turnId = newId("rturn");
+    const now = nowIso();
+    this.db.run(
+      "INSERT INTO realtime_turns (id, call_id, seq, status, created_at, updated_at) VALUES (?, ?, ?, 'streaming', ?, ?)",
+      turnId, call.id, seq, now, now,
+    );
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((res) => { resolveDone = res; });
+    return {
+      call, user, turnId, seq,
+      phase: "starting",
+      runId: "",
+      assistantText: "",
+      finalText: "",
+      finalStatus: "done",
+      error: "",
+      userText: "",
+      asrProvider: "",
+      asrModel: "",
+      visionText: "",
+      framePath: "",
+      speakBuffer: "",
+      ttsChain: Promise.resolve(),
+      ttsSeq: 0,
+      sawTextDelta: false,
+      aborted: false,
+      finished: false,
+      resolveDone,
+      donePromise,
+      startedAt: Date.now(),
+    };
+  }
+
+  private async runTurn(call: CallRow, user: UserPublic, input: { text?: string; audio?: Buffer; mime?: string; frame: FrameData | null; mode: "voice" | "look" }): Promise<void> {
+    const state = this.createTurnState(call, user);
+    this.activeTurns.set(call.id, state);
+    this.touchCall(call.id);
+    this.emitCall(call.id, { type: "turn_start", turnId: state.turnId, seq: state.seq });
+    try {
+      let text = String(input.text || "").trim();
+      if (!text && input.audio) {
+        this.emitCall(call.id, { type: "status", stage: "recognizing", turnId: state.turnId });
+        const result = await this.tts.transcribe(user.id, input.audio, input.mime || "audio/webm");
+        text = String(result.text || "").trim();
+        state.asrProvider = result.provider;
+        state.asrModel = result.model;
+        if (!text) throw new HttpError(422, "NO_SPEECH", "没有识别到语音内容");
+        this.emitCall(call.id, { type: "transcript", turnId: state.turnId, text, provider: result.provider, model: result.model });
+      } else if (text) {
+        state.asrProvider = "manual";
+        this.emitCall(call.id, { type: "transcript", turnId: state.turnId, text, provider: "manual", model: "" });
+      } else {
+        throw new HttpError(400, "VALIDATION_ERROR", "没有音频或文本输入");
+      }
+      state.userText = text;
+      this.db.run("UPDATE realtime_turns SET user_text = ?, asr_provider = ?, asr_model = ?, updated_at = ? WHERE id = ?", text, state.asrProvider || "", state.asrModel || "", nowIso(), state.turnId);
+
+      let prompt = text;
+      if (input.frame && input.frame.buffer.length) {
+        const framePath = `.nexus/realtime-frames/${call.id}/${state.turnId}.${mimeExt(input.frame.mime)}`;
+        await this.files.saveUpload(call.workspace_user_id || user.id, framePath, input.frame.buffer);
+        state.framePath = framePath;
+        this.db.run("UPDATE realtime_turns SET frame_path = ?, updated_at = ? WHERE id = ?", framePath, nowIso(), state.turnId);
+        this.emitCall(call.id, { type: "status", stage: "vision", turnId: state.turnId });
+        const vision = await this.describeFrame(user, call, text, input.frame);
+        if (vision.ok) {
+          state.visionText = vision.text;
+          this.db.run("UPDATE realtime_turns SET vision_text = ?, updated_at = ? WHERE id = ?", vision.text, nowIso(), state.turnId);
+          this.emitCall(call.id, { type: "vision", turnId: state.turnId, text: vision.text });
+          prompt = `[视频画面理解]\n${vision.text}\n[当前画面文件: ${framePath}]\n\n用户说：\n${text}`;
+        } else {
+          const warning = vision.error || "当前 Agent 的模型不支持看图";
+          state.visionText = `无法看图：${warning}`;
+          this.db.run("UPDATE realtime_turns SET vision_text = ?, updated_at = ? WHERE id = ?", state.visionText, nowIso(), state.turnId);
+          this.emitCall(call.id, { type: "warning", turnId: state.turnId, code: "VISION_UNAVAILABLE", message: `当前 Agent 的模型无法看图：${warning}` });
+          prompt = `[当前画面文件: ${framePath}（当前 Agent 的模型无法看图：${warning}）]\n\n用户说：\n${text}`;
+        }
+      }
+      this.emitCall(call.id, { type: "status", stage: "thinking", turnId: state.turnId });
+      state.phase = "starting";
+      let runId = "";
+      if (call.scope === "chat") {
+        const r = this.chat.sendRealtimeMessage(user, call.target_id, prompt, { displayText: text, agentPrompt: prompt });
+        runId = r.runId;
+      } else {
+        const r = this.groups.sendRealtimeMessage(user, call.target_id, call.agent_id, prompt, { displayText: text, agentPrompt: prompt });
+        runId = r.runId;
+      }
+      state.runId = runId;
+      state.phase = "agent";
+      const timeout = new Promise<void>((resolveTimeout) => {
+        const t = setTimeout(() => {
+          if (!state.finished) {
+            state.error = "Agent 回复超时";
+            state.finalStatus = "error";
+            void this.finalizeTurn(state);
+            resolveTimeout();
+          }
+        }, 10 * 60 * 1000);
+        t.unref?.();
+        state.donePromise.then(() => clearTimeout(t));
+      });
+      await Promise.race([state.donePromise, timeout]);
+    } catch (e) {
+      const message = String((e as Error)?.message || e);
+      state.error = message;
+      state.finalStatus = "error";
+      if (!state.finished) {
+        this.emitCall(call.id, { type: "error", turnId: state.turnId, code: (e as any)?.code || "REALTIME_ERROR", message });
+        await this.finalizeTurn(state);
+      }
+    } finally {
+      if (this.activeTurns.get(call.id) === state) this.activeTurns.delete(call.id);
+      this.touchCall(call.id);
+    }
+  }
+
+  private findActiveTurn(scope: "chat" | "group", targetId: string): TurnState | null {
+    for (const state of this.activeTurns.values()) {
+      if (state.call.scope === scope && state.call.target_id === targetId) return state;
+    }
+    return null;
+  }
+
+  private onAgentEvent(scope: "chat" | "group", targetId: string, runId: string, type: string, payload: Record<string, unknown>): void {
+    const state = this.findActiveTurn(scope, targetId);
+    if (!state || state.finished) return;
+    if (scope === "chat") {
+      if (runId) {
+        if (!state.runId && state.phase === "starting") state.runId = runId;
+        if (state.runId && state.runId !== runId) return;
+      }
+    } else {
+      const agentId = typeof payload.agentId === "string" ? payload.agentId : "";
+      if (agentId && agentId !== state.call.agent_id) return;
+      if (type === "message") {
+        const msg: any = payload.message;
+        if (msg?.senderType && msg.senderType !== "agent") return;
+        if (msg?.agentId && String(msg.agentId) !== state.call.agent_id) return;
+      }
+    }
+    if (type === "text_delta") {
+      const delta = String(payload.delta || "");
+      if (!delta) return;
+      state.sawTextDelta = true;
+      state.assistantText += delta;
+      this.emitCall(state.call.id, { type: "assistant_delta", turnId: state.turnId, delta });
+      this.appendSpeak(state, delta);
+      return;
+    }
+    if (type === "thinking_delta" || type === "tool_start" || type === "tool_end" || type === "session" || type === "run_start" || type === "member_start" || type === "files_synced") {
+      return;
+    }
+    if (type === "message") {
+      const msg: any = payload.message;
+      const text = messageText(msg);
+      if (text) state.finalText = text;
+      if (msg?.status) state.finalStatus = String(msg.status);
+      if (msg?.error) state.error = String(msg.error);
+      return;
+    }
+    if (type === "member_end") {
+      if (payload.status) state.finalStatus = String(payload.status);
+      return;
+    }
+    if (type === "member_error" || type === "error") {
+      state.error = String(payload.error || payload.message || "Agent 执行失败");
+      if (type === "member_error") state.finalStatus = "error";
+      this.emitCall(state.call.id, { type: "error", turnId: state.turnId, message: state.error });
+      return;
+    }
+    if (type === "run_end") {
+      if (payload.status) state.finalStatus = String(payload.status);
+      if (payload.error) state.error = String(payload.error);
+      void this.finalizeTurn(state);
+    }
+  }
+
+  private appendSpeak(state: TurnState, delta: string): void {
+    state.speakBuffer += delta;
+    for (;;) {
+      const idx = findSpeakSplit(state.speakBuffer);
+      if (idx < 0) break;
+      const chunk = state.speakBuffer.slice(0, idx + 1).trim();
+      state.speakBuffer = state.speakBuffer.slice(idx + 1);
+      if (chunk.replace(/[\s\p{P}\p{S}]/gu, "")) this.enqueueSpeak(state, chunk);
+    }
+  }
+
+  private enqueueSpeak(state: TurnState, rawText: string): void {
+    const text = rawText.trim();
+    if (!text) return;
+    const seq = ++state.ttsSeq;
+    state.ttsChain = state.ttsChain.then(async () => {
+      if (state.aborted) return;
+      try {
+        const call = this.getCallRow(state.call.id);
+        if (!call || call.status !== "active") return;
+        const audio = await this.tts.synthesize(state.user.id, text, call.voice_provider, call.voice_id);
+        if (state.aborted) return;
+        this.emitCall(call.id, { type: "audio", turnId: state.turnId, seq, mime: audio.mime, data: audio.buffer.toString("base64") });
+      } catch (e) {
+        if (!state.aborted) {
+          this.emitCall(state.call.id, { type: "warning", turnId: state.turnId, code: "TTS_FAILED", message: `语音合成失败：${String((e as Error)?.message || e)}` });
+        }
+      }
+    }).catch(() => {});
+  }
+
+  private async describeFrame(user: UserPublic, call: CallRow, question: string, frame: FrameData): Promise<{ ok: boolean; text: string; error?: string }> {
+    const llm = this.agents.resolveAgentLlm(user.id, call.agent_id);
+    if (!llm) return { ok: false, text: "", error: "该 Agent 未配置 Nexus 大模型" };
+    const base = llm.baseUrl.replace(/\/+$/, "");
+    if (!base) return { ok: false, text: "", error: "该 Agent 的模型未配置 Base URL" };
+    const dataUrl = `data:${frame.mime || "image/jpeg"};base64,${frame.buffer.toString("base64")}`;
+    try {
+      const res = await fetch(`${base}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(llm.apiKey ? { authorization: `Bearer ${llm.apiKey}` } : {}) },
+        body: JSON.stringify({
+          model: llm.model,
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: `请查看这张实时画面，并用简洁中文回答用户的问题或描述画面中与问题相关的关键内容。\n用户问题：${question || "请描述当前画面"}` },
+              { type: "image_url", image_url: { url: dataUrl } },
+            ],
+          }],
+          max_tokens: 600,
+          temperature: 0.3,
+          stream: false,
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const text = await res.text();
+      if (!res.ok) return { ok: false, text: "", error: `HTTP ${res.status}: ${text.slice(0, 200)}` };
+      let content = "";
+      try {
+        const j = JSON.parse(text);
+        const c = j?.choices?.[0]?.message?.content;
+        if (typeof c === "string") content = c;
+        else if (Array.isArray(c)) content = c.map((p: any) => typeof p === "string" ? p : (typeof p?.text === "string" ? p.text : "")).filter(Boolean).join("\n");
+      } catch {
+        content = text;
+      }
+      content = content.trim();
+      if (!content) return { ok: false, text: "", error: "模型未返回画面描述" };
+      return { ok: true, text: content };
+    } catch (e) {
+      return { ok: false, text: "", error: String((e as Error)?.message || e) };
+    }
+  }
+
+  private async finalizeTurn(state: TurnState, override: { status?: string; error?: string } = {}): Promise<void> {
+    if (state.finished) return;
+    state.finished = true;
+    if (override.error) state.error = override.error;
+    if (override.status) state.finalStatus = override.status;
+    if (!state.finalText && state.assistantText) state.finalText = state.assistantText;
+    const status = state.aborted ? "aborted" : (state.finalStatus || (state.error ? "error" : "done"));
+    if (!state.aborted && status === "done") {
+      const remaining = state.speakBuffer.trim();
+      if (remaining) {
+        state.speakBuffer = "";
+        this.enqueueSpeak(state, remaining);
+      }
+      if (!state.sawTextDelta && state.finalText) this.enqueueSpeak(state, state.finalText);
+    }
+    if (!state.aborted) {
+      try { await state.ttsChain; } catch { /* ignore */ }
+    }
+    const finalText = state.finalText || state.assistantText || "";
+    try {
+      this.db.run(
+        "UPDATE realtime_turns SET assistant_text = ?, status = ?, error = ?, frame_path = ?, vision_text = ?, updated_at = ? WHERE id = ?",
+        finalText, status, state.error || "", state.framePath || "", state.visionText || "", nowIso(), state.turnId,
+      );
+    } catch { /* ignore */ }
+    this.emitCall(state.call.id, {
+      type: "assistant_message",
+      turnId: state.turnId,
+      text: finalText,
+      status,
+      error: state.error || undefined,
+    });
+    this.emitCall(state.call.id, {
+      type: "turn_end",
+      turnId: state.turnId,
+      status,
+      text: finalText,
+      error: state.error || undefined,
+    });
+    this.emitCall(state.call.id, { type: "status", stage: "idle" });
+    this.touchCall(state.call.id);
+    state.resolveDone();
+  }
+
+  private async interruptActiveTurn(callId: string, emitEvent: boolean): Promise<void> {
+    const state = this.activeTurns.get(callId);
+    if (!state || state.finished) return;
+    state.aborted = true;
+    state.phase = "aborting";
+    state.finalStatus = "aborted";
+    try {
+      if (state.call.scope === "chat") this.chat.abortRun(state.call.target_id);
+      else this.groups.abortGroup(state.call.target_id);
+    } catch { /* ignore */ }
+    if (emitEvent) this.emitCall(callId, { type: "interrupted", turnId: state.turnId });
+    await Promise.race([state.donePromise, new Promise<void>((resolveWait) => { const t = setTimeout(resolveWait, 10000); t.unref?.(); })]);
+  }
+
+  private async endCallInternal(call: CallRow, reason: string): Promise<void> {
+    if (call.status !== "active") return;
+    await this.interruptActiveTurn(call.id, false);
+    const now = nowIso();
+    this.db.run("UPDATE realtime_calls SET status = 'ended', ended_at = ?, end_reason = ?, updated_at = ? WHERE id = ?", now, reason, now, call.id);
+    const updated = this.getCallRow(call.id);
+    this.latestFrames.delete(call.id);
+    this.audit?.log({ id: call.user_id, username: "" }, "realtime.call.end", "realtime_call", call.id, { reason });
+    if (updated) this.emitCall(call.id, { type: "call_end", reason, call: this.publicCall(updated) });
+    const set = this.conns.get(call.id);
+    if (set) {
+      for (const item of Array.from(set)) {
+        try { item.conn.close(1000, reason); } catch { /* ignore */ }
+      }
+      this.conns.delete(call.id);
+    }
+  }
+
+  private async checkTimeouts(): Promise<void> {
+    try {
+      const cfg = this.tts.getRealtimeConfig();
+      const rows = this.db.all<any>("SELECT * FROM realtime_calls WHERE status = 'active'");
+      const now = Date.now();
+      for (const row of rows) {
+        const call = row as CallRow;
+        const started = Date.parse(call.started_at || "") || now;
+        const last = Date.parse(call.last_activity_at || "") || started;
+        if (cfg.maxCallMinutes > 0 && now - started > cfg.maxCallMinutes * 60 * 1000) {
+          await this.endCallInternal(call, "max_duration");
+        } else if (cfg.idleMinutes > 0 && now - last > cfg.idleMinutes * 60 * 1000) {
+          await this.endCallInternal(call, "idle_timeout");
+        }
+      }
+    } catch { /* ignore timer errors */ }
+  }
+
+  private dispose(): void {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    try {
+      const now = nowIso();
+      this.db.run("UPDATE realtime_calls SET status = 'ended', ended_at = ?, end_reason = 'plugin_disabled', updated_at = ? WHERE status = 'active'", now, now);
+    } catch { /* ignore */ }
+    for (const d of this.disposers) { try { d(); } catch { /* ignore */ } }
+    this.disposers = [];
+    for (const set of this.conns.values()) {
+      for (const item of set) { try { item.conn.close(1001, "shutdown"); } catch { /* ignore */ } }
+    }
+    this.conns.clear();
+    this.httpSinks.clear();
+    this.latestFrames.clear();
+  }
+}
+
+export default RealtimeService;

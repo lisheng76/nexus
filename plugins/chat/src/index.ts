@@ -168,10 +168,20 @@ function rowToSession(r: any) {
   };
 }
 
+function realtimeCallActive(db: any, scope: string, targetId: string): boolean {
+  try {
+    return !!db.get("SELECT id FROM realtime_calls WHERE scope = ? AND target_id = ? AND status = 'active' LIMIT 1", scope, targetId);
+  } catch {
+    return false;
+  }
+}
+
 export class ChatService extends Service {
   static inject = ["db", "http", "auth", "rbac", "agents", "files", "providers"] as string[];
   private activeRuns = new Map<string, ActiveRun>();
   private subscribers = new Map<string, Set<any>>();
+  private eventListeners = new Set<(sessionId: string, runId: string, type: string, payload: Record<string, unknown>) => void>();
+  private promptOverrides = new Map<string, string>();
 
   constructor(ctx: Context) {
     super(ctx, "chat");
@@ -430,6 +440,9 @@ export class ChatService extends Service {
     http.post("/api/v1/chat/sessions/:id/messages", async (rc) => {
       const user = await this.requireUser(rc);
       const session = this.getSessionForUser(rc.params.id, user.id);
+      if (realtimeCallActive(this.db, "chat", session.id)) {
+        throw new HttpError(409, "REALTIME_CALL_ACTIVE", "当前会话正在实时通话中，请先挂断后再发送文字");
+      }
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const text = typeof body.content === "string" ? body.content : "";
@@ -689,6 +702,16 @@ export class ChatService extends Service {
     return { ...rowToSession(row), agentName: row.agent_name || row.agent_id, running: this.activeRuns.has(String(row.id)) };
   }
 
+  /** Subscribe to all chat run events (including when no SSE client is attached). */
+  onEvent(listener: (sessionId: string, runId: string, type: string, payload: Record<string, unknown>) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => { this.eventListeners.delete(listener); };
+  }
+
+  hasActiveRun(sessionId: string): boolean {
+    return this.activeRuns.has(sessionId);
+  }
+
   listMessages(sessionId: string, userId: string): any[] {
     this.getSessionForUser(sessionId, userId);
     return this.db.all<any>("SELECT * FROM chat_messages WHERE session_id = ? AND active = 1 ORDER BY created_at ASC, rowid ASC", sessionId).map(rowToMessage);
@@ -707,6 +730,9 @@ export class ChatService extends Service {
       eventId = result.lastInsertRowid;
     } catch {
       /* ignore event log failure */
+    }
+    for (const listener of this.eventListeners) {
+      try { listener(sessionId, runId, type, payload); } catch { /* ignore */ }
     }
     const set = this.subscribers.get(sessionId);
     if (!set || !set.size) return;
@@ -729,6 +755,42 @@ export class ChatService extends Service {
       /* ignore */
     }
     return true;
+  }
+
+  /** Internal entry used by the realtime plugin: append a user turn and start the normal agent run. */
+  sendRealtimeMessage(user: UserPublic, sessionId: string, content: string, options: { displayText?: string; agentPrompt?: string } = {}): { message: any; runId: string } {
+    const session = this.getSessionForUser(sessionId, user.id);
+    if (this.activeRuns.has(sessionId)) throw new HttpError(409, "RUN_IN_PROGRESS", "当前会话正在执行中");
+    const text = String(content || "").trim();
+    if (!text) throw new HttpError(400, "VALIDATION_ERROR", "content is required");
+    const displayText = String(options.displayText || text).trim() || text;
+    const agent = this.agents.getAgent(session.agentId);
+    if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Session agent not found or disabled");
+    if (!this.rbac.canUseAgent(user, session.agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+    const msgId = newId("msg");
+    const now = nowIso();
+    const blocks: ContentBlock[] = [{ type: "text", text: displayText }];
+    if (options.agentPrompt !== undefined) this.promptOverrides.set(msgId, options.agentPrompt);
+    this.db.transaction(() => {
+      this.db.run(
+        "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, created_at) VALUES (?, ?, ?, 'user', ?, 'sent', ?, ?)",
+        msgId, session.id, user.id, JSON.stringify(blocks), session.agentId, now,
+      );
+      const existing = this.db.get<any>("SELECT COUNT(*) AS c FROM chat_messages WHERE session_id = ? AND role = 'user'", session.id);
+      const titleRow = this.db.get<any>("SELECT title FROM chat_sessions WHERE id = ?", session.id);
+      if (Number(existing?.c || 0) <= 1 && (!titleRow?.title || titleRow.title === "新会话")) {
+        const t = displayText.replace(/\s+/g, " ").slice(0, 40) || "新会话";
+        this.db.run("UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?", t, now, session.id);
+      } else {
+        this.db.run("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", now, session.id);
+      }
+    });
+    const message = rowToMessage(this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", msgId));
+    const runId = newId("run");
+    const controller = new AbortController();
+    this.activeRuns.set(session.id, { runId, controller, messageId: "", agentId: session.agentId, seq: 0 });
+    void this.executeRun(session.id, user, session.agentId, msgId, runId, controller);
+    return { message, runId };
   }
 
   private async buildPrompt(userId: string, blocks: ContentBlock[]): Promise<string> {
@@ -848,7 +910,12 @@ export class ChatService extends Service {
             /* snapshot failure should not block chat */
           }
           const baseline = await this.files.scanWorkspaceStateByRoot(ws.root);
-          const prompt = await this.buildPrompt(user.id, blocks);
+          let prompt = await this.buildPrompt(user.id, blocks);
+          const override = this.promptOverrides.get(userMessageId);
+          if (override !== undefined) {
+            this.promptOverrides.delete(userMessageId);
+            prompt = override;
+          }
           return { root: ws.root, baseline, prompt };
         }, controller.signal);
 
@@ -919,6 +986,7 @@ export class ChatService extends Service {
       this.emitEvent(sessionId, runId, "error", { messageId: assistantId, error: message });
       this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status: "error", error: message });
     } finally {
+      this.promptOverrides.delete(userMessageId);
       const active = this.activeRuns.get(sessionId);
       let steerMessageId: string | null = null;
       if (active && active.runId === runId) {

@@ -1,6 +1,6 @@
 {
   "name": "@nexus/gateway",
-  "version": "1.6.12",
+  "version": "1.7.0",
   "private": true,
   "type": "module",
   "main": "./src/main.ts",
@@ -28,6 +28,7 @@
     "@nexus/plugin-memory": "workspace:*",
     "@nexus/plugin-manager": "workspace:*",
     "@nexus/plugin-providers": "workspace:*",
+    "@nexus/plugin-realtime": "workspace:*",
     "@nexus/plugin-rbac": "workspace:*",
     "@nexus/plugin-rollback": "workspace:*",
     "@nexus/plugin-settings": "workspace:*",

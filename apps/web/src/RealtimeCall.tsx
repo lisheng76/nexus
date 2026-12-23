@@ -1,0 +1,1096 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, api } from "./api";
+
+type CallInfo = {
+  id: string;
+  scope: "chat" | "group";
+  targetId: string;
+  agentId: string;
+  status: "active" | "ended";
+  voiceProvider: string;
+  voiceId: string;
+  cameraEnabled?: boolean;
+  recordingEnabled?: boolean;
+  recordingAllowed?: boolean;
+  recordingPolicy?: string;
+  startedAt: string;
+  endedAt?: string | null;
+  endReason?: string;
+  maxCallMinutes?: number;
+  idleMinutes?: number;
+};
+
+type Turn = {
+  id: string;
+  seq: number;
+  userText: string;
+  assistantText: string;
+  status: string;
+  error?: string;
+};
+
+type Recording = { id: string; mime: string; size: number; createdAt: string; downloadUrl: string };
+
+export type RealtimeCallProps = {
+  scope: "chat" | "group";
+  targetId: string;
+  agentId?: string;
+  agentName?: string;
+  initialCallId?: string;
+  onClose: () => void;
+  onEnded?: () => void;
+};
+
+function errMessage(e: unknown): string {
+  if (e instanceof ApiError) return `${e.message} (${e.code})`;
+  return e instanceof Error ? e.message : String(e);
+}
+
+function pickAudioMime(): string {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || "";
+}
+
+function pickVideoMime(hasVideo: boolean): { mime: string; ext: string } {
+  if (typeof MediaRecorder === "undefined") return { mime: "", ext: "webm" };
+  if (hasVideo) {
+    const candidates: Array<[string, string]> = [
+      ["video/webm;codecs=vp8,opus", "webm"],
+      ["video/webm;codecs=vp9,opus", "webm"],
+      ["video/webm", "webm"],
+      ["video/mp4", "mp4"],
+    ];
+    for (const [mime, ext] of candidates) if (MediaRecorder.isTypeSupported(mime)) return { mime, ext };
+    return { mime: "", ext: "webm" };
+  }
+  const candidates: Array<[string, string]> = [
+    ["audio/webm;codecs=opus", "webm"],
+    ["audio/webm", "webm"],
+    ["audio/mp4", "m4a"],
+  ];
+  for (const [mime, ext] of candidates) if (MediaRecorder.isTypeSupported(mime)) return { mime, ext };
+  return { mime: "", ext: "webm" };
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => { const s = String(reader.result || ""); resolve(s.includes(",") ? s.slice(s.indexOf(",") + 1) : s); };
+    reader.onerror = () => reject(reader.error || new Error("read failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const bin = atob(base64);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+
+function fmtTime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function stageLabel(stage: string, listening: boolean): string {
+  if (listening) return "正在聆听…";
+  switch (stage) {
+    case "recognizing": return "正在识别语音…";
+    case "vision": return "正在看画面…";
+    case "thinking": return "Agent 思考中…";
+    case "speaking": return "Agent 回复中…";
+    case "idle": return "等待说话";
+    default: return "准备中…";
+  }
+}
+
+export default function RealtimeCall({ scope, targetId, agentId, agentName, initialCallId, onClose, onEnded }: RealtimeCallProps) {
+  const [call, setCall] = useState<CallInfo | null>(null);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [recordings, setRecordings] = useState<Recording[]>([]);
+  const [error, setError] = useState("");
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [stage, setStage] = useState("preparing");
+  const [listening, setListening] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [transport, setTransport] = useState<"connecting" | "websocket" | "http">("connecting");
+  const [ending, setEnding] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const [endingReason, setEndingReason] = useState("");
+  const [muted, setMuted] = useState(false);
+  const [cameraOn, setCameraOn] = useState(false);
+  const [cameraAvailable, setCameraAvailable] = useState(true);
+  const [speakMuted, setSpeakMuted] = useState(false);
+  const [recordingActive, setRecordingActive] = useState(false);
+  const [recordingStopped, setRecordingStopped] = useState(false);
+  const [voices, setVoices] = useState<Array<{ id: string; label: string; provider: string }>>([]);
+  const [elapsed, setElapsed] = useState(0);
+  const [initialized, setInitialized] = useState(false);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const callRef = useRef<CallInfo | null>(null);
+  const endedRef = useRef(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+  const initRef = useRef(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsOpenRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const recordingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const vadTimerRef = useRef<number | null>(null);
+  const speechFramesRef = useRef(0);
+  const lastSpeechRef = useRef(0);
+  const utteranceRecRef = useRef<MediaRecorder | null>(null);
+  const utteranceChunksRef = useRef<Blob[]>([]);
+  const utteranceMimeRef = useRef("");
+  const utteranceActiveRef = useRef(false);
+  const utteranceStartRef = useRef(0);
+  const stageRef = useRef("preparing");
+  const listeningRef = useRef(false);
+  const activeTurnRef = useRef("");
+  const ignoredTurnsRef = useRef<Set<string>>(new Set());
+  const speakMutedRef = useRef(false);
+  const cameraOnRef = useRef(false);
+  const mutedRef = useRef(false);
+  const playbackQueueRef = useRef<Array<{ turnId: string; mime: string; base64: string }>>([]);
+  const playbackRunningRef = useRef(false);
+  const playingSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const playbackEpochRef = useRef(0);
+  const audioPlayingRef = useRef(false);
+  const recRef = useRef<MediaRecorder | null>(null);
+  const recChunksRef = useRef<Blob[]>([]);
+  const recMetaRef = useRef<{ mime: string; ext: string }>({ mime: "video/webm", ext: "webm" });
+  const recStoppedRef = useRef(false);
+  const recEnabledRef = useRef(false);
+  const lastLevelUiRef = useRef(0);
+  const frameWarnedRef = useRef(false);
+
+  const setStageBoth = useCallback((next: string) => {
+    stageRef.current = next;
+    setStage(next);
+  }, []);
+
+  const addWarning = useCallback((text: string) => {
+    setWarnings((cur) => cur[cur.length - 1] === text ? cur : [...cur.slice(-4), text]);
+  }, []);
+
+  const updateTurn = useCallback((turnId: string, patch: Partial<Turn>) => {
+    setTurns((cur) => {
+      const idx = cur.findIndex((t) => t.id === turnId);
+      if (idx < 0) return [...cur, { id: turnId, seq: cur.length + 1, userText: "", assistantText: "", status: "streaming", ...patch }];
+      const next = cur.slice();
+      next[idx] = { ...next[idx], ...patch };
+      return next;
+    });
+  }, []);
+
+  const stopPlayback = useCallback(() => {
+    playbackQueueRef.current = [];
+    playbackEpochRef.current++;
+    audioPlayingRef.current = false;
+    const src = playingSourceRef.current;
+    playingSourceRef.current = null;
+    if (src) {
+      try { src.onended = null; src.stop(); } catch { /* ignore */ }
+      try { src.disconnect(); } catch { /* ignore */ }
+    }
+    setStageBoth(stageRef.current === "speaking" ? "idle" : stageRef.current);
+  }, [setStageBoth]);
+
+  const drainPlayback = useCallback(async () => {
+    if (playbackRunningRef.current) return;
+    playbackRunningRef.current = true;
+    try {
+      while (playbackQueueRef.current.length) {
+        const item = playbackQueueRef.current.shift()!;
+        if (speakMutedRef.current || ignoredTurnsRef.current.has(item.turnId)) continue;
+        const ctx = audioCtxRef.current;
+        if (!ctx) continue;
+        if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+        const epoch = playbackEpochRef.current;
+        let buffer: AudioBuffer;
+        try {
+          const ab = base64ToArrayBuffer(item.base64);
+          buffer = await ctx.decodeAudioData(ab);
+        } catch {
+          continue;
+        }
+        if (epoch !== playbackEpochRef.current || speakMutedRef.current || ignoredTurnsRef.current.has(item.turnId)) continue;
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.connect(ctx.destination);
+        if (recordingDestRef.current) {
+          try { src.connect(recordingDestRef.current); } catch { /* ignore */ }
+        }
+        playingSourceRef.current = src;
+        audioPlayingRef.current = true;
+        setStageBoth("speaking");
+        await new Promise<void>((resolve) => {
+          src.onended = () => resolve();
+          try { src.start(); } catch { resolve(); }
+        });
+        try { src.disconnect(); } catch { /* ignore */ }
+        if (playingSourceRef.current === src) playingSourceRef.current = null;
+        if (epoch === playbackEpochRef.current) audioPlayingRef.current = false;
+      }
+    } finally {
+      playbackRunningRef.current = false;
+      if (!playbackQueueRef.current.length) {
+        audioPlayingRef.current = false;
+        if (!endedRef.current && !activeTurnRef.current && stageRef.current === "speaking") setStageBoth("idle");
+      }
+    }
+  }, [setStageBoth]);
+
+  const enqueueAudio = useCallback((turnId: string, mime: string, base64: string) => {
+    if (!base64 || speakMutedRef.current || ignoredTurnsRef.current.has(turnId)) return;
+    playbackQueueRef.current.push({ turnId, mime, base64 });
+    void drainPlayback();
+  }, [drainPlayback]);
+
+  const stopRecSegment = useCallback(async (upload: boolean): Promise<void> => {
+    const rec = recRef.current;
+    if (!rec || rec.state === "inactive") return;
+    await new Promise<void>((resolve) => {
+      const originalStop = rec.onstop;
+      rec.onstop = async (ev) => {
+        try {
+          const blob = new Blob(recChunksRef.current, { type: recMetaRef.current.mime || "video/webm" });
+          recChunksRef.current = [];
+          recRef.current = null;
+          setRecordingActive(false);
+          if (upload && blob.size) {
+            const cid = callRef.current?.id;
+            if (cid) {
+              try {
+                const res = await fetch(`/api/v1/realtime/calls/${cid}/recordings`, {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: {
+                    "content-type": recMetaRef.current.mime.split(";")[0] || "application/octet-stream",
+                    "x-recording-mime": recMetaRef.current.mime,
+                    "x-recording-ext": recMetaRef.current.ext,
+                  },
+                  body: blob,
+                });
+                if (res.ok) {
+                  const data = await res.json().catch(() => null);
+                  if (data?.recording) setRecordings((cur) => [...cur, data.recording]);
+                }
+              } catch { /* recording upload failure should not crash call */ }
+            }
+          }
+        } finally {
+          void originalStop;
+          void ev;
+          resolve();
+        }
+      };
+      try { rec.stop(); } catch { resolve(); }
+    });
+  }, []);
+
+  const startRecSegment = useCallback(() => {
+    if (!callRef.current?.recordingEnabled || recStoppedRef.current) return;
+    if (typeof MediaRecorder === "undefined") return;
+    const audioTracks = micStreamRef.current?.getAudioTracks() || [];
+    const videoTrack = cameraOnRef.current && videoTrackRef.current && videoTrackRef.current.readyState === "live" ? videoTrackRef.current : null;
+    const tracks: MediaStreamTrack[] = [...audioTracks, ...(videoTrack ? [videoTrack] : [])].filter((t) => t.readyState === "live");
+    if (!tracks.length) return;
+    const stream = new MediaStream(tracks);
+    const meta = pickVideoMime(!!videoTrack);
+    let rec: MediaRecorder;
+    try {
+      rec = meta.mime ? new MediaRecorder(stream, { mimeType: meta.mime }) : new MediaRecorder(stream);
+    } catch {
+      return;
+    }
+    const actualMime = rec.mimeType || meta.mime || (videoTrack ? "video/webm" : "audio/webm");
+    const actualExt = meta.ext || (actualMime.includes("mp4") ? "mp4" : "webm");
+    recMetaRef.current = { mime: actualMime, ext: actualExt };
+    recChunksRef.current = [];
+    rec.ondataavailable = (ev) => { if (ev.data.size) recChunksRef.current.push(ev.data); };
+    recRef.current = rec;
+    rec.start();
+    setRecordingActive(true);
+  }, []);
+
+  const uploadRecordingNow = useCallback(async (blob: Blob, meta: { mime: string; ext: string }) => {
+    const cid = callRef.current?.id;
+    if (!cid || !blob.size) return;
+    try {
+      const res = await fetch(`/api/v1/realtime/calls/${cid}/recordings`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "content-type": meta.mime.split(";")[0] || "application/octet-stream",
+          "x-recording-mime": meta.mime,
+          "x-recording-ext": meta.ext,
+        },
+        body: blob,
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.recording) setRecordings((cur) => [...cur, data.recording]);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  const captureFrame = useCallback((): { base64: string; blob: Blob } | null => {
+    const video = videoRef.current;
+    if (!cameraOnRef.current || !video || !video.videoWidth || !video.videoHeight) return null;
+    const scale = Math.min(1, 640 / video.videoWidth);
+    const w = Math.max(1, Math.round(video.videoWidth * scale));
+    const h = Math.max(1, Math.round(video.videoHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+    const base64 = dataUrl.split(",")[1] || "";
+    if (!base64) return null;
+    const ab = base64ToArrayBuffer(base64);
+    const blob = new Blob([ab], { type: "image/jpeg" });
+    return { base64, blob };
+  }, []);
+
+  const interruptCurrent = useCallback(async () => {
+    const activeId = activeTurnRef.current;
+    if (activeId) ignoredTurnsRef.current.add(activeId);
+    stopPlayback();
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "interrupt" })); return; } catch { /* fall through */ }
+    }
+    const cid = callRef.current?.id;
+    if (cid) {
+      try { await api(`/api/v1/realtime/calls/${cid}/interrupt`, { method: "POST" }); } catch { /* ignore */ }
+    }
+  }, [stopPlayback]);
+
+  const sendUtterance = useCallback(async (blob: Blob) => {
+    const c = callRef.current;
+    if (!c || endedRef.current) return;
+    setError("");
+    const frame = captureFrame();
+    const mime = blob.type || utteranceMimeRef.current || "audio/webm";
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        if (frame && cameraOnRef.current) ws.send(JSON.stringify({ type: "frame", mime: "image/jpeg", data: frame.base64 }));
+        ws.send(JSON.stringify({ type: "utterance", audio: await blobToBase64(blob), mime }));
+        return;
+      } catch { /* fall back to HTTP */ }
+    }
+    try {
+      if (frame && cameraOnRef.current) {
+        await fetch(`/api/v1/realtime/calls/${c.id}/frame`, {
+          method: "POST", credentials: "same-origin",
+          headers: { "content-type": "image/jpeg", "x-frame-mime": "image/jpeg" },
+          body: frame.blob,
+        });
+      }
+      const res = await fetch(`/api/v1/realtime/calls/${c.id}/utterance`, {
+        method: "POST", credentials: "same-origin",
+        headers: { "content-type": mime, "x-audio-mime": mime },
+        body: blob,
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
+      }
+      await readNdjson(res, dispatchEvent);
+    } catch (e) {
+      setError(errMessage(e));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [captureFrame]);
+
+  const finishUtterance = useCallback(() => {
+    const rec = utteranceRecRef.current;
+    if (!rec || rec.state === "inactive") return;
+    utteranceActiveRef.current = false;
+    try { rec.stop(); } catch { /* ignore */ }
+  }, []);
+
+  const startUtterance = useCallback(() => {
+    if (endedRef.current || mutedRef.current || utteranceActiveRef.current) return;
+    if (typeof MediaRecorder === "undefined" || !micStreamRef.current) return;
+    const mic = micStreamRef.current;
+    if (!mic.getAudioTracks().some((t) => t.readyState === "live")) return;
+    utteranceActiveRef.current = true;
+    utteranceStartRef.current = Date.now();
+    lastSpeechRef.current = Date.now();
+    listeningRef.current = true;
+    setListening(true);
+    if (activeTurnRef.current || audioPlayingRef.current) void interruptCurrent();
+    const mime = pickAudioMime();
+    utteranceMimeRef.current = mime;
+    let rec: MediaRecorder;
+    try {
+      rec = mime ? new MediaRecorder(mic, { mimeType: mime }) : new MediaRecorder(mic);
+    } catch {
+      utteranceActiveRef.current = false;
+      listeningRef.current = false;
+      setListening(false);
+      return;
+    }
+    utteranceRecRef.current = rec;
+    utteranceChunksRef.current = [];
+    rec.ondataavailable = (ev) => { if (ev.data.size) utteranceChunksRef.current.push(ev.data); };
+    rec.onstop = () => {
+      listeningRef.current = false;
+      setListening(false);
+      const chunks = utteranceChunksRef.current;
+      utteranceChunksRef.current = [];
+      utteranceRecRef.current = null;
+      const duration = Date.now() - utteranceStartRef.current;
+      const audioMime = rec.mimeType || utteranceMimeRef.current || "audio/webm";
+      const blob = new Blob(chunks, { type: audioMime });
+      if (duration >= 250 && blob.size > 0) void sendUtterance(blob);
+    };
+    try { rec.start(); } catch {
+      utteranceActiveRef.current = false;
+      listeningRef.current = false;
+      setListening(false);
+    }
+  }, [interruptCurrent, sendUtterance]);
+
+  const dispatchEvent = useCallback((ev: any) => {
+    if (!ev || typeof ev !== "object") return;
+    const type = String(ev.type || "");
+    if (type === "hello" || type === "call_update") {
+      if (ev.call) {
+        callRef.current = { ...callRef.current, ...ev.call } as CallInfo;
+        setCall((cur) => cur ? { ...cur, ...ev.call } : ev.call);
+      }
+      return;
+    }
+    if (type === "call_end") {
+      if (ev.call) {
+        callRef.current = { ...callRef.current, ...ev.call } as CallInfo;
+        setCall((cur) => cur ? { ...cur, ...ev.call } : ev.call);
+      }
+      if (!endedRef.current) {
+        endedRef.current = true;
+        setEnded(true);
+        setEndingReason(String(ev.reason || ""));
+        setStageBoth("ended");
+        listeningRef.current = false;
+        setListening(false);
+        stopPlayback();
+        if (recRef.current && recRef.current.state !== "inactive") {
+          void stopRecSegment(true);
+        }
+        const cleanup = cleanupRef.current;
+        if (cleanup) { cleanupRef.current = null; cleanup(); }
+        onEnded?.();
+      }
+      return;
+    }
+    if (type === "turn_start") {
+      const id = String(ev.turnId || "");
+      if (!id) return;
+      activeTurnRef.current = id;
+      ignoredTurnsRef.current.delete(id);
+      setTurns((cur) => cur.some((t) => t.id === id) ? cur : [...cur, { id, seq: Number(ev.seq || cur.length + 1), userText: "", assistantText: "", status: "streaming" }]);
+      setStageBoth("thinking");
+      return;
+    }
+    if (type === "status") {
+      const stageNext = String(ev.stage || "");
+      if (stageNext === "idle") { activeTurnRef.current = ""; setStageBoth("idle"); }
+      else if (stageNext) setStageBoth(stageNext);
+      return;
+    }
+    if (type === "transcript") {
+      updateTurn(String(ev.turnId || ""), { userText: String(ev.text || "") });
+      return;
+    }
+    if (type === "assistant_delta") {
+      const id = String(ev.turnId || "");
+      setTurns((cur) => cur.map((t) => t.id === id ? { ...t, assistantText: t.assistantText + String(ev.delta || "") } : t));
+      return;
+    }
+    if (type === "assistant_message") {
+      updateTurn(String(ev.turnId || ""), { assistantText: String(ev.text || ""), status: String(ev.status || "done"), error: ev.error ? String(ev.error) : undefined });
+      return;
+    }
+    if (type === "turn_end") {
+      const id = String(ev.turnId || "");
+      updateTurn(id, { assistantText: String(ev.text || ""), status: String(ev.status || "done"), error: ev.error ? String(ev.error) : undefined });
+      if (activeTurnRef.current === id) activeTurnRef.current = "";
+      setStageBoth("idle");
+      return;
+    }
+    if (type === "audio") {
+      const id = String(ev.turnId || "");
+      if (!ignoredTurnsRef.current.has(id)) {
+        audioPlayingRef.current = true;
+        setStageBoth("speaking");
+        enqueueAudio(id, String(ev.mime || "audio/mpeg"), String(ev.data || ""));
+      }
+      return;
+    }
+    if (type === "warning") {
+      addWarning(String(ev.message || "警告"));
+      return;
+    }
+    if (type === "error") {
+      setError(String(ev.message || "实时通话发生错误"));
+      if (ev.turnId) updateTurn(String(ev.turnId), { status: "error", error: String(ev.message || "") });
+      return;
+    }
+    if (type === "recording_saved" && ev.recording) {
+      setRecordings((cur) => cur.some((r) => r.id === ev.recording.id) ? cur : [...cur, ev.recording]);
+      return;
+    }
+    if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "interrupted" || type === "vision") return;
+  }, [addWarning, enqueueAudio, onEnded, setStageBoth, stopPlayback, stopRecSegment, updateTurn]);
+
+  const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
+    const reader = res.body?.getReader();
+    if (!reader) return;
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        try { onEvent(JSON.parse(line)); } catch { /* ignore malformed line */ }
+      }
+    }
+    const tail = buffer.trim();
+    if (tail) { try { onEvent(JSON.parse(tail)); } catch { /* ignore */ } }
+  }, []);
+
+  const lookNow = useCallback(async () => {
+    const c = callRef.current;
+    if (!c || endedRef.current) return;
+    const frame = captureFrame();
+    if (!frame) {
+      addWarning("请先开启摄像头后再查看当前画面");
+      return;
+    }
+    const prompt = "请查看当前画面，简要描述你看到的内容";
+    setError("");
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "look", prompt, frame: frame.base64, frameMime: "image/jpeg" })); return; } catch { /* fall through */ }
+    }
+    try {
+      await fetch(`/api/v1/realtime/calls/${c.id}/frame`, {
+        method: "POST", credentials: "same-origin",
+        headers: { "content-type": "image/jpeg", "x-frame-mime": "image/jpeg" },
+        body: frame.blob,
+      });
+      const res = await fetch(`/api/v1/realtime/calls/${c.id}/look`, {
+        method: "POST", credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
+      await readNdjson(res, dispatchEvent);
+    } catch (e) { setError(errMessage(e)); }
+  }, [addWarning, captureFrame, dispatchEvent, readNdjson]);
+
+  const connectWs = useCallback((callId: string) => {
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let ws: WebSocket;
+      try {
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        ws = new WebSocket(`${proto}//${window.location.host}/api/v1/realtime/ws?callId=${encodeURIComponent(callId)}`);
+      } catch {
+        setTransport("http");
+        resolve(false);
+        return;
+      }
+      wsRef.current = ws;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { ws.close(); } catch { /* ignore */ }
+          resolve(false);
+        }
+      }, 5000);
+      ws.onopen = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        wsOpenRef.current = true;
+        setTransport("websocket");
+        resolve(true);
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== "string") return;
+        try { dispatchEvent(JSON.parse(ev.data)); } catch { /* ignore */ }
+      };
+      ws.onclose = () => {
+        wsOpenRef.current = false;
+        if (wsRef.current === ws) wsRef.current = null;
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(false);
+        } else if (!endedRef.current) {
+          setTransport("http");
+        }
+      };
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(false);
+        }
+      };
+    });
+  }, [dispatchEvent]);
+
+  const cleanupMedia = useCallback(() => {
+    if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
+    const rec = utteranceRecRef.current;
+    if (rec && rec.state !== "inactive") { try { rec.stop(); } catch { /* ignore */ } }
+    utteranceRecRef.current = null;
+    utteranceActiveRef.current = false;
+    listeningRef.current = false;
+    setListening(false);
+    stopPlayback();
+    try { videoTrackRef.current?.stop(); } catch { /* ignore */ }
+    videoTrackRef.current = null;
+    try { micStreamRef.current?.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    micStreamRef.current = null;
+    if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
+    try { wsRef.current?.close(); } catch { /* ignore */ }
+    wsRef.current = null; wsOpenRef.current = false;
+    try { audioCtxRef.current?.close(); } catch { /* ignore */ }
+    audioCtxRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+  }, [stopPlayback]);
+
+  const setupMedia = useCallback(async (prefs: any) => {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("当前环境无法使用麦克风和摄像头（需要 HTTPS 或 localhost）");
+    const audioDevice = typeof prefs?.micId === "string" ? prefs.micId : "";
+    const cameraDevice = typeof prefs?.cameraId === "string" ? prefs.cameraId : "";
+    const baseAudio: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    const baseVideo: MediaTrackConstraints = { width: { ideal: 640 }, height: { ideal: 480 } };
+    if (audioDevice) baseAudio.deviceId = { exact: audioDevice };
+    if (cameraDevice) baseVideo.deviceId = { exact: cameraDevice };
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio, video: baseVideo });
+    } catch (e1) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      } catch (e2) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          setCameraAvailable(false);
+        } catch {
+          throw e2;
+        }
+      }
+    }
+    const audioTracks = stream.getAudioTracks();
+    const videoTracks = stream.getVideoTracks();
+    if (!audioTracks.length) throw new Error("未获取到麦克风音轨");
+    micStreamRef.current = new MediaStream(audioTracks);
+    if (videoTracks.length) {
+      videoTrackRef.current = videoTracks[0];
+      cameraOnRef.current = true;
+      setCameraOn(true);
+    } else {
+      setCameraAvailable(false);
+      cameraOnRef.current = false;
+      setCameraOn(false);
+    }
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+    const ctx: AudioContext = new Ctx();
+    audioCtxRef.current = ctx;
+    await ctx.resume().catch(() => {});
+    const source = ctx.createMediaStreamSource(micStreamRef.current);
+    micSourceRef.current = source;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.4;
+    analyserRef.current = analyser;
+    source.connect(analyser);
+    const dest = ctx.createMediaStreamDestination();
+    recordingDestRef.current = dest;
+    source.connect(dest);
+  }, []);
+
+  const startVad = useCallback(() => {
+    if (vadTimerRef.current) window.clearInterval(vadTimerRef.current);
+    vadTimerRef.current = window.setInterval(() => {
+      if (endedRef.current) return;
+      const analyser = analyserRef.current;
+      if (!analyser || !micStreamRef.current) return;
+      const data = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+      const rms = Math.sqrt(sum / data.length);
+      const now = Date.now();
+      if (now - lastLevelUiRef.current > 120) {
+        lastLevelUiRef.current = now;
+        setAudioLevel((cur) => Math.abs(cur - rms) > 0.02 ? Math.min(1, rms * 6) : cur);
+      }
+      if (mutedRef.current) return;
+      const playing = audioPlayingRef.current || stageRef.current === "speaking";
+      const threshold = playing ? 0.075 : 0.025;
+      const isSpeech = rms > threshold;
+      if (isSpeech) {
+        speechFramesRef.current++;
+        lastSpeechRef.current = now;
+        if (speechFramesRef.current >= 2 && !utteranceActiveRef.current) startUtterance();
+      } else {
+        speechFramesRef.current = 0;
+        if (utteranceActiveRef.current && now - lastSpeechRef.current > 900) finishUtterance();
+      }
+      if (utteranceActiveRef.current && now - utteranceStartRef.current > 30000) finishUtterance();
+    }, 80);
+  }, [finishUtterance, startUtterance]);
+
+  const init = useCallback(async () => {
+    setError("");
+    let activeCall: CallInfo | null = null;
+    try {
+      if (initialCallId) {
+        const detail = await api<any>(`/api/v1/realtime/calls/${encodeURIComponent(initialCallId)}`);
+        activeCall = detail.call;
+        setTurns((detail.turns || []).map((t: any) => ({
+          id: String(t.id), seq: Number(t.seq || 0), userText: String(t.userText || ""), assistantText: String(t.assistantText || ""),
+          status: String(t.status || "done"), error: t.error ? String(t.error) : undefined,
+        })));
+        setRecordings(detail.recordings || []);
+      } else {
+        const body: Record<string, unknown> = { scope, targetId };
+        if (scope === "group") body.agentId = agentId || "";
+        const started = await api<{ call: CallInfo }>("/api/v1/realtime/calls", { method: "POST", body: JSON.stringify(body) });
+        activeCall = started.call;
+        const detail = await api<any>(`/api/v1/realtime/calls/${encodeURIComponent(started.call.id)}`);
+        activeCall = detail.call || started.call;
+        setTurns((detail.turns || []).map((t: any) => ({
+          id: String(t.id), seq: Number(t.seq || 0), userText: String(t.userText || ""), assistantText: String(t.assistantText || ""),
+          status: String(t.status || "done"), error: t.error ? String(t.error) : undefined,
+        })));
+        setRecordings(detail.recordings || []);
+      }
+      if (!activeCall) throw new Error("未能创建实时通话");
+      const ac: CallInfo = activeCall;
+      callRef.current = ac;
+      setCall(ac);
+      if (ac.status !== "active") {
+        endedRef.current = true;
+        setEnded(true);
+        setStageBoth("ended");
+        return;
+      }
+      recEnabledRef.current = !!ac.recordingEnabled;
+      const voiceCfg = await api<any>("/api/v1/voice/config").catch(() => null);
+      const voicesRes = await api<{ voices: Array<{ id: string; label: string; provider: string }> }>("/api/v1/tts/voices").catch(() => ({ voices: [] }));
+      setVoices(voicesRes.voices || []);
+      await setupMedia(voiceCfg?.personal?.prefs || {});
+      const wsOk = await connectWs(ac.id);
+      if (!wsOk) setTransport("http");
+      if (ac.recordingEnabled && !recStoppedRef.current) {
+        window.setTimeout(() => startRecSegment(), 0);
+      }
+      startVad();
+      setStageBoth("idle");
+      setInitialized(true);
+    } catch (e) {
+      const message = errMessage(e);
+      setError(message);
+      setStageBoth("ended");
+      if (activeCall?.status === "active") {
+        try { await api(`/api/v1/realtime/calls/${activeCall.id}/end`, { method: "POST" }); } catch { /* ignore */ }
+      }
+      cleanupMedia();
+      endedRef.current = true;
+      setEnded(true);
+    }
+  }, [agentId, cleanupMedia, connectWs, initialCallId, scope, setStageBoth, setupMedia, startRecSegment, startVad, targetId]);
+
+  const initFnRef = useRef(init);
+  initFnRef.current = init;
+  const cleanupFnRef = useRef(cleanupMedia);
+  cleanupFnRef.current = cleanupMedia;
+
+  useEffect(() => {
+    if (!initRef.current) {
+      initRef.current = true;
+      cleanupRef.current = cleanupFnRef.current;
+      void initFnRef.current();
+    }
+    const onPageHide = () => {
+      const cid = callRef.current?.id;
+      if (cid && !endedRef.current) {
+        try { fetch(`/api/v1/realtime/calls/${cid}/end`, { method: "POST", credentials: "same-origin", keepalive: true }); } catch { /* ignore */ }
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      cleanupFnRef.current();
+      if (recRef.current && recRef.current.state !== "inactive") { try { recRef.current.stop(); } catch { /* ignore */ } }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!call?.startedAt) return;
+    const update = () => {
+      const start = Date.parse(call.startedAt) || Date.now();
+      setElapsed(Math.max(0, (Date.now() - start) / 1000));
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [call?.startedAt]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (cameraOn && videoTrackRef.current) {
+      const stream = new MediaStream([videoTrackRef.current]);
+      video.srcObject = stream;
+      void video.play().catch(() => {});
+    } else {
+      video.srcObject = null;
+    }
+  }, [cameraOn]);
+
+  useEffect(() => { speakMutedRef.current = speakMuted; }, [speakMuted]);
+  useEffect(() => { mutedRef.current = muted; const tracks = micStreamRef.current?.getAudioTracks() || []; for (const t of tracks) t.enabled = !muted; }, [muted]);
+  useEffect(() => {
+    callRef.current = call ? { ...callRef.current, ...call } as CallInfo : call;
+  }, [call]);
+
+  async function toggleMic() {
+    setMuted((v) => !v);
+  }
+
+  async function toggleCamera() {
+    const c = callRef.current;
+    if (!c || endedRef.current) return;
+    setError("");
+    try {
+      if (cameraOn) {
+        if (recRef.current && recRef.current.state !== "inactive") await stopRecSegment(true);
+        try { videoTrackRef.current?.stop(); } catch { /* ignore */ }
+        videoTrackRef.current = null;
+        cameraOnRef.current = false;
+        setCameraOn(false);
+        if (wsOpenRef.current) {
+          try { wsRef.current?.send(JSON.stringify({ type: "camera", enabled: false })); } catch { /* ignore */ }
+        }
+        await api(`/api/v1/realtime/calls/${c.id}`, { method: "PATCH", body: JSON.stringify({ cameraEnabled: false }) }).catch(() => {});
+        if (recEnabledRef.current && !recStoppedRef.current) startRecSegment();
+      } else {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("当前环境无法使用摄像头");
+        const vcfg = await api<any>("/api/v1/voice/config").catch(() => null);
+        const camId = vcfg?.personal?.prefs?.cameraId || "";
+        const constraints: MediaTrackConstraints = { width: { ideal: 640 }, height: { ideal: 480 } };
+        if (camId) constraints.deviceId = { exact: camId };
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: constraints });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        }
+        const track = stream.getVideoTracks()[0];
+        if (!track) throw new Error("未获取到摄像头画面");
+        if (recRef.current && recRef.current.state !== "inactive") await stopRecSegment(true);
+        videoTrackRef.current = track;
+        cameraOnRef.current = true;
+        setCameraOn(true);
+        setCameraAvailable(true);
+        if (wsOpenRef.current) {
+          try { wsRef.current?.send(JSON.stringify({ type: "camera", enabled: true })); } catch { /* ignore */ }
+        }
+        await api(`/api/v1/realtime/calls/${c.id}`, { method: "PATCH", body: JSON.stringify({ cameraEnabled: true }) }).catch(() => {});
+        if (recEnabledRef.current && !recStoppedRef.current) {
+          window.setTimeout(() => startRecSegment(), 100);
+        }
+      }
+    } catch (e) {
+      setError(errMessage(e));
+    }
+  }
+
+  function toggleSpeakMuted() {
+    if (speakMuted) {
+      setSpeakMuted(false);
+      speakMutedRef.current = false;
+    } else {
+      setSpeakMuted(true);
+      speakMutedRef.current = true;
+      stopPlayback();
+    }
+  }
+
+  async function stopRecordingManually() {
+    recStoppedRef.current = true;
+    recEnabledRef.current = false;
+    await stopRecSegment(true);
+    setRecordingStopped(true);
+    setRecordingActive(false);
+  }
+
+  async function hangup() {
+    if (ending || ended) return;
+    setEnding(true);
+    const c = callRef.current;
+    try {
+      if (recRef.current && recRef.current.state !== "inactive") await stopRecSegment(true);
+      if (c) {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          try { wsRef.current.send(JSON.stringify({ type: "end" })); } catch { /* ignore */ }
+        }
+        await api(`/api/v1/realtime/calls/${c.id}/end`, { method: "POST" }).catch(() => {});
+      }
+    } finally {
+      endedRef.current = true;
+      setEnded(true);
+      setStageBoth("ended");
+      setEnding(false);
+      const cleanup = cleanupRef.current;
+      if (cleanup) { cleanupRef.current = null; cleanup(); }
+      onEnded?.();
+    }
+  }
+
+  async function changeVoice(value: string) {
+    const c = callRef.current;
+    if (!c || endedRef.current) return;
+    const [provider, ...rest] = value.split("::");
+    const voice = rest.join("::");
+    try {
+      const res = await api<{ call: CallInfo }>(`/api/v1/realtime/calls/${c.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ voiceProvider: provider || "auto", voice: voice || "" }),
+      });
+      callRef.current = { ...c, ...res.call };
+      setCall((cur) => cur ? { ...cur, ...res.call } : res.call);
+    } catch (e) { setError(errMessage(e)); }
+  }
+
+  const voiceValue = useMemo(() => {
+    if (!call) return "";
+    return `${call.voiceProvider}::${call.voiceId}`;
+  }, [call]);
+  const voiceOptions = useMemo(() => {
+    const list: Array<{ value: string; label: string }> = [{ value: "", label: "跟随默认（自动）" }];
+    for (const v of voices) list.push({ value: `${v.provider}::${v.id}`, label: `${v.provider} · ${v.label}` });
+    if (call && call.voiceProvider && !list.some((o) => o.value === voiceValue)) {
+      list.push({ value: voiceValue, label: `${call.voiceProvider} · ${call.voiceId || "默认音色"}` });
+    }
+    return list;
+  }, [call, voiceValue, voices]);
+
+  const displayAgent = agentName || "Agent";
+  const statusText = ended ? `通话已结束${endingReason ? `（${endingReason === "user_hangup" ? "手动挂断" : endingReason === "idle_timeout" ? "空闲超时" : endingReason === "max_duration" ? "达到时长上限" : endingReason}）` : ""}` : stageLabel(stage, listening);
+  const transportLabel = transport === "websocket" ? "WebSocket" : transport === "http" ? "HTTP 降级" : "连接中";
+
+  return (
+    <div className="call-overlay" role="dialog" aria-label="实时通话">
+      <section className="call-panel">
+        <header className="call-header">
+          <div className="call-title">
+            <b>实时通话 · {displayAgent}</b>
+            <span className={`badge ${transport === "http" ? "warn" : ""}`}>{transportLabel}</span>
+            {recordingActive && <span className="badge error">● 录制中</span>}
+          </div>
+          <div className="call-header-right">
+            <span className="muted small">{fmtTime(elapsed)} · {statusText}</span>
+            {ended ? (
+              <button type="button" className="primary small-btn" onClick={onClose}>关闭</button>
+            ) : (
+              <button type="button" className="danger small-btn" onClick={() => void hangup()} disabled={ending}>{ending ? "挂断中…" : "挂断"}</button>
+            )}
+          </div>
+        </header>
+
+        {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
+        {warnings.map((w, i) => <div className="banner warn" key={`${i}:${w}`}>{w}</div>)}
+
+        <div className="call-stage">
+          <video ref={videoRef} className={`call-video${cameraOn ? "" : " hidden"}`} autoPlay muted playsInline />
+          {!cameraOn && (
+            <div className="call-video-placeholder">
+              <div>{ended ? "通话已结束" : initialized ? "摄像头已关闭" : "正在准备麦克风与摄像头…"}</div>
+              {!ended && <div className="muted small">{stageLabel(stage, listening)}</div>}
+            </div>
+          )}
+          {!ended && (
+            <div className="call-stage-overlay">
+              <span className={`call-listen-dot${listening ? " active" : ""}`} />
+              <span>{listening ? "正在聆听，说话结束后自动发送" : statusText}</span>
+              <div className="call-level" title="输入音量"><span style={{ width: `${Math.min(100, Math.round(audioLevel * 100))}%` }} /></div>
+            </div>
+          )}
+        </div>
+
+        {!ended && (
+          <div className="call-controls">
+            <button type="button" className={muted ? "active" : ""} onClick={() => void toggleMic()}>{muted ? "取消静音" : "静音麦克风"}</button>
+            <button type="button" className={cameraOn ? "active" : ""} onClick={() => void toggleCamera()} disabled={!cameraOn && !cameraAvailable && false}>{cameraOn ? "关闭摄像头" : "开启摄像头"}</button>
+            <button type="button" className={speakMuted ? "active" : ""} onClick={toggleSpeakMuted}>{speakMuted ? "恢复播报" : "停止播报"}</button>
+            <button type="button" onClick={() => void lookNow()} disabled={!cameraOn}>看当前画面</button>
+            <label className="call-voice-select">音色
+              <select value={voiceOptions.some((o) => o.value === voiceValue) ? voiceValue : ""} onChange={(e) => void changeVoice(e.target.value)}>
+                {voiceOptions.map((o) => <option key={o.value || "auto"} value={o.value}>{o.label}</option>)}
+              </select>
+            </label>
+            {call?.recordingEnabled && !recordingStopped && (
+              <button type="button" className="danger small-btn" onClick={() => void stopRecordingManually()} disabled={!recordingActive}>停止录制</button>
+            )}
+          </div>
+        )}
+
+        <div className="call-transcript">
+          {turns.map((t) => (
+            <div key={t.id} className="call-turn">
+              {t.userText && <div className="call-bubble user"><span className="call-who">你</span><div>{t.userText}</div></div>}
+              {(t.assistantText || t.status === "streaming") && (
+                <div className="call-bubble ai">
+                  <span className="call-who">{displayAgent}</span>
+                  <div className="call-ai-text">{t.assistantText || (t.status === "streaming" ? "…" : "")}</div>
+                  {t.status === "aborted" && <div className="muted small">已打断</div>}
+                  {t.status === "error" && <div className="chat-error">{t.error || "回复失败"}</div>}
+                </div>
+              )}
+            </div>
+          ))}
+          {!turns.length && initialized && !ended && (
+            <div className="muted small" style={{ padding: "6px 2px" }}>可以直接开始说话；Agent 回复会同时显示文字并语音播报。说话打断会中止当前回复。</div>
+          )}
+        </div>
+
+        {recordings.length > 0 && (
+          <div className="call-recordings">
+            <b className="small">已保存的通话录音/录像</b>
+            {recordings.map((r) => (
+              <a key={r.id} href={r.downloadUrl} target="_blank" rel="noreferrer">{r.mime.includes("video") ? "通话录像" : "通话录音"} · {(r.size / 1024 / 1024).toFixed(1)} MB</a>
+            ))}
+          </div>
+        )}
+        {ended && error && <div className="banner error">{error}</div>}
+      </section>
+    </div>
+  );
+}

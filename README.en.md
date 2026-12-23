@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.6.12-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.0 — 2026-12-23
+- Added the built-in Realtime Voice & Video plugin: browser-to-agent real-time calls in direct and group chats with VAD hands-free turns, barge-in interruption, streaming text plus sentence-chunked TTS; group calls target one selected agent, lock the conversation while active and persist transcripts/artifacts to the original chat/group
+- Same-origin WebSocket transport (no WebRTC/TURN) with automatic HTTP streaming fallback; all API/WebSocket URLs derive from the current origin so any HTTPS reverse proxy works without hardcoded host/port, including mobile browsers
+- Video: local camera preview, automatic current-frame attachment per utterance and a "look now" action; vision understanding follows the called agent's Nexus LLM configuration and is injected before the agent prompt, degrading with a clear warning without blocking voice
+- The Voice Models settings tab is now visible to all signed-in users: personal section for TTS provider/voice, personal OpenAI-compatible TTS/STT APIs, recording toggle, default mic/camera; admin section for global TTS/STT APIs, realtime duration/idle limits, recording policy, model directory/proxy/Python path
+- Local voice engines: one-click Python dependency installation, download/delete for Faster Whisper (base/small/medium), SenseVoice and CosyVoice2 models, persistent local workers; Faster Whisper small is the default local ASR, with personal API > admin global API > built-in priority
+- Call recording: personal auto-save setting default off, admin can force-disable; when enabled saves camera video plus mixed user+agent audio as WebM/MP4 depending on browser support, private to the initiator; raw audio/video is not stored by default
 
 ### v1.6.12 — 2026-12-23
 - Refined the LLM provider list layout: tighter desktop table rows and action buttons, single-line action buttons, and ellipsis for long Base URLs

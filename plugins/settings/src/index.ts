@@ -29,7 +29,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   theme: "system",
   locale: "zh-CN",
   ttsVoice: "zh-CN-XiaoxiaoNeural",
-  ttsProvider: "edge-tts",
+  ttsProvider: "auto",
   promptSuggestionsEnabled: true,
   promptSuggestionsCount: 1,
 };

@@ -1,0 +1,492 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { HttpError, newId } from "@nexus/core";
+
+export interface VoiceModelDef {
+  id: string;
+  name: string;
+  kind: "asr" | "tts";
+  engine: "faster-whisper" | "sensevoice" | "cosyvoice";
+  subdir: string;
+  approxMB: number;
+  description: string;
+  modelscopeRepo: string;
+  huggingfaceRepo: string;
+  defaultVoice?: string;
+}
+
+export const VOICE_MODELS: VoiceModelDef[] = [
+  {
+    id: "faster-whisper-base",
+    name: "Faster Whisper Base",
+    kind: "asr",
+    engine: "faster-whisper",
+    subdir: "faster-whisper-base",
+    approxMB: 145,
+    description: "本地语音识别（Whisper base，速度快、资源占用低）",
+    modelscopeRepo: "gpustack/faster-whisper-base",
+    huggingfaceRepo: "Systran/faster-whisper-base",
+  },
+  {
+    id: "faster-whisper-small",
+    name: "Faster Whisper Small（默认）",
+    kind: "asr",
+    engine: "faster-whisper",
+    subdir: "faster-whisper-small",
+    approxMB: 460,
+    description: "本地语音识别（Whisper small，中文准确率与速度均衡）",
+    modelscopeRepo: "gpustack/faster-whisper-small",
+    huggingfaceRepo: "Systran/faster-whisper-small",
+  },
+  {
+    id: "faster-whisper-medium",
+    name: "Faster Whisper Medium",
+    kind: "asr",
+    engine: "faster-whisper",
+    subdir: "faster-whisper-medium",
+    approxMB: 1500,
+    description: "本地语音识别（Whisper medium，准确率更高、CPU 较慢）",
+    modelscopeRepo: "gpustack/faster-whisper-medium",
+    huggingfaceRepo: "Systran/faster-whisper-medium",
+  },
+  {
+    id: "sensevoice-small",
+    name: "SenseVoice Small",
+    kind: "asr",
+    engine: "sensevoice",
+    subdir: "SenseVoiceSmall",
+    approxMB: 900,
+    description: "阿里 SenseVoice 本地语音识别，中文口语与多语种识别效果好",
+    modelscopeRepo: "iic/SenseVoiceSmall",
+    huggingfaceRepo: "FunAudioLLM/SenseVoiceSmall",
+  },
+  {
+    id: "cosyvoice2-0.5b",
+    name: "CosyVoice2 0.5B",
+    kind: "tts",
+    engine: "cosyvoice",
+    subdir: "CosyVoice2-0.5B",
+    approxMB: 2200,
+    description: "本地语音合成模型（CosyVoice2，CPU 推理可能慢于实时）",
+    modelscopeRepo: "iic/CosyVoice2-0.5B",
+    huggingfaceRepo: "FunAudioLLM/CosyVoice2-0.5B",
+    defaultVoice: "中文女",
+  },
+];
+
+export interface VoiceRuntimeConfig {
+  modelDir: string;
+  proxy: string;
+  pythonPath: string;
+  cosyvoiceRepoDir?: string;
+}
+
+interface WorkerPending {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface WorkerEntry {
+  child: ChildProcessWithoutNullStreams;
+  buffer: string;
+  seq: number;
+  pending: Map<number, WorkerPending>;
+  stderr: string;
+  ready: Promise<void>;
+  alive: boolean;
+}
+
+interface JobState {
+  status: "idle" | "running" | "done" | "error";
+  message?: string;
+  detail?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  modelId?: string;
+  step?: string;
+}
+
+export interface VoiceModelStatus extends VoiceModelDef {
+  dir: string;
+  downloaded: boolean;
+  sizeBytes: number;
+  job?: JobState;
+  localOnly?: boolean;
+}
+
+function dirSize(dir: string): number {
+  let total = 0;
+  const walk = (abs: string, depth: number) => {
+    if (depth > 6) return;
+    let entries: any[] = [];
+    try { entries = readdirSync(abs, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (ent.name === ".nexus-download") continue;
+      const p = join(abs, ent.name);
+      try {
+        if (ent.isDirectory()) walk(p, depth + 1);
+        else if (ent.isFile()) total += statSync(p).size;
+      } catch { /* ignore */ }
+    }
+  };
+  walk(dir, 0);
+  return total;
+}
+
+function pythonCandidates(config: VoiceRuntimeConfig): string[] {
+  const out: string[] = [];
+  if (config.pythonPath && config.pythonPath.trim()) out.push(config.pythonPath.trim());
+  if (process.env.NEXUS_VOICE_PYTHON) out.push(process.env.NEXUS_VOICE_PYTHON);
+  if (process.platform === "win32" && existsSync("C:\\Python312\\python.exe")) out.push("C:\\Python312\\python.exe");
+  out.push(process.platform === "win32" ? "python.exe" : "python3", "python");
+  return Array.from(new Set(out));
+}
+
+/** Local model/download/worker manager for ASR/TTS engines. */
+export class VoiceRuntime {
+  private readonly dataDir: string;
+  readonly scriptDir: string;
+  private workers = new Map<string, WorkerEntry>();
+  private downloadJobs = new Map<string, JobState>();
+  private installJob: JobState = { status: "idle" };
+  private getConfig: () => VoiceRuntimeConfig;
+
+  constructor(dataDir: string, getConfig: () => VoiceRuntimeConfig) {
+    this.dataDir = dataDir;
+    this.getConfig = getConfig;
+    this.scriptDir = fileURLToPath(new URL("../python/", import.meta.url));
+  }
+
+  private get envDir(): string {
+    return join(this.dataDir, "voice-env");
+  }
+
+  private get systemPython(): string {
+    return pythonCandidates(this.getConfig())[0];
+  }
+
+  private get venvPython(): string {
+    return process.platform === "win32" ? join(this.envDir, "Scripts", "python.exe") : join(this.envDir, "bin", "python");
+  }
+
+  private get runtimePython(): string {
+    return existsSync(this.venvPython) ? this.venvPython : this.systemPython;
+  }
+
+  private modelDef(id: string): VoiceModelDef {
+    const def = VOICE_MODELS.find((m) => m.id === id);
+    if (!def) throw new HttpError(404, "VOICE_MODEL_NOT_FOUND", `Voice model not found: ${id}`);
+    return def;
+  }
+
+  modelDir(id: string): string {
+    const def = this.modelDef(id);
+    return resolve(this.getConfig().modelDir || join(this.dataDir, "voice-models"), def.subdir);
+  }
+
+  defaultModelId(engine: string): string {
+    if (engine === "faster-whisper") return "faster-whisper-small";
+    if (engine === "sensevoice") return "sensevoice-small";
+    if (engine === "cosyvoice") return "cosyvoice2-0.5b";
+    return "";
+  }
+
+  listModels(): VoiceModelStatus[] {
+    return VOICE_MODELS.map((def) => {
+      const dir = this.modelDir(def.id);
+      let downloaded = false;
+      try { downloaded = existsSync(dir) && readdirSync(dir).length > 0; } catch { downloaded = false; }
+      return {
+        ...def,
+        dir,
+        downloaded,
+        sizeBytes: downloaded ? dirSize(dir) : 0,
+        job: this.downloadJobs.get(def.id),
+      };
+    });
+  }
+
+  startDownload(id: string): JobState {
+    const def = this.modelDef(id);
+    const existing = this.downloadJobs.get(id);
+    if (existing?.status === "running") return existing;
+    const dest = this.modelDir(id);
+    const cfg = this.getConfig();
+    const job: JobState = { status: "running", modelId: id, startedAt: new Date().toISOString(), message: "准备下载", step: "modelscope" };
+    this.downloadJobs.set(id, job);
+    const script = join(this.scriptDir, "voice_model_manager.py");
+    const args = [
+      script,
+      "download",
+      "--primary-repo", def.modelscopeRepo,
+      "--fallback-repo", def.huggingfaceRepo,
+      "--dest", dest,
+      "--proxy", cfg.proxy || "",
+    ];
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      mkdirSync(resolve(dest, ".."), { recursive: true });
+      child = spawn(this.runtimePython, args, { env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" }, windowsHide: true });
+    } catch (e) {
+      job.status = "error";
+      job.message = "无法启动下载进程";
+      job.detail = String((e as Error)?.message || e);
+      job.finishedAt = new Date().toISOString();
+      return job;
+    }
+    let outBuf = "";
+    let errBuf = "";
+    child.stdout.on("data", (d) => {
+      outBuf += d.toString("utf8");
+      let idx;
+      while ((idx = outBuf.indexOf("\n")) >= 0) {
+        const line = outBuf.slice(0, idx).trim();
+        outBuf = outBuf.slice(idx + 1);
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line);
+          if (ev.event === "start") { job.step = String(ev.provider || ""); job.message = `正在从 ${ev.provider} 下载 ${ev.repo || ""}`; }
+          else if (ev.event === "provider_failed") { job.detail = String(ev.error || ""); job.message = "主下载源失败，尝试备用下载源"; }
+          else if (ev.event === "done") { job.message = "下载完成"; job.detail = String(ev.path || ""); }
+        } catch { /* non-json progress line */ }
+      }
+    });
+    child.stderr.on("data", (d) => { errBuf += d.toString("utf8"); if (errBuf.length > 8000) errBuf = errBuf.slice(-8000); });
+    child.on("error", (err) => {
+      job.status = "error"; job.message = "下载失败"; job.detail = err.message; job.finishedAt = new Date().toISOString();
+    });
+    child.on("close", (code) => {
+      if (job.status === "error") return;
+      if (code === 0) {
+        job.status = "done"; job.message = "下载完成"; job.finishedAt = new Date().toISOString();
+      } else {
+        job.status = "error"; job.message = "下载失败"; job.detail = (job.detail || errBuf).slice(-1000); job.finishedAt = new Date().toISOString();
+      }
+    });
+    return job;
+  }
+
+  deleteModel(id: string): void {
+    const job = this.downloadJobs.get(id);
+    if (job?.status === "running") throw new HttpError(409, "DOWNLOAD_IN_PROGRESS", "模型正在下载中，无法删除");
+    const dir = this.modelDir(id);
+    rmSync(dir, { recursive: true, force: true });
+    this.downloadJobs.delete(id);
+  }
+
+  getInstallJob(): JobState {
+    return this.installJob;
+  }
+
+  startInstallDeps(): JobState {
+    if (this.installJob.status === "running") return this.installJob;
+    const job: JobState = { status: "running", step: "venv", message: "正在创建 Python 虚拟环境", startedAt: new Date().toISOString() };
+    this.installJob = job;
+    const script = join(this.scriptDir, "requirements.txt");
+    const runCmd = (cmd: string, args: string[], step: string, label: string) => new Promise<{ code: number; out: string }>((resolveRun) => {
+      job.step = step; job.message = label;
+      let out = "";
+      let child: ChildProcessWithoutNullStreams;
+      try {
+        child = spawn(cmd, args, { env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" }, windowsHide: true });
+      } catch (e) {
+        resolveRun({ code: -1, out: String((e as Error)?.message || e) });
+        return;
+      }
+      child.stdout.on("data", (d) => { out += d.toString("utf8"); if (out.length > 12000) out = out.slice(-12000); });
+      child.stderr.on("data", (d) => { out += d.toString("utf8"); if (out.length > 12000) out = out.slice(-12000); });
+      child.on("error", (e) => resolveRun({ code: -1, out: out + "\n" + e.message }));
+      child.on("close", (code) => resolveRun({ code: code ?? -1, out }));
+    });
+    void (async () => {
+      try {
+        if (!existsSync(this.venvPython)) {
+          const r = await runCmd(this.systemPython, ["-m", "venv", "--system-site-packages", this.envDir], "venv", "正在创建 Python 虚拟环境");
+          if (r.code !== 0) throw new Error(r.out.slice(-1200));
+        }
+        const pip = await runCmd(this.runtimePython, ["-m", "pip", "install", "--disable-pip-version-check", "-r", script], "pip", "正在安装语音识别/合成依赖");
+        if (pip.code !== 0) throw new Error(pip.out.slice(-1600));
+        job.status = "done"; job.message = "依赖安装完成"; job.finishedAt = new Date().toISOString();
+      } catch (e) {
+        job.status = "error"; job.message = "依赖安装失败"; job.detail = String((e as Error)?.message || e).slice(-1600); job.finishedAt = new Date().toISOString();
+      }
+    })();
+    return job;
+  }
+
+  private async ensureWorker(engine: string, modelDir: string): Promise<WorkerEntry> {
+    const key = `${engine}|${modelDir}`;
+    const existing = this.workers.get(key);
+    if (existing?.alive) {
+      await existing.ready.catch(() => {});
+      if (existing.alive) return existing;
+    }
+    const script = join(this.scriptDir, "voice_worker.py");
+    const child = spawn(this.runtimePython, [script, "serve", "--engine", engine, "--model", modelDir], {
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUNBUFFERED: "1",
+        ...(this.getConfig().cosyvoiceRepoDir ? { NEXUS_COSYVOICE_DIR: this.getConfig().cosyvoiceRepoDir } : {}),
+      },
+      windowsHide: true,
+    });
+    const entry: WorkerEntry = {
+      child,
+      buffer: "",
+      seq: 0,
+      pending: new Map(),
+      stderr: "",
+      alive: true,
+      ready: Promise.resolve(),
+    };
+    let resolveReady!: () => void;
+    let rejectReady!: (e: Error) => void;
+    let settledReady = false;
+    entry.ready = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej; });
+    child.stdout.on("data", (d) => {
+      entry.buffer += d.toString("utf8");
+      let idx;
+      while ((idx = entry.buffer.indexOf("\n")) >= 0) {
+        const line = entry.buffer.slice(0, idx).trim();
+        entry.buffer = entry.buffer.slice(idx + 1);
+        if (!line) continue;
+        let msg: any;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if ("ready" in msg && !settledReady) {
+          settledReady = true;
+          if (msg.ready) resolveReady();
+          else rejectReady(new Error(String(msg.error || "voice worker failed to start")));
+          continue;
+        }
+        const id = Number(msg.id || 0);
+        const pending = entry.pending.get(id);
+        if (!pending) continue;
+        clearTimeout(pending.timer);
+        entry.pending.delete(id);
+        if (msg.ok) pending.resolve(msg);
+        else pending.reject(new Error(String(msg.error || "voice worker error")));
+      }
+    });
+    child.stderr.on("data", (d) => { entry.stderr += d.toString("utf8"); if (entry.stderr.length > 8000) entry.stderr = entry.stderr.slice(-8000); });
+    const failAll = (err: Error) => {
+      entry.alive = false;
+      if (!settledReady) { settledReady = true; rejectReady(err); }
+      for (const p of entry.pending.values()) {
+        clearTimeout(p.timer);
+        p.reject(err);
+      }
+      entry.pending.clear();
+      if (this.workers.get(key) === entry) this.workers.delete(key);
+    };
+    child.on("error", (e) => failAll(new Error(`无法启动本地语音引擎：${e.message}`)));
+    child.on("close", (code) => failAll(new Error(`本地语音引擎已退出 (${code ?? "?"}): ${entry.stderr.trim().slice(-400)}`)));
+    this.workers.set(key, entry);
+    const readyTimer = setTimeout(() => {
+      if (!settledReady) failAll(new Error(`本地语音引擎加载超时：${engine}`));
+    }, 180000);
+    readyTimer.unref?.();
+    try {
+      await entry.ready;
+    } finally {
+      clearTimeout(readyTimer);
+    }
+    return entry;
+  }
+
+  private async workerCall(engine: string, modelDir: string, action: string, payload: Record<string, unknown>, timeoutMs = 180000): Promise<any> {
+    if (!existsSync(modelDir)) throw new HttpError(409, "VOICE_MODEL_NOT_DOWNLOADED", `本地语音模型尚未下载：${modelDir}`);
+    const entry = await this.ensureWorker(engine, modelDir);
+    const id = ++entry.seq;
+    return await new Promise((resolveCall, rejectCall) => {
+      const timer = setTimeout(() => {
+        entry.pending.delete(id);
+        rejectCall(new Error(`本地语音引擎响应超时：${action}`));
+      }, timeoutMs);
+      entry.pending.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      try {
+        entry.child.stdin.write(JSON.stringify({ id, action, ...payload }) + "\n");
+      } catch (e) {
+        clearTimeout(timer);
+        entry.pending.delete(id);
+        rejectCall(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  }
+
+  private async convertToWav(audio: Buffer, mime: string): Promise<{ wavPath: string; cleanup: () => void }> {
+    const extMap: Record<string, string> = {
+      "audio/webm": ".webm", "video/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "video/mp4": ".mp4",
+      "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav",
+      "audio/flac": ".flac", "audio/aac": ".aac",
+    };
+    const ext = extMap[String(mime || "").toLowerCase()] || ".webm";
+    const base = compileTempBase("audio", ext);
+    const wavPath = `${base}.wav`;
+    const ffmpeg = process.env.NEXUS_FFMPEG || "ffmpeg";
+    const cleanup = () => {
+      try { rmSync(base, { force: true }); } catch { /* ignore */ }
+      try { rmSync(wavPath, { force: true }); } catch { /* ignore */ }
+    };
+    if (ext === ".wav") {
+      writeFileSync(wavPath, audio);
+      return { wavPath, cleanup };
+    }
+    writeFileSync(base, audio);
+    const result = await new Promise<{ code: number; err: string }>((resolveRun, rejectRun) => {
+      const child = spawn(ffmpeg, ["-y", "-loglevel", "error", "-i", base, "-ar", "16000", "-ac", "1", "-f", "wav", wavPath], { windowsHide: true });
+      let err = "";
+      child.stderr.on("data", (d) => { err += d.toString("utf8"); if (err.length > 4000) err = err.slice(-4000); });
+      child.on("error", (e) => rejectRun(new Error(`ffmpeg 启动失败：${e.message}`)));
+      child.on("close", (code) => resolveRun({ code: code ?? -1, err }));
+    });
+    if (result.code !== 0 || !existsSync(wavPath)) {
+      cleanup();
+      throw new HttpError(500, "AUDIO_DECODE_FAILED", `音频转码失败：${result.err.trim().slice(-300)}`);
+    }
+    return { wavPath, cleanup };
+  }
+
+  async transcribeLocal(engine: string, modelId: string, audio: Buffer, mime: string, language = ""): Promise<string> {
+    const actualId = modelId || this.defaultModelId(engine);
+    const modelDir = this.modelDir(actualId);
+    const converted = await this.convertToWav(audio, mime);
+    try {
+      const res = await this.workerCall(engine, modelDir, "transcribe", { audioPath: converted.wavPath, language: language || "" }, 240000);
+      return String(res.text || "").trim();
+    } finally {
+      converted.cleanup();
+    }
+  }
+
+  async synthesizeLocal(engine: string, modelId: string, text: string, voice: string): Promise<{ buffer: Buffer; mime: string }> {
+    const actualId = modelId || this.defaultModelId(engine);
+    const modelDir = this.modelDir(actualId);
+    const outPath = `${compileTempBase("speech", ".wav")}`;
+    try {
+      await this.workerCall(engine, modelDir, "synthesize", { text, voice, audioPath: outPath }, 300000);
+      if (!existsSync(outPath)) throw new Error("local TTS produced no audio file");
+      return { buffer: readFileSync(outPath), mime: "audio/wav" };
+    } finally {
+      try { rmSync(outPath, { force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  dispose(): void {
+    for (const entry of this.workers.values()) {
+      try { entry.child.stdin.write(JSON.stringify({ id: 0, action: "shutdown" }) + "\n"); } catch { /* ignore */ }
+      try { entry.child.kill(); } catch { /* ignore */ }
+    }
+    this.workers.clear();
+  }
+}
+
+function compileTempBase(prefix: string, ext: string): string {
+  const dir = tmpdir();
+  const name = `nexus-${prefix}-${newId("v")}${ext.startsWith(".") ? ext : "." + ext}`;
+  return join(dir, name);
+}

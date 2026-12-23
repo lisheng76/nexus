@@ -35,6 +35,7 @@ export const CATALOG: CatalogEntry[] = [
   { id: "friends", name: "Friends", version: "0.1.0", description: "Friend requests, invite links and contact identities", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-friends", core: false },
   { id: "channels", name: "Channels", version: "0.1.0", description: "WeChat / QQ / WeCom webhook channel adapters", kind: "builtin", requires: ["group-chat"], enabled: true, configurable: true, module: "@nexus/plugin-channels", core: false },
   { id: "tts", name: "Voice & TTS", version: "0.1.0", description: "Speech synthesis providers and playback cache", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-tts", core: false },
+  { id: "realtime", name: "Realtime Voice & Video", version: "0.1.0", description: "Real-time voice/video calls with agents, local ASR/TTS models and call recording", kind: "builtin", requires: ["auth-users", "agents", "chat", "group-chat", "tts", "files"], enabled: true, configurable: true, module: "@nexus/plugin-realtime", core: false },
   { id: "rollback", name: "Rollback & Snapshots", version: "0.1.0", description: "Non-destructive conversation and workspace rollback", kind: "builtin", requires: ["chat", "files"], enabled: true, configurable: true, module: "@nexus/plugin-rollback", core: false },
   { id: "memory", name: "Memory", version: "0.1.0", description: "System/user memory resources", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-memory", core: false },
   { id: "mcp", name: "MCP", version: "0.1.0", description: "Model Context Protocol server management", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-mcp", core: false },
@@ -137,6 +138,7 @@ async function main(): Promise<void> {
     { id: "agents", name: "@nexus/plugin-agents", config: {} },
     { id: "plugin-manager", name: "@nexus/plugin-manager", config: { catalog: CATALOG } },
     ...PLACEHOLDER_IDS.map((id) => ({ id, name: `@nexus/plugin-${id}`, config: {} })),
+    { id: "realtime", name: "@nexus/plugin-realtime", config: {} },
     { id: "federation", name: "@nexus/plugin-federation", config: {} },
   ];
 

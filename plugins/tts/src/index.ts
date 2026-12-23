@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
@@ -19,6 +19,7 @@ import {
   type RouteContext,
 } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
+import { VoiceRuntime, VOICE_MODELS, type VoiceRuntimeConfig } from "./voice-runtime";
 
 interface AuthLike {
   requireUser(rc: RouteContext): Promise<UserPublic>;
@@ -44,11 +45,89 @@ export interface TtsConfig {
   openai: { enabled: boolean; baseUrl: string; apiKeyEncrypted: string; model: string; voice: string };
 }
 
+export interface VoiceApiConfig {
+  enabled: boolean;
+  baseUrl: string;
+  apiKeyEncrypted: string;
+  model: string;
+  voice: string;
+  language: string;
+  timeoutMs: number;
+}
+
+export interface VoiceGlobalConfig {
+  stt: VoiceApiConfig;
+  realtime: {
+    maxCallMinutes: number;
+    idleMinutes: number;
+    recordingPolicy: "user" | "forced-off";
+    allowUserCustomApis: boolean;
+  };
+  models: {
+    dir: string;
+    proxy: string;
+    pythonPath: string;
+    cosyvoiceRepoDir: string;
+  };
+}
+
+export interface UserVoiceData {
+  tts: VoiceApiConfig;
+  stt: VoiceApiConfig;
+}
+
+export interface RealtimeVoiceConfig {
+  maxCallMinutes: number;
+  idleMinutes: number;
+  recordingPolicy: "user" | "forced-off";
+  allowUserCustomApis: boolean;
+}
+
 const DEFAULT_CONFIG: TtsConfig = {
   defaultProvider: "edge-tts",
   edgeTts: { command: "edge-tts", proxy: process.env.NEXUS_TTS_PROXY || "http://127.0.0.1:7897", defaultVoice: "zh-CN-XiaoxiaoNeural" },
   openai: { enabled: false, baseUrl: "", apiKeyEncrypted: "", model: "tts-1", voice: "alloy" },
 };
+
+function defaultVoiceApi(): VoiceApiConfig {
+  return { enabled: false, baseUrl: "", apiKeyEncrypted: "", model: "", voice: "", language: "", timeoutMs: 60000 };
+}
+
+function defaultVoiceConfig(dataDir: string): VoiceGlobalConfig {
+  return {
+    stt: { ...defaultVoiceApi(), model: "whisper-1", language: "zh" },
+    realtime: { maxCallMinutes: 30, idleMinutes: 3, recordingPolicy: "user", allowUserCustomApis: true },
+    models: { dir: join(dataDir, "voice-models"), proxy: process.env.NEXUS_TTS_PROXY || "", pythonPath: "", cosyvoiceRepoDir: process.env.NEXUS_COSYVOICE_DIR || "" },
+  };
+}
+
+function mimeExt(mime: string): string {
+  const m = String(mime || "").toLowerCase();
+  if (m.includes("wav")) return "wav";
+  if (m.includes("ogg")) return "ogg";
+  if (m.includes("webm")) return "webm";
+  if (m.includes("mpeg") || m.includes("mp3")) return "mp3";
+  if (m.includes("mp4") || m.includes("m4a")) return "m4a";
+  return "webm";
+}
+
+async function readRawBody(req: any, limit = 12 * 1024 * 1024): Promise<Buffer> {
+  return await new Promise<Buffer>((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        rejectBody(new HttpError(413, "PAYLOAD_TOO_LARGE", "Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolveBody(Buffer.concat(chunks)));
+    req.on("error", (err: any) => rejectBody(err));
+  });
+}
 
 /** Convert markdown / rich formatting into clean spoken plain text (no formatting symbols). */
 export function sanitizeSpeechText(input: string): string {
@@ -134,14 +213,90 @@ export class TtsService extends Service {
   static inject = ["db", "http", "auth", "audit"] as string[];
   private readonly masterKey: Buffer;
   private readonly cacheDir: string;
+  private readonly dataDir: string;
+  private readonly runtime: VoiceRuntime;
 
   constructor(ctx: Context) {
     super(ctx, "tts");
     const db = ctx.db as SqliteDatabase;
     this.masterKey = loadMasterKey(db.dataDir);
+    this.dataDir = db.dataDir;
     this.cacheDir = join(db.dataDir, "tts-cache");
     mkdirSync(this.cacheDir, { recursive: true });
+    this.runtime = new VoiceRuntime(db.dataDir, () => this.runtimeConfig());
+    try {
+      db.run(`
+        CREATE TABLE IF NOT EXISTS user_voice_configs (
+          user_id TEXT PRIMARY KEY,
+          tts_api_json TEXT NOT NULL DEFAULT '',
+          stt_api_json TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL
+        )
+      `);
+    } catch { /* ignore */ }
+    try {
+      (ctx as any).effect?.(() => () => {
+        try { this.runtime.dispose(); } catch { /* ignore */ }
+      });
+    } catch { /* ignore */ }
     const http = ctx.http as HttpServer;
+    http.get("/api/v1/voice/config", async (rc) => {
+      const user = await this.requireUser(rc);
+      rc.sendJson(200, this.voiceConfigForUser(user));
+    });
+    http.put("/api/v1/voice/preferences", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      this.updateUserVoicePreferences(user.id, body);
+      rc.sendJson(200, this.voiceConfigForUser(user));
+    });
+    http.get("/api/v1/voice/models", async (rc) => {
+      await this.requireUser(rc);
+      rc.sendJson(200, { models: this.runtime.listModels(), installJob: this.runtime.getInstallJob() });
+    });
+    http.get("/api/v1/admin/voice/config", async (rc) => {
+      await this.requireAdmin(rc);
+      rc.sendJson(200, { config: this.publicVoiceConfig(), tts: this.publicConfigFor(this.getConfig()) });
+    });
+    http.put("/api/v1/admin/voice/config", async (rc) => {
+      const actor = await this.requireAdmin(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const cfg = this.updateVoiceConfig(body);
+      this.audit?.log(actor, "voice.config.update", "voice_config", "global", { fields: Object.keys(body) });
+      rc.sendJson(200, { config: this.publicVoiceConfigFor(cfg), tts: this.publicConfigFor(this.getConfig()) });
+    });
+    http.post("/api/v1/admin/voice/models/:id/download", async (rc) => {
+      const actor = await this.requireAdmin(rc);
+      const job = this.runtime.startDownload(rc.params.id);
+      this.audit?.log(actor, "voice.model.download", "voice_model", rc.params.id);
+      rc.sendJson(202, { job, models: this.runtime.listModels() });
+    });
+    http.delete("/api/v1/admin/voice/models/:id", async (rc) => {
+      const actor = await this.requireAdmin(rc);
+      this.runtime.deleteModel(rc.params.id);
+      this.audit?.log(actor, "voice.model.delete", "voice_model", rc.params.id);
+      rc.sendJson(200, { ok: true, models: this.runtime.listModels() });
+    });
+    http.post("/api/v1/admin/voice/install", async (rc) => {
+      const actor = await this.requireAdmin(rc);
+      const job = this.runtime.startInstallDeps();
+      this.audit?.log(actor, "voice.runtime.install", "voice_runtime", "local");
+      rc.sendJson(202, { job });
+    });
+    http.post("/api/v1/voice/stt-test", async (rc) => {
+      const user = await this.requireUser(rc);
+      const audio = await readRawBody(rc.req);
+      if (!audio.length) throw new HttpError(400, "VALIDATION_ERROR", "audio body is required");
+      const mime = String(rc.req.headers["content-type"] || "audio/webm").split(";")[0].trim();
+      try {
+        const result = await this.transcribe(user.id, audio, mime);
+        rc.sendJson(200, { ok: true, ...result });
+      } catch (e) {
+        rc.sendJson(200, { ok: false, error: String((e as Error)?.message || e) });
+      }
+    });
     http.get("/api/v1/tts/voices", async (rc) => {
       await this.requireUser(rc);
       const cfg = this.getConfig();
@@ -149,6 +304,12 @@ export class TtsService extends Service {
       if (cfg.openai.enabled) {
         for (const v of ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]) {
           voices.push({ id: v, label: `OpenAI ${v}`, language: "multi", provider: "openai-tts" });
+        }
+      }
+      const cosy = this.runtime.listModels().find((m) => m.id === "cosyvoice2-0.5b");
+      if (cosy?.downloaded) {
+        for (const v of ["中文女", "中文男", "英文女", "英文男", "日语男", "粤语女"]) {
+          voices.push({ id: v, label: `CosyVoice ${v}`, language: "multi", provider: "cosyvoice" });
         }
       }
       rc.sendJson(200, { voices, defaultProvider: cfg.defaultProvider });
@@ -272,21 +433,434 @@ export class TtsService extends Service {
     return out;
   }
 
+  private getRawPref(userId: string, key: string): unknown {
+    try {
+      const row = this.db.get<any>("SELECT value FROM user_preferences WHERE user_id = ? AND key = ?", userId, key);
+      return row ? JSON.parse(row.value) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private setRawPref(userId: string, key: string, value: unknown): void {
+    this.db.run(
+      "INSERT INTO user_preferences (user_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+      userId, key, JSON.stringify(value), nowIso(),
+    );
+  }
+
+  private normalizeApiBase(value: unknown): string {
+    const s = typeof value === "string" ? value.trim().replace(/\/+$/, "") : "";
+    if (!s) return "";
+    let parsed: URL;
+    try { parsed = new URL(s); } catch { throw new HttpError(400, "VALIDATION_ERROR", "Base URL 格式无效"); }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new HttpError(400, "VALIDATION_ERROR", "仅支持 http/https Base URL");
+    return s;
+  }
+
+  private defaultVoiceApi(): VoiceApiConfig {
+    return defaultVoiceApi();
+  }
+
+  getVoiceConfig(): VoiceGlobalConfig {
+    const base = defaultVoiceConfig(this.dataDir);
+    const row = this.db.get<any>("SELECT value FROM settings WHERE key = 'voiceConfig'");
+    if (!row?.value) return base;
+    try {
+      const parsed = JSON.parse(row.value);
+      if (!isRecord(parsed)) return base;
+      if (isRecord(parsed.stt)) {
+        if (typeof parsed.stt.enabled === "boolean") base.stt.enabled = parsed.stt.enabled;
+        if (typeof parsed.stt.baseUrl === "string") base.stt.baseUrl = parsed.stt.baseUrl;
+        if (typeof parsed.stt.apiKeyEncrypted === "string") base.stt.apiKeyEncrypted = parsed.stt.apiKeyEncrypted;
+        if (typeof parsed.stt.model === "string") base.stt.model = parsed.stt.model;
+        if (typeof parsed.stt.language === "string") base.stt.language = parsed.stt.language;
+        if (typeof parsed.stt.timeoutMs === "number") base.stt.timeoutMs = parsed.stt.timeoutMs;
+      }
+      if (isRecord(parsed.realtime)) {
+        if (typeof parsed.realtime.maxCallMinutes === "number") base.realtime.maxCallMinutes = parsed.realtime.maxCallMinutes;
+        if (typeof parsed.realtime.idleMinutes === "number") base.realtime.idleMinutes = parsed.realtime.idleMinutes;
+        if (parsed.realtime.recordingPolicy === "forced-off" || parsed.realtime.recordingPolicy === "user") base.realtime.recordingPolicy = parsed.realtime.recordingPolicy;
+        if (typeof parsed.realtime.allowUserCustomApis === "boolean") base.realtime.allowUserCustomApis = parsed.realtime.allowUserCustomApis;
+      }
+      if (isRecord(parsed.models)) {
+        if (typeof parsed.models.dir === "string" && parsed.models.dir.trim()) base.models.dir = parsed.models.dir.trim();
+        if (typeof parsed.models.proxy === "string") base.models.proxy = parsed.models.proxy;
+        if (typeof parsed.models.pythonPath === "string") base.models.pythonPath = parsed.models.pythonPath;
+        if (typeof parsed.models.cosyvoiceRepoDir === "string") base.models.cosyvoiceRepoDir = parsed.models.cosyvoiceRepoDir;
+      }
+    } catch { /* ignore */ }
+    return base;
+  }
+
+  private runtimeConfig(): VoiceRuntimeConfig {
+    const cfg = this.getVoiceConfig();
+    return { modelDir: cfg.models.dir, proxy: cfg.models.proxy, pythonPath: cfg.models.pythonPath, cosyvoiceRepoDir: cfg.models.cosyvoiceRepoDir };
+  }
+
+  private publicVoiceApi(cfg: VoiceApiConfig) {
+    return {
+      enabled: cfg.enabled,
+      baseUrl: cfg.baseUrl,
+      model: cfg.model,
+      voice: cfg.voice,
+      language: cfg.language,
+      timeoutMs: cfg.timeoutMs,
+      apiKeySet: !!cfg.apiKeyEncrypted,
+    };
+  }
+
+  private publicVoiceConfigFor(cfg: VoiceGlobalConfig) {
+    return {
+      stt: this.publicVoiceApi(cfg.stt),
+      realtime: { ...cfg.realtime },
+      models: { ...cfg.models },
+    };
+  }
+
+  publicVoiceConfig() {
+    return this.publicVoiceConfigFor(this.getVoiceConfig());
+  }
+
+  getRealtimeConfig(): RealtimeVoiceConfig {
+    const cfg = this.getVoiceConfig();
+    return { ...cfg.realtime };
+  }
+
+  updateVoiceConfig(patch: Record<string, unknown>): VoiceGlobalConfig {
+    const cfg = this.getVoiceConfig();
+    if (isRecord(patch.stt)) {
+      const s = patch.stt;
+      if (typeof s.enabled === "boolean") cfg.stt.enabled = s.enabled;
+      if (s.baseUrl !== undefined) cfg.stt.baseUrl = this.normalizeApiBase(s.baseUrl);
+      if (typeof s.model === "string") cfg.stt.model = s.model.trim();
+      if (typeof s.language === "string") cfg.stt.language = s.language.trim();
+      if (typeof s.timeoutMs === "number" && Number.isFinite(s.timeoutMs)) cfg.stt.timeoutMs = Math.max(5000, Math.min(300000, Math.trunc(s.timeoutMs)));
+      if (typeof s.apiKey === "string") cfg.stt.apiKeyEncrypted = s.apiKey.trim() ? encryptSecret(s.apiKey.trim(), this.masterKey) : "";
+      else if (s.apiKey === null) cfg.stt.apiKeyEncrypted = "";
+    }
+    if (isRecord(patch.realtime)) {
+      const r = patch.realtime;
+      if (typeof r.maxCallMinutes === "number" && Number.isFinite(r.maxCallMinutes)) cfg.realtime.maxCallMinutes = Math.max(1, Math.min(480, Math.trunc(r.maxCallMinutes)));
+      if (typeof r.idleMinutes === "number" && Number.isFinite(r.idleMinutes)) cfg.realtime.idleMinutes = Math.max(0.5, Math.min(120, r.idleMinutes));
+      if (r.recordingPolicy === "forced-off" || r.recordingPolicy === "user") cfg.realtime.recordingPolicy = r.recordingPolicy;
+      if (typeof r.allowUserCustomApis === "boolean") cfg.realtime.allowUserCustomApis = r.allowUserCustomApis;
+    }
+    if (isRecord(patch.models)) {
+      const m = patch.models;
+      if (typeof m.dir === "string" && m.dir.trim()) cfg.models.dir = resolve(m.dir.trim());
+      if (typeof m.proxy === "string") cfg.models.proxy = m.proxy.trim();
+      if (typeof m.pythonPath === "string") cfg.models.pythonPath = m.pythonPath.trim();
+      if (typeof m.cosyvoiceRepoDir === "string") cfg.models.cosyvoiceRepoDir = m.cosyvoiceRepoDir.trim();
+    }
+    this.db.run(
+      "INSERT INTO settings (key, value, updated_at) VALUES ('voiceConfig', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+      JSON.stringify(cfg), nowIso(),
+    );
+    return cfg;
+  }
+
+  getUserVoiceData(userId: string): UserVoiceData {
+    const out: UserVoiceData = { tts: { ...defaultVoiceApi() }, stt: { ...defaultVoiceApi(), model: "whisper-1" } };
+    const row = this.db.get<any>("SELECT tts_api_json, stt_api_json FROM user_voice_configs WHERE user_id = ?", userId);
+    const apply = (target: VoiceApiConfig, raw: string) => {
+      if (!raw) return;
+      try {
+        const p = JSON.parse(raw);
+        if (!isRecord(p)) return;
+        if (typeof p.enabled === "boolean") target.enabled = p.enabled;
+        if (typeof p.baseUrl === "string") target.baseUrl = p.baseUrl;
+        if (typeof p.apiKeyEncrypted === "string") target.apiKeyEncrypted = p.apiKeyEncrypted;
+        if (typeof p.model === "string") target.model = p.model;
+        if (typeof p.voice === "string") target.voice = p.voice;
+        if (typeof p.language === "string") target.language = p.language;
+        if (typeof p.timeoutMs === "number") target.timeoutMs = p.timeoutMs;
+      } catch { /* ignore */ }
+    };
+    if (row?.tts_api_json) apply(out.tts, String(row.tts_api_json));
+    if (row?.stt_api_json) apply(out.stt, String(row.stt_api_json));
+    return out;
+  }
+
+  private saveUserVoiceData(userId: string, data: UserVoiceData): void {
+    this.db.run(
+      "INSERT INTO user_voice_configs (user_id, tts_api_json, stt_api_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET tts_api_json = excluded.tts_api_json, stt_api_json = excluded.stt_api_json, updated_at = excluded.updated_at",
+      userId, JSON.stringify(data.tts), JSON.stringify(data.stt), nowIso(),
+    );
+  }
+
+  private updateUserApiConfig(current: VoiceApiConfig, patch: Record<string, unknown>): VoiceApiConfig {
+    const next = { ...current };
+    if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
+    if (patch.baseUrl !== undefined) next.baseUrl = this.normalizeApiBase(patch.baseUrl);
+    if (typeof patch.model === "string") next.model = patch.model.trim();
+    if (typeof patch.voice === "string") next.voice = patch.voice.trim();
+    if (typeof patch.language === "string") next.language = patch.language.trim();
+    if (typeof patch.timeoutMs === "number" && Number.isFinite(patch.timeoutMs)) next.timeoutMs = Math.max(5000, Math.min(300000, Math.trunc(patch.timeoutMs)));
+    if (typeof patch.apiKey === "string") {
+      if (patch.apiKey.trim()) next.apiKeyEncrypted = encryptSecret(patch.apiKey.trim(), this.masterKey);
+      else if (patch.clearApiKey === true) next.apiKeyEncrypted = "";
+    } else if (patch.apiKey === null) {
+      next.apiKeyEncrypted = "";
+    }
+    return next;
+  }
+
+  getUserVoicePrefs(userId: string): {
+    ttsProvider: string; ttsVoice: string; sttProvider: string;
+    localAsrProvider: string; localAsrModel: string; localTtsModel: string;
+    recordingEnabled: boolean; micId: string; cameraId: string;
+  } {
+    const legacy = this.getUserPreferences(userId);
+    const boolVal = this.getRawPref(userId, "realtimeRecordingEnabled");
+    const strVal = (key: string, fallback = "") => {
+      const v = this.getRawPref(userId, key);
+      return typeof v === "string" ? v : fallback;
+    };
+    return {
+      ttsProvider: legacy.ttsProvider || "auto",
+      ttsVoice: legacy.ttsVoice || "",
+      sttProvider: strVal("voiceSttProvider", "auto") || "auto",
+      localAsrProvider: strVal("voiceLocalAsrProvider", "faster-whisper") || "faster-whisper",
+      localAsrModel: strVal("voiceLocalAsrModel", "") || "",
+      localTtsModel: strVal("voiceLocalTtsModel", "") || "",
+      recordingEnabled: typeof boolVal === "boolean" ? boolVal : false,
+      micId: strVal("realtimeMicId", ""),
+      cameraId: strVal("realtimeCameraId", ""),
+    };
+  }
+
+  updateUserVoicePreferences(userId: string, patch: Record<string, unknown>): void {
+    if (patch.ttsProvider !== undefined) {
+      const v = typeof patch.ttsProvider === "string" && patch.ttsProvider.trim() ? patch.ttsProvider.trim().slice(0, 60) : "auto";
+      this.setRawPref(userId, "ttsProvider", v);
+    }
+    if (patch.ttsVoice !== undefined) this.setRawPref(userId, "ttsVoice", typeof patch.ttsVoice === "string" ? patch.ttsVoice.trim().slice(0, 120) : "");
+    if (patch.sttProvider !== undefined) {
+      const v = typeof patch.sttProvider === "string" && patch.sttProvider.trim() ? patch.sttProvider.trim().slice(0, 60) : "auto";
+      this.setRawPref(userId, "voiceSttProvider", v);
+    }
+    if (patch.localAsrProvider !== undefined) {
+      const v = patch.localAsrProvider === "sensevoice" ? "sensevoice" : "faster-whisper";
+      this.setRawPref(userId, "voiceLocalAsrProvider", v);
+    }
+    if (patch.localAsrModel !== undefined) this.setRawPref(userId, "voiceLocalAsrModel", typeof patch.localAsrModel === "string" ? patch.localAsrModel.trim().slice(0, 80) : "");
+    if (patch.localTtsModel !== undefined) this.setRawPref(userId, "voiceLocalTtsModel", typeof patch.localTtsModel === "string" ? patch.localTtsModel.trim().slice(0, 80) : "");
+    if (patch.realtimeRecordingEnabled !== undefined) this.setRawPref(userId, "realtimeRecordingEnabled", !!patch.realtimeRecordingEnabled);
+    if (patch.realtimeMicId !== undefined) this.setRawPref(userId, "realtimeMicId", typeof patch.realtimeMicId === "string" ? patch.realtimeMicId.trim().slice(0, 200) : "");
+    if (patch.realtimeCameraId !== undefined) this.setRawPref(userId, "realtimeCameraId", typeof patch.realtimeCameraId === "string" ? patch.realtimeCameraId.trim().slice(0, 200) : "");
+    const data = this.getUserVoiceData(userId);
+    let changed = false;
+    if (isRecord(patch.ttsApi)) { data.tts = this.updateUserApiConfig(data.tts, patch.ttsApi); changed = true; }
+    if (isRecord(patch.sttApi)) { data.stt = this.updateUserApiConfig(data.stt, patch.sttApi); changed = true; }
+    if (changed) this.saveUserVoiceData(userId, data);
+  }
+
+  private publicUserVoiceConfig(userId: string) {
+    const data = this.getUserVoiceData(userId);
+    return {
+      prefs: this.getUserVoicePrefs(userId),
+      ttsApi: this.publicVoiceApi(data.tts),
+      sttApi: this.publicVoiceApi(data.stt),
+    };
+  }
+
+  private resolveAutoTtsProvider(userId: string): { provider: string; voice: string } {
+    const global = this.getVoiceConfig();
+    const data = this.getUserVoiceData(userId);
+    const prefs = this.getUserVoicePrefs(userId);
+    if (global.realtime.allowUserCustomApis && data.tts.enabled && data.tts.baseUrl) {
+      return { provider: "personal-tts", voice: data.tts.voice || prefs.ttsVoice };
+    }
+    const cfg = this.getConfig();
+    if (cfg.openai.enabled && cfg.openai.baseUrl) return { provider: "openai-tts", voice: prefs.ttsVoice || cfg.openai.voice };
+    return { provider: cfg.defaultProvider === "openai-tts" && cfg.openai.enabled ? "openai-tts" : "edge-tts", voice: prefs.ttsVoice || cfg.edgeTts.defaultVoice };
+  }
+
+  resolveTtsChoice(userId: string, requestedProvider = "", requestedVoice = ""): { provider: string; voice: string } {
+    const prefs = this.getUserVoicePrefs(userId);
+    let provider = (requestedProvider || "").trim();
+    if (!provider || provider === "auto") {
+      const pref = (prefs.ttsProvider || "").trim();
+      if (pref && pref !== "auto") provider = pref;
+      else {
+        const auto = this.resolveAutoTtsProvider(userId);
+        provider = auto.provider;
+        return { provider, voice: requestedVoice || auto.voice || prefs.ttsVoice };
+      }
+    }
+    const cfg = this.getConfig();
+    const data = this.getUserVoiceData(userId);
+    let voice = requestedVoice.trim();
+    if (!voice) {
+      if (provider === "personal-tts") voice = data.tts.voice || prefs.ttsVoice;
+      else if (provider === "cosyvoice") voice = prefs.ttsVoice && !/Neural$/.test(prefs.ttsVoice) ? prefs.ttsVoice : "中文女";
+      else if (provider === "openai-tts") voice = prefs.ttsVoice || cfg.openai.voice;
+      else voice = prefs.ttsVoice || cfg.edgeTts.defaultVoice;
+    }
+    return { provider, voice };
+  }
+
+  resolveSttProvider(userId: string, requestedProvider = ""): { provider: string; model: string } {
+    const prefs = this.getUserVoicePrefs(userId);
+    let provider = (requestedProvider || "").trim();
+    if (!provider || provider === "auto") {
+      const pref = (prefs.sttProvider || "").trim();
+      provider = pref && pref !== "auto" ? pref : "";
+    }
+    const global = this.getVoiceConfig();
+    const data = this.getUserVoiceData(userId);
+    if (!provider) {
+      if (global.realtime.allowUserCustomApis && data.stt.enabled && data.stt.baseUrl) provider = "personal-stt";
+      else if (global.stt.enabled && global.stt.baseUrl) provider = "http-stt";
+      else if (prefs.localAsrProvider === "sensevoice") provider = "sensevoice";
+      else provider = "faster-whisper";
+    }
+    const localEngine = provider === "sensevoice" ? "sensevoice" : "faster-whisper";
+    const model = provider === "personal-stt"
+      ? (data.stt.model || "whisper-1")
+      : provider === "http-stt"
+        ? (global.stt.model || "whisper-1")
+        : (prefs.localAsrModel || (localEngine === "sensevoice" ? "sensevoice-small" : "faster-whisper-small"));
+    return { provider, model };
+  }
+
+  private voiceConfigForUser(user: UserPublic) {
+    return {
+      isAdmin: user.role === "superadmin",
+      tts: this.publicConfigFor(this.getConfig()),
+      global: this.publicVoiceConfig(),
+      personal: this.publicUserVoiceConfig(user.id),
+      models: this.runtime.listModels(),
+      installJob: this.runtime.getInstallJob(),
+      effective: {
+        tts: this.resolveTtsChoice(user.id),
+        stt: this.resolveSttProvider(user.id),
+      },
+    };
+  }
+
+  private async transcribeHttp(cfg: VoiceApiConfig, audio: Buffer, mime: string, language: string, timeoutMs: number): Promise<string> {
+    if (!cfg.baseUrl) throw new HttpError(400, "STT_NOT_CONFIGURED", "语音转文字 API 未配置 Base URL");
+    const key = cfg.apiKeyEncrypted ? decryptSecret(cfg.apiKeyEncrypted, this.masterKey) : "";
+    const base = cfg.baseUrl.replace(/\/+$/, "");
+    const form = new FormData();
+    const ext = mimeExt(mime);
+    form.append("file", new Blob([new Uint8Array(audio)], { type: mime || "audio/webm" }), `audio.${ext}`);
+    form.append("model", cfg.model || "whisper-1");
+    if (language || cfg.language) form.append("language", language || cfg.language);
+    const res = await fetch(`${base}/audio/transcriptions`, {
+      method: "POST",
+      headers: key ? { authorization: `Bearer ${key}` } : {},
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs || 60000),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new HttpError(502, "STT_UPSTREAM_ERROR", `语音转文字服务 HTTP ${res.status}: ${text.slice(0, 300)}`);
+    try {
+      const j = JSON.parse(text);
+      if (j && typeof j.text === "string") return j.text.trim();
+      if (j && typeof j.transcript === "string") return j.transcript.trim();
+    } catch { /* plain text response */ }
+    return text.trim();
+  }
+
+  async transcribe(userId: string, audio: Buffer, mime: string, opts: { provider?: string; language?: string } = {}): Promise<{ text: string; provider: string; model: string }> {
+    const resolved = this.resolveSttProvider(userId, opts.provider || "");
+    const global = this.getVoiceConfig();
+    const data = this.getUserVoiceData(userId);
+    const language = opts.language || global.stt.language || "zh";
+    if (resolved.provider === "personal-stt") {
+      if (!global.realtime.allowUserCustomApis) throw new HttpError(403, "CUSTOM_API_DISABLED", "管理员已禁止用户自定义语音 API");
+      const cfg = data.stt;
+      if (!cfg.enabled || !cfg.baseUrl) throw new HttpError(400, "STT_NOT_CONFIGURED", "尚未启用或配置个人语音转文字 API");
+      const text = await this.transcribeHttp(cfg, audio, mime, language, cfg.timeoutMs || 60000);
+      return { text, provider: resolved.provider, model: cfg.model || "whisper-1" };
+    }
+    if (resolved.provider === "http-stt") {
+      const cfg = global.stt;
+      if (!cfg.enabled || !cfg.baseUrl) throw new HttpError(400, "STT_NOT_CONFIGURED", "尚未启用或配置全局语音转文字 API");
+      const text = await this.transcribeHttp(cfg, audio, mime, language, cfg.timeoutMs || 60000);
+      return { text, provider: resolved.provider, model: cfg.model || "whisper-1" };
+    }
+    if (resolved.provider === "faster-whisper" || resolved.provider === "sensevoice") {
+      const engine = resolved.provider;
+      const modelId = resolved.model || (engine === "sensevoice" ? "sensevoice-small" : "faster-whisper-small");
+      const modelStatus = this.runtime.listModels().find((m) => m.id === modelId);
+      if (!modelStatus) throw new HttpError(400, "VOICE_MODEL_NOT_FOUND", `未知本地语音模型：${modelId}`);
+      if (!modelStatus.downloaded) {
+        if (engine === "faster-whisper") {
+          try { this.runtime.startDownload(modelId); } catch { /* ignore */ }
+          throw new HttpError(409, "VOICE_MODEL_DOWNLOADING", `本地语音模型 ${modelId} 尚未下载，已开始自动下载，请稍后重试`);
+        }
+        throw new HttpError(409, "VOICE_MODEL_NOT_DOWNLOADED", `本地语音模型 ${modelId} 尚未下载，请先在“语音模型”设置中下载`);
+      }
+      const text = await this.runtime.transcribeLocal(engine, modelId, audio, mime, language);
+      return { text, provider: engine, model: modelId };
+    }
+    throw new HttpError(400, "STT_PROVIDER_UNKNOWN", `未知语音转写方案：${resolved.provider}`);
+  }
+
   async synthesize(userId: string, text: string, providerRaw: string, voiceRaw: string): Promise<{ buffer: Buffer; mime: string; file: string }> {
     const speechText = sanitizeSpeechText(text);
     if (!speechText) throw new HttpError(400, "EMPTY_SPEECH", "没有可朗读的文本");
     const cfg = this.getConfig();
-    let provider = providerRaw && (providerRaw === "openai-tts" || providerRaw === "edge-tts") ? providerRaw : cfg.defaultProvider;
+    let choice = this.resolveTtsChoice(userId, providerRaw, voiceRaw);
+    let provider = choice.provider;
+    let voice = choice.voice;
+    if (!["edge-tts", "openai-tts", "personal-tts", "cosyvoice"].includes(provider)) provider = cfg.defaultProvider;
     if (provider === "openai-tts" && !cfg.openai.enabled) provider = "edge-tts";
-    const voice = voiceRaw || (provider === "openai-tts" ? cfg.openai.voice : cfg.edgeTts.defaultVoice);
+    if (provider === "personal-tts") {
+      const global = this.getVoiceConfig();
+      const data = this.getUserVoiceData(userId);
+      if (!global.realtime.allowUserCustomApis || !data.tts.enabled || !data.tts.baseUrl) {
+        // fall back to next available provider in the priority chain
+        if (cfg.openai.enabled && cfg.openai.baseUrl) { provider = "openai-tts"; voice = voice || cfg.openai.voice; }
+        else { provider = "edge-tts"; voice = voice || cfg.edgeTts.defaultVoice; }
+      }
+    }
+    if (provider === "openai-tts" && !voice) voice = cfg.openai.voice;
+    if (provider === "edge-tts" && !voice) voice = cfg.edgeTts.defaultVoice;
+    if (provider === "cosyvoice" && !voice) voice = "中文女";
+    const expectedExt = provider === "cosyvoice" ? "wav" : "mp3";
+    const expectedMime = expectedExt === "wav" ? "audio/wav" : "audio/mpeg";
     const hash = createHash("sha256").update(`${provider}|${voice}|${speechText}`).digest("hex");
-    const cacheFile = join(this.cacheDir, `${hash}.mp3`);
+    const cacheFile = join(this.cacheDir, `${hash}.${expectedExt}`);
     if (existsSync(cacheFile)) {
       const buf = readFileSync(cacheFile);
-      return { buffer: buf, mime: "audio/mpeg", file: cacheFile };
+      return { buffer: buf, mime: expectedMime, file: cacheFile };
     }
     let buffer: Buffer;
-    if (provider === "openai-tts") {
+    let mime = "audio/mpeg";
+    let actualCacheFile = cacheFile;
+    if (provider === "personal-tts") {
+      const data = this.getUserVoiceData(userId);
+      const api = data.tts;
+      const key = api.apiKeyEncrypted ? decryptSecret(api.apiKeyEncrypted, this.masterKey) : "";
+      const baseUrl = api.baseUrl.replace(/\/+$/, "");
+      const res = await fetch(`${baseUrl}/audio/speech`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
+        body: JSON.stringify({ model: api.model || "tts-1", input: speechText, voice: voice || api.voice || "alloy", response_format: "mp3" }),
+        signal: AbortSignal.timeout(api.timeoutMs || 60000),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        throw new HttpError(502, "TTS_UPSTREAM_ERROR", `自定义 TTS HTTP ${res.status}: ${errText.slice(0, 300)}`);
+      }
+      buffer = Buffer.from(await res.arrayBuffer());
+      mime = (res.headers.get("content-type") || "audio/mpeg").split(";")[0] || "audio/mpeg";
+    } else if (provider === "cosyvoice") {
+      const prefs = this.getUserVoicePrefs(userId);
+      const modelId = prefs.localTtsModel || this.runtime.defaultModelId("cosyvoice");
+      const status = this.runtime.listModels().find((m) => m.id === modelId);
+      if (!status) throw new HttpError(400, "VOICE_MODEL_NOT_FOUND", `未知本地 TTS 模型：${modelId}`);
+      if (!status.downloaded) throw new HttpError(409, "VOICE_MODEL_NOT_DOWNLOADED", `本地 TTS 模型 ${modelId} 尚未下载，请先在“语音模型”设置中下载`);
+      const local = await this.runtime.synthesizeLocal("cosyvoice", modelId, speechText, voice || "中文女");
+      buffer = local.buffer;
+      mime = local.mime;
+      actualCacheFile = join(this.cacheDir, `${hash}.wav`);
+    } else if (provider === "openai-tts") {
       const key = cfg.openai.apiKeyEncrypted ? decryptSecret(cfg.openai.apiKeyEncrypted, this.masterKey) : "";
       const baseUrl = cfg.openai.baseUrl || "https://api.openai.com/v1";
       const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/audio/speech`, {
@@ -300,6 +874,7 @@ export class TtsService extends Service {
         throw new HttpError(502, "TTS_UPSTREAM_ERROR", `OpenAI TTS HTTP ${res.status}: ${errText.slice(0, 300)}`);
       }
       buffer = Buffer.from(await res.arrayBuffer());
+      mime = (res.headers.get("content-type") || "audio/mpeg").split(";")[0] || "audio/mpeg";
     } else {
       const command = resolveCommand(cfg.edgeTts.command);
       if (!command) throw new HttpError(500, "TTS_UNAVAILABLE", `edge-tts command not found: ${cfg.edgeTts.command}`);
@@ -331,8 +906,8 @@ export class TtsService extends Service {
         try { rmSync(outFile, { force: true }); } catch { /* ignore */ }
       }
     }
-    writeFileSync(cacheFile, buffer);
-    return { buffer, mime: "audio/mpeg", file: cacheFile };
+    writeFileSync(actualCacheFile, buffer);
+    return { buffer, mime, file: actualCacheFile };
   }
 }
 

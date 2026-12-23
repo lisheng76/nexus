@@ -8,6 +8,7 @@ import CopyButton from "./CopyButton";
 import CompactSelect from "./CompactSelect";
 import { copyText } from "./clipboard";
 import { formatMessageTime } from "./time";
+import RealtimeCall from "./RealtimeCall";
 
 type ContentBlock =
   | { type: "text"; text: string }
@@ -119,6 +120,8 @@ type ChatPreferences = { promptSuggestionsEnabled?: boolean; promptSuggestionsCo
 export default function ChatView({ agents, preferences }: { agents: Agent[]; preferences: ChatPreferences }) {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
+  const [activeCall, setActiveCall] = useState<any>(null);
+  const [callPanel, setCallPanel] = useState<{ callId?: string } | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [running, setRunning] = useState(false);
   const [live, setLive] = useState<LiveState | null>(null);
@@ -164,6 +167,31 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
       setError(errMessage(e));
     }
   }, []);
+
+  const reloadActiveCall = useCallback(async (sid?: string) => {
+    const id = sid || selectedRef.current;
+    if (!id) { setActiveCall(null); return; }
+    try {
+      const r = await api<{ call: any }>(`/api/v1/realtime/calls/active?scope=chat&targetId=${encodeURIComponent(id)}`);
+      if (selectedRef.current === id) setActiveCall(r.call || null);
+    } catch {
+      if (selectedRef.current === id) setActiveCall(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setActiveCall(null);
+    if (!selectedId) return;
+    const check = () => {
+      api<{ call: any }>(`/api/v1/realtime/calls/active?scope=chat&targetId=${encodeURIComponent(selectedId)}`)
+        .then((r) => { if (!cancelled) setActiveCall(r.call || null); })
+        .catch(() => {});
+    };
+    check();
+    const timer = window.setInterval(check, 4000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [selectedId]);
 
   useEffect(() => {
     selectedRef.current = selectedId;
@@ -273,6 +301,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
 
   const activeSession = sessions.find((s) => s.id === selectedId);
   const activeAgentId = activeSession?.agentId || agentId;
+  const callLocked = !!activeCall?.isOwner;
   const promptSuggestionsEnabled = preferences.promptSuggestionsEnabled !== false;
   const promptSuggestionsCount = Math.min(5, Math.max(1, Math.trunc(Number(preferences.promptSuggestionsCount) || 1)));
   const lastMessage = messages[messages.length - 1];
@@ -487,7 +516,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
   }, [sessionMenu]);
 
   async function onPickFiles(files: FileList | null) {
-    if (!files || !selectedId) return;
+    if (!files || !selectedId || callLocked) return;
     setError("");
     setUploading(true);
     try {
@@ -505,7 +534,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
   }
 
   async function send(overrideText?: string) {
-    if (!selectedId || sending) return;
+    if (!selectedId || sending || callLocked) return;
     const text = (overrideText !== undefined ? overrideText : draft).trim();
     if (!text && !attachments.length && !contextFiles.length) return;
     setError("");
@@ -677,6 +706,18 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
       <section className="chat-main">
         {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
         {notice && <div className="banner ok">{notice}<button className="small-btn" type="button" onClick={() => setNotice("")}>关闭</button></div>}
+        {selectedId && (
+          <div className="call-entry-bar">
+            <span className="call-entry-title">实时语音视频 · {agentLabelOf(agents.find((a) => a.id === activeAgentId), activeAgentId || "智能体")}{activeCall ? " · 通话进行中" : ""}</span>
+            {activeCall ? (
+              activeCall.isOwner
+                ? <button className="small-btn primary" type="button" onClick={() => setCallPanel({ callId: activeCall.id })}>进入通话</button>
+                : <span className="badge">通话中</span>
+            ) : (
+              <button className="small-btn" type="button" onClick={() => setCallPanel({})}>发起实时通话</button>
+            )}
+          </div>
+        )}
         {latestRollback && (
           <div className="banner warn">已撤回到历史节点（原分支已保留）<button className="small-btn" type="button" onClick={() => void restoreRollback(latestRollback.id)}>恢复撤回前分支</button></div>
         )}
@@ -730,7 +771,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                   ))}
                 </div>
               )}
-              {promptSuggestionsEnabled && composerFocused && !draft.trim() && !running && !sending && promptSuggestions.length > 0 && (
+              {promptSuggestionsEnabled && composerFocused && !draft.trim() && !running && !sending && !callLocked && promptSuggestions.length > 0 && (
                 <div className="prompt-suggestions" aria-label="可能的后续提问">
                   {promptSuggestions.map((text, idx) => (
                     <div className="prompt-suggestion" key={`${idx}:${text}`}>
@@ -755,12 +796,13 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                 </div>
               )}
               <div className="composer-row">
-                <label className="attach-btn" title="上传文件或图片">
-                  📎<input type="file" multiple hidden onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ""; }} disabled={uploading} />
+                <label className="attach-btn" title={callLocked ? "通话中不可上传" : "上传文件或图片"}>
+                  📎<input type="file" multiple hidden onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ""; }} disabled={uploading || callLocked} />
                 </label>
                 <textarea
                   ref={textareaRef}
                   value={draft}
+                  disabled={callLocked}
                   onChange={(e) => { setDraft(e.target.value); detectSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
                   onFocus={() => setComposerFocused(true)}
                   onBlur={(e) => {
@@ -771,8 +813,8 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                   }}
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
-                  placeholder="输入消息…（/ 命令，# 文件）"
-                  title="运行中继续发送将进入队列，回复完成后自动发送"
+                  placeholder={callLocked ? "当前会话正在实时通话中，请先挂断" : "输入消息…（/ 命令，# 文件）"}
+                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "运行中继续发送将进入队列，回复完成后自动发送"}
                   rows={1}
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {
@@ -789,12 +831,22 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                   }}
                 />
                 {running ? <button className="danger" type="button" onClick={abort}>停止</button> : null}
-                <button className="primary" type="button" onClick={() => void send()} disabled={sending || uploading || (!draft.trim() && !attachments.length && !contextFiles.length)}>{sending || uploading ? "发送中…" : "发送"}</button>
+                <button className="primary" type="button" onClick={() => void send()} disabled={callLocked || sending || uploading || (!draft.trim() && !attachments.length && !contextFiles.length)}>{sending || uploading ? "发送中…" : "发送"}</button>
               </div>
             </div>
           </>
         )}
       </section>
+      {callPanel && selectedId && (
+        <RealtimeCall
+          scope="chat"
+          targetId={selectedId}
+          agentName={agentLabelOf(agents.find((a) => a.id === activeAgentId), activeAgentId || "智能体")}
+          initialCallId={callPanel.callId}
+          onClose={() => { setCallPanel(null); void reloadActiveCall(); }}
+          onEnded={() => { setActiveCall(null); void refreshSessions(); void refreshWorkspaceFiles(); }}
+        />
+      )}
       {sessionMenu && createPortal(
         <div className="session-action-menu" role="menu" style={{ left: sessionMenu.left, top: sessionMenu.top }}>
           <button type="button" role="menuitem" onClick={() => void togglePin(sessionMenu.session)}>{sessionMenu.session.pinned ? "取消置顶" : "置顶"}</button>

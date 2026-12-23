@@ -756,6 +756,45 @@ export class AgentsService extends Service {
     return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
   }
 
+  /** Resolve the effective Nexus LLM provider/model currently configured for an agent (respecting user overrides and remote proxy targets). */
+  resolveAgentLlm(userId: string | undefined, agentId: string, customInstruction = ""): { providerId: string; providerName: string; baseUrl: string; apiKey: string; model: string; instruction?: string } | null {
+    const agent = this.getAgent(agentId);
+    if (!agent || !agent.enabled) return null;
+    const userSettings = userId ? this.getUserAgentSettings(userId, agent.id) : null;
+    const baseCfg: Record<string, unknown> = { ...(agent.config || {}) };
+    if (userSettings?.llmProviderId && userSettings.llmModel) {
+      baseCfg.llmProviderId = userSettings.llmProviderId;
+      baseCfg.llmModel = userSettings.llmModel;
+    }
+    const instruction = customInstruction || userSettings?.customInstruction?.trim() || "";
+    if (baseCfg.federationDeviceId && baseCfg.federationAgentId) return null;
+    if (baseCfg.remoteDeviceId && baseCfg.remoteAgentId) return null;
+    let effective: AgentDefinition = { ...agent, config: baseCfg };
+    let depth = 0;
+    const seen = new Set<string>([agent.id]);
+    while (effective.kind === "remote" && effective.config && typeof effective.config.remoteAgentId === "string" && effective.config.remoteAgentId.trim() && depth < 4) {
+      const targetId = String(effective.config.remoteAgentId).trim();
+      if (seen.has(targetId)) return null;
+      const target = this.getAgent(targetId);
+      if (!target || !target.enabled) return null;
+      seen.add(targetId);
+      const mergedCfg: Record<string, unknown> = { ...(target.config || {}) };
+      if (typeof effective.config.llmProviderId === "string" && effective.config.llmProviderId.trim()) {
+        mergedCfg.llmProviderId = effective.config.llmProviderId;
+        mergedCfg.llmModel = effective.config.llmModel;
+      }
+      effective = { ...target, id: agent.id, name: agent.name, description: agent.description, config: mergedCfg };
+      depth++;
+    }
+    const cfg = { ...(effective.config || {}) } as Record<string, unknown>;
+    const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
+    if (!providerId) return null;
+    const modelOverride = typeof cfg.llmModel === "string" ? cfg.llmModel.trim() : "";
+    const resolved = this.providers.resolveRunConfig(providerId, modelOverride);
+    if (!resolved || !resolved.model) return null;
+    return { ...resolved, instruction };
+  }
+
   /** Run adapter, wiring Claude Code CLI to an OpenAI-compatible Nexus provider through a local Anthropic-compatible bridge. */
   private async runAdapterWithLlmProxy(effective: AgentDefinition, cfg: Record<string, unknown>, input: AgentRunInput, adapter: string): Promise<AgentRunResult> {
     let token = "";

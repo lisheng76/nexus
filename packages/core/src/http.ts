@@ -1,5 +1,6 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { HttpError, errorBody } from "./index";
@@ -27,10 +28,27 @@ export interface RouteContext {
 
 export type RouteHandler = (ctx: RouteContext) => Promise<void> | void;
 
+export interface UpgradeContext {
+  req: IncomingMessage;
+  socket: Duplex;
+  head: Buffer;
+  params: Record<string, string>;
+  query: URLSearchParams;
+  url: URL;
+  ip: string;
+}
+
+export type UpgradeHandler = (ctx: UpgradeContext) => Promise<void> | void;
+
 interface Route {
   method: string;
   segments: string[];
   handler: RouteHandler;
+}
+
+interface UpgradeRoute {
+  segments: string[];
+  handler: UpgradeHandler;
 }
 
 export interface HttpConfig {
@@ -95,6 +113,7 @@ export class HttpServer extends Service {
   readonly host: string;
   readonly port: number;
   readonly routes: Route[] = [];
+  readonly upgradeRoutes: UpgradeRoute[] = [];
   staticDir: string;
   private server: Server | null = null;
   private listening = false;
@@ -142,6 +161,24 @@ export class HttpServer extends Service {
     this.route("DELETE", path, handler);
   }
 
+  /** Register a WebSocket/HTTP protocol upgrade handler tied to the calling plugin's lifetime. */
+  upgrade(path: string, handler: UpgradeHandler): void {
+    const segments = splitPath(path);
+    const entry: UpgradeRoute = { segments, handler };
+    this.upgradeRoutes.push(entry);
+    try {
+      const effect = (this.ctx as any)?.effect;
+      if (typeof effect === "function") {
+        effect.call(this.ctx, () => () => {
+          const idx = this.upgradeRoutes.indexOf(entry);
+          if (idx >= 0) this.upgradeRoutes.splice(idx, 1);
+        });
+      }
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+
   setStaticDir(dir: string): void {
     this.staticDir = resolve(dir);
   }
@@ -164,6 +201,17 @@ export class HttpServer extends Service {
       });
     });
     this.server = server;
+    server.on("upgrade", (req, socket, head) => {
+      void this.handleUpgrade(req, socket as Duplex, head).catch((err) => {
+        try {
+          socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
+        } catch { /* ignore */ }
+        try {
+          socket.destroy();
+        } catch { /* ignore */ }
+        this.ctx.logger.error("Upgrade handler error: %s", (err as any)?.stack || err);
+      });
+    });
     await new Promise<void>((resolveListen, rejectListen) => {
       server.once("error", rejectListen);
       server.listen(this.port, this.host, () => {
@@ -181,6 +229,24 @@ export class HttpServer extends Service {
       }
     });
     return { host: this.host, port: this.port };
+  }
+
+  private async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const url = new URL(req.url || "/", "http://localhost");
+    const segments = splitPath(url.pathname);
+    const ip = String(req.headers["x-forwarded-for"] || (req.socket as any)?.remoteAddress || "").split(",")[0].trim();
+    for (const route of this.upgradeRoutes) {
+      const params = matchRoute({ method: "GET", segments: route.segments, handler: () => {} }, segments);
+      if (!params) continue;
+      await route.handler({ req, socket, head, params, query: url.searchParams, url, ip });
+      return;
+    }
+    try {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    } catch { /* ignore */ }
+    try {
+      socket.destroy();
+    } catch { /* ignore */ }
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

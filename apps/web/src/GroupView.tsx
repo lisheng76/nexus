@@ -6,6 +6,7 @@ import FilePreview, { fmtFileSize } from "./FilePreview";
 import CopyButton from "./CopyButton";
 import CompactSelect from "./CompactSelect";
 import { formatMessageTime } from "./time";
+import RealtimeCall from "./RealtimeCall";
 
 type Block =
   | { type: "text"; text: string }
@@ -53,6 +54,10 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const memberLabel = (m: GroupMember) => m.type === "agent" ? (agentAlias(m.id) || m.displayName) : m.displayName;
   const [groups, setGroups] = useState<Group[]>([]);
   const [selectedId, setSelectedId] = useState("");
+  const [activeCall, setActiveCall] = useState<any>(null);
+  const [callPanel, setCallPanel] = useState<{ callId?: string; agentId?: string; agentName?: string } | null>(null);
+  const [callPickerOpen, setCallPickerOpen] = useState(false);
+  const callLocked = !!activeCall;
   const [detail, setDetail] = useState<Detail | null>(null);
   const [friends, setFriends] = useState<any[]>([]);
   const [contacts, setContacts] = useState<any[]>([]);
@@ -116,6 +121,34 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       setFriends(f.friends || []); setContacts(c.contacts || []);
     } catch { /* ignore */ }
   }, []);
+
+  const reloadActiveCall = useCallback(async (gid?: string) => {
+    const id = gid || selectedRef.current;
+    if (!id) { setActiveCall(null); return; }
+    try {
+      const r = await api<{ call: any }>(`/api/v1/realtime/calls/active?scope=group&targetId=${encodeURIComponent(id)}`);
+      if (selectedRef.current === id) setActiveCall(r.call || null);
+    } catch {
+      if (selectedRef.current === id) setActiveCall(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setActiveCall(null);
+    setCallPickerOpen(false);
+    if (!selectedId) return;
+    api<{ call: any }>(`/api/v1/realtime/calls/active?scope=group&targetId=${encodeURIComponent(selectedId)}`)
+      .then((r) => { if (!cancelled) setActiveCall(r.call || null); })
+      .catch(() => {});
+    const timer = window.setInterval(() => {
+      if (cancelled) return;
+      api<{ call: any }>(`/api/v1/realtime/calls/active?scope=group&targetId=${encodeURIComponent(selectedId)}`)
+        .then((r) => { if (!cancelled) setActiveCall(r.call || null); })
+        .catch(() => {});
+    }, 4000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [selectedId]);
 
   useEffect(() => { void loadGroups(); void loadSocial(); }, [loadGroups, loadSocial]);
   useEffect(() => {
@@ -273,7 +306,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   }
 
   async function onPickFiles(files: FileList | null) {
-    if (!files || !selectedId) return;
+    if (!files || !selectedId || callLocked) return;
     setError("");
     try {
       for (const file of Array.from(files)) {
@@ -286,7 +319,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   }
 
   async function send() {
-    if (!selectedId || (!draft.trim() && !attachments.length && !contextFiles.length)) return;
+    if (!selectedId || callLocked || (!draft.trim() && !attachments.length && !contextFiles.length)) return;
     setError("");
     try {
       const res = await api<{ message: GroupMessage; queued: boolean }>(`/api/v1/groups/${selectedId}/messages`, { method: "POST", body: JSON.stringify({ content: draft.trim(), attachmentIds: attachments.map((a) => a.id), contextFiles }) });
@@ -414,6 +447,13 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                     ariaLabel="群聊发言方式"
                     title="切换群聊发言方式"
                   />
+                  {!activeCall && detail.members.some((m) => m.type === "agent") && (
+                    <button type="button" className="small-btn group-call-btn" onClick={() => setCallPickerOpen(true)} title="发起实时语音视频通话">实时通话</button>
+                  )}
+                  {activeCall && activeCall.isOwner && (
+                    <button type="button" className="small-btn primary" onClick={() => setCallPanel({ callId: activeCall.id, agentId: activeCall.agentId, agentName: agentLabel(activeCall.agentId, "") })}>进入通话</button>
+                  )}
+                  {activeCall && !activeCall.isOwner && <span className="badge">{activeCall.userName || "群成员"} 正在通话</span>}
                   {isOwner && (
                     <button type="button" className={`small-btn group-admin-toggle${showAddMember ? " active" : ""}`} onClick={() => setShowAddMember((v) => !v)} title="管理群成员">
                       {showAddMember ? "收起" : "＋成员"}
@@ -452,6 +492,14 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 </div>
               )}
             </div>
+            {activeCall && (
+              <div className="call-entry-bar">
+                <span className="call-entry-title">
+                  {activeCall.isOwner ? "实时通话进行中" : `群聊正在通话中${activeCall.userName ? `（${activeCall.userName}）` : ""}`} · 文字发送已锁定
+                </span>
+                {activeCall.isOwner && <button className="small-btn primary" type="button" onClick={() => setCallPanel({ callId: activeCall.id, agentId: activeCall.agentId })}>进入通话</button>}
+              </div>
+            )}
             {latestRollback && (
               <div className="banner warn">已撤回到历史节点（原分支已保留）<button className="small-btn" type="button" onClick={() => restoreRollback(latestRollback.id)}>恢复撤回前分支</button></div>
             )}
@@ -529,15 +577,16 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 </div>
               )}
               <div className="composer-row">
-                <label className="attach-btn" title="上传文件或图片">📎<input type="file" multiple hidden onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ""; }} /></label>
+                <label className="attach-btn" title={callLocked ? "通话中不可上传" : "上传文件或图片"}>📎<input type="file" multiple hidden disabled={callLocked} onChange={(e) => { void onPickFiles(e.target.files); e.target.value = ""; }} /></label>
                 <textarea
                   ref={textareaRef}
                   value={draft}
+                  disabled={callLocked}
                   onChange={(e) => { setDraft(e.target.value); detectSuggest(e.target.value, e.target.selectionStart ?? e.target.value.length); }}
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   rows={1}
-                  placeholder="发送群消息（@ 智能体才会回复，# 文件）"
+                  placeholder={callLocked ? "当前群聊正在实时通话中，请先挂断" : "发送群消息（@ 智能体才会回复，# 文件）"}
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {
                       if (e.key === "ArrowDown") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index + 1) % suggestionItems.length } : s); return; }
@@ -549,11 +598,44 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                   }}
                 />
                 {running && <button className="danger" type="button" onClick={() => void abort()}>停止</button>}
-                <button className="primary" type="button" onClick={() => void send()} disabled={!draft.trim() && !attachments.length && !contextFiles.length}>发送</button>
+                <button className="primary" type="button" onClick={() => void send()} disabled={callLocked || (!draft.trim() && !attachments.length && !contextFiles.length)}>发送</button>
               </div>
             </div>
           </>
         )}
+      {callPickerOpen && detail && (
+        <div className="modal-backdrop" onClick={() => setCallPickerOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>选择实时通话 Agent</h3>
+            <div className="stack">
+              {detail.members.filter((m) => m.type === "agent").map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setCallPickerOpen(false);
+                    setCallPanel({ agentId: m.id, agentName: agentLabel(m.id, m.displayName) });
+                  }}
+                >
+                  🤖 {agentLabel(m.id, m.displayName)}
+                </button>
+              ))}
+            </div>
+            <div className="modal-actions"><button type="button" onClick={() => setCallPickerOpen(false)}>取消</button></div>
+          </div>
+        </div>
+      )}
+      {callPanel && selectedId && detail && (
+        <RealtimeCall
+          scope="group"
+          targetId={selectedId}
+          agentId={callPanel.agentId || activeCall?.agentId}
+          agentName={callPanel.agentName || agentLabel(callPanel.agentId || activeCall?.agentId, "智能体")}
+          initialCallId={callPanel.callId}
+          onClose={() => { setCallPanel(null); void reloadActiveCall(); }}
+          onEnded={() => { setActiveCall(null); void reloadActiveCall(); }}
+        />
+      )}
       </section>
     </div>
   );

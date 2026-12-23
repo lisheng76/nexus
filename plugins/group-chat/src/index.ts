@@ -115,15 +115,35 @@ function rowToGroupMessage(r: any) {
   };
 }
 
+function realtimeCallActive(db: any, scope: string, targetId: string): boolean {
+  try {
+    return !!db.get("SELECT id FROM realtime_calls WHERE scope = ? AND target_id = ? AND status = 'active' LIMIT 1", scope, targetId);
+  } catch {
+    return false;
+  }
+}
+
 export class GroupChatService extends Service {
   static inject = ["db", "http", "auth", "rbac", "agents", "files"] as string[];
   private activeRuns = new Map<string, ActiveGroupRun>();
   private subscribers = new Map<string, Set<any>>();
   private messageListeners = new Set<(groupId: string, message: any) => void>();
+  private eventListeners = new Set<(groupId: string, type: string, payload: Record<string, unknown>) => void>();
+  private promptOverrides = new Map<string, string>();
 
   onMessage(listener: (groupId: string, message: any) => void): () => void {
     this.messageListeners.add(listener);
     return () => this.messageListeners.delete(listener);
+  }
+
+  /** Subscribe to all group run events. */
+  onGroupEvent(listener: (groupId: string, type: string, payload: Record<string, unknown>) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => { this.eventListeners.delete(listener); };
+  }
+
+  hasActiveRun(groupId: string): boolean {
+    return this.activeRuns.has(groupId);
   }
 
   submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string): { message: any; queued: boolean; runId?: string } {
@@ -363,6 +383,9 @@ export class GroupChatService extends Service {
     http.post("/api/v1/groups/:id/messages", async (rc) => {
       const user = await this.requireUser(rc);
       const group = this.requireGroupAccess(user, rc.params.id);
+      if (realtimeCallActive(this.db, "group", group.id)) {
+        throw new HttpError(409, "REALTIME_CALL_ACTIVE", "当前群聊正在实时通话中，请先挂断后再发送文字");
+      }
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const text = typeof body.content === "string" ? body.content : "";
@@ -519,6 +542,9 @@ export class GroupChatService extends Service {
         try { listener(groupId, payload.message); } catch { /* ignore */ }
       }
     }
+    for (const listener of this.eventListeners) {
+      try { listener(groupId, type, payload); } catch { /* ignore */ }
+    }
     const set = this.subscribers.get(groupId);
     if (!set || !set.size) return;
     const frame = `data: ${JSON.stringify({ type, ...payload })}\n\n`;
@@ -532,6 +558,36 @@ export class GroupChatService extends Service {
     if (!run) return false;
     try { run.controller.abort(); } catch { /* ignore */ }
     return true;
+  }
+
+  /** Internal entry used by the realtime plugin: append a user message and run only the selected agent. */
+  sendRealtimeMessage(user: UserPublic, groupId: string, agentId: string, content: string, options: { displayText?: string; agentPrompt?: string } = {}): { message: any; runId: string } {
+    const group = this.requireGroupAccess(user, groupId);
+    if (this.activeRuns.has(group.id)) throw new HttpError(409, "RUN_IN_PROGRESS", "当前群聊正在执行中");
+    const text = String(content || "").trim();
+    if (!text) throw new HttpError(400, "VALIDATION_ERROR", "content is required");
+    const displayText = String(options.displayText || text).trim() || text;
+    const member = this.db.get<any>("SELECT * FROM group_members WHERE group_id = ? AND member_type = 'agent' AND member_id = ?", group.id, agentId);
+    if (!member) throw new HttpError(400, "AGENT_NOT_IN_GROUP", "所选 Agent 不在该群聊中");
+    const agent = this.agents.getAgent(agentId);
+    if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+    if (!this.rbac.canUseAgent(user, agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+    const blocks: Block[] = [{ type: "text", text: displayText }];
+    const msgId = newId("gmsg");
+    const now = nowIso();
+    if (options.agentPrompt !== undefined) this.promptOverrides.set(msgId, options.agentPrompt);
+    this.db.run(
+      "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'user', ?, ?, ?, 'done', ?)",
+      msgId, group.id, user.id, user.displayName || user.username, JSON.stringify(blocks), now,
+    );
+    this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", now, group.id);
+    const message = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
+    this.emitGroupEvent(group.id, "message", { message });
+    const runId = newId("grun");
+    const controller = new AbortController();
+    this.activeRuns.set(group.id, { runId, controller, ownerUserId: group.ownerUserId });
+    void this.executeGroupBatch(group, user, msgId, runId, controller, { targetAgentIds: [agentId] });
+    return { message, runId };
   }
 
   /**
@@ -591,7 +647,7 @@ export class GroupChatService extends Service {
     this.emitGroupEvent(groupId, "files_synced", { groupId, runId, files: changed, userIds: synced, copiedTo: copied });
   }
 
-  private async executeGroupBatch(group: any, actor: UserPublic, triggerMessageId: string, runId: string, controller: AbortController): Promise<void> {
+  private async executeGroupBatch(group: any, actor: UserPublic, triggerMessageId: string, runId: string, controller: AbortController, options?: { targetAgentIds?: string[] }): Promise<void> {
     try {
       const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", group.id);
       if (!groupRow) return;
@@ -606,14 +662,19 @@ export class GroupChatService extends Service {
       }, controller.signal);
       const members = this.db.all<any>("SELECT * FROM group_members WHERE group_id = ? ORDER BY order_index ASC, added_at ASC", group.id).map(rowToMember);
       const trigger = this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", triggerMessageId);
-      const promptTrigger = trigger ? blocksText(parseBlocks(trigger.content_json)) : "";
+      const overridePrompt = this.promptOverrides.get(triggerMessageId);
+      this.promptOverrides.delete(triggerMessageId);
+      const promptTrigger = overridePrompt !== undefined ? overridePrompt : (trigger ? blocksText(parseBlocks(trigger.content_json)) : "");
       const allAgentMembers = members.filter((m: any) => m.type === "agent");
       const aliasUserId = trigger && trigger.sender_type === "user" && trigger.sender_id ? String(trigger.sender_id) : actor.id;
       const aliasRows = this.db.all<any>("SELECT agent_id, alias FROM user_agent_settings WHERE user_id = ? AND alias != ''", aliasUserId);
       const aliasByAgent = new Map<string, string>(aliasRows.map((r: any) => [String(r.agent_id), String(r.alias)]));
       // @mentioned agents reply when any are mentioned; without @mentions all agents reply according to the group mode.
       const mentionedAgents = allAgentMembers.filter((m: any) => isAgentMentioned(promptTrigger, m, this.agents.getAgent(m.id), aliasByAgent.get(String(m.id))));
-      const agentMembers = mentionedAgents.length ? mentionedAgents : allAgentMembers;
+      const targetIds = options?.targetAgentIds?.length ? new Set(options.targetAgentIds) : null;
+      const agentMembers = targetIds
+        ? allAgentMembers.filter((m: any) => targetIds.has(String(m.id)))
+        : (mentionedAgents.length ? mentionedAgents : allAgentMembers);
       const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
       let triggerContext = "";
       if (trigger) {

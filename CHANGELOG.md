@@ -2,6 +2,17 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - 2026-12-23
+
+### Added
+- Built-in `@nexus/plugin-realtime` plugin: realtime voice/video calls between browser users and Nexus agents in direct chats and groups (one selected agent per group call). Session/group locking, transcript/artifact persistence, 30-minute call limit and 3-minute idle timeout (admin configurable).
+- Same-origin WebSocket transport with HTTP NDJSON streaming fallback; gateway `HttpServer` now supports plugin-registered WebSocket/HTTP upgrades; no WebRTC/TURN dependency; all client URLs use relative paths/current origin so HTTPS reverse proxies and mobile browsers work without hardcoded addresses.
+- Browser call panel: VAD hands-free listening, barge-in interruption (aborts agent run and keeps partial text), local camera preview, per-utterance frame upload and "look now", live assistant text + sentence-chunked TTS playback, temporary voice switching, mic/camera/speak controls, call timer/status, recording indicator and private recording downloads.
+- Vision understanding follows the called agent's effective Nexus LLM config (user override or provider default), injects frame understanding + workspace frame path into the agent prompt, and degrades with a warning when the model cannot view images.
+- Voice Models settings page now visible to all users: personal TTS/STT API configuration (OpenAI-compatible, encrypted keys, personal > admin global > built-in priority), TTS provider/voice, recording toggle, default mic/camera; admin section for global TTS/STT APIs, realtime limits/policy, model directory/proxy/Python path/CosyVoice repo dir.
+- Local voice runtime: managed Python venv dependency install, model download/delete for Faster Whisper base/small/medium, SenseVoice and CosyVoice2 via ModelScope with HuggingFace fallback and proxy, persistent local workers, ASR/TTS test endpoints, and per-call adaptive WebM/MP4 recording (camera + mixed mic/TTS audio, private to initiator, default off).
+- Integration test `tests/phase25.integration.test.mjs` covering personal STT/TTS APIs, HTTP fallback, WebSocket, vision injection, recording, session lock, group calls and barge-in interruption.
+
 ## [1.6.12] - 2026-12-23
 
 ### Changed
@@ -348,6 +359,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.0]: https://github.com/lisheng76/nexus/releases/tag/v1.7.0
 [1.6.12]: https://github.com/lisheng76/nexus/releases/tag/v1.6.12
 [1.6.11]: https://github.com/lisheng76/nexus/releases/tag/v1.6.11
 [1.6.10]: https://github.com/lisheng76/nexus/releases/tag/v1.6.10
