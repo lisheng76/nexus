@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.14] - 2026-12-23
+
+### Fixed
+- Edge TTS connectivity resets on servers: added Baidu Translate TTS HTTPS fallback (chunked for long text, MP3 output) when all Edge TTS attempts fail; voice replies no longer fail during network resets.
+- Skip EMPTY_SPEECH fragments silently in realtime TTS and skip punctuation-only trailing buffers instead of showing TTS_FAILED warnings.
+
 ## [1.7.13] - 2026-12-23
 
 ### Fixed
@@ -449,6 +455,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.14]: https://github.com/lisheng76/nexus/releases/tag/v1.7.14
 [1.7.13]: https://github.com/lisheng76/nexus/releases/tag/v1.7.13
 [1.7.12]: https://github.com/lisheng76/nexus/releases/tag/v1.7.12
 [1.7.11]: https://github.com/lisheng76/nexus/releases/tag/v1.7.11

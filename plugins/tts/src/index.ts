@@ -931,7 +931,21 @@ export class TtsService extends Service {
       buffer = Buffer.from(await res.arrayBuffer());
       mime = (res.headers.get("content-type") || "audio/mpeg").split(";")[0] || "audio/mpeg";
     } else {
-      buffer = await this.synthesizeEdge(speechText, voice || cfg.edgeTts.defaultVoice);
+      try {
+        buffer = await this.synthesizeEdge(speechText, voice || cfg.edgeTts.defaultVoice);
+      } catch (edgeErr) {
+        // Some servers cannot reliably reach speech.platform.bing.com (connections reset). Fall back to a
+        // lightweight HTTPS TTS endpoint that works from mainland networks so replies are still voiced.
+        try {
+          buffer = await this.synthesizeBaiduFallback(speechText);
+        } catch (fallbackErr) {
+          throw new HttpError(
+            502,
+            "TTS_FAILED",
+            `${String((edgeErr as Error)?.message || edgeErr)}；备用语音合成失败：${String((fallbackErr as Error)?.message || fallbackErr)}`,
+          );
+        }
+      }
     }
     writeFileSync(actualCacheFile, buffer);
     return { buffer, mime, file: actualCacheFile };
@@ -1010,6 +1024,45 @@ export class TtsService extends Service {
       }
     }
     throw lastErr || new HttpError(502, "TTS_FAILED", "edge-tts produced no audio");
+  }
+
+  /** Fallback TTS when Edge TTS cannot connect: Baidu Translate TTS returns MP3 over plain HTTPS. */
+  private async synthesizeBaiduFallback(speechText: string): Promise<Buffer> {
+    const clean = String(speechText || "").replace(/\s+/g, " ").trim();
+    if (!clean) throw new HttpError(400, "EMPTY_SPEECH", "没有可朗读的文本");
+    const chunks: string[] = [];
+    let rest = clean;
+    while (rest.length > 120) {
+      let cut = -1;
+      for (let i = Math.min(rest.length - 1, 118); i >= 40; i--) {
+        if (/[，。！？、；：,.!?;:\s]/.test(rest[i])) { cut = i + 1; break; }
+      }
+      if (cut < 0) cut = 120;
+      const piece = rest.slice(0, cut).trim();
+      if (piece) chunks.push(piece);
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) chunks.push(rest);
+    const lan = /[\u3400-\u9fff]/.test(clean) ? "zh" : "en";
+    const parts: Buffer[] = [];
+    for (const text of chunks) {
+      const url = `https://fanyi.baidu.com/gettts?lan=${lan}&text=${encodeURIComponent(text)}&spd=5&source=web`;
+      const res = await fetch(url, {
+        headers: {
+          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36",
+          referer: "https://fanyi.baidu.com/",
+        },
+        signal: AbortSignal.timeout(20000),
+      });
+      const buf = Buffer.from(await res.arrayBuffer());
+      const ct = String(res.headers.get("content-type") || "").toLowerCase();
+      if (!res.ok || !ct.includes("audio") || buf.length < 200) {
+        throw new HttpError(502, "TTS_FAILED", `Baidu TTS HTTP ${res.status} (${ct || "unknown"}): ${buf.subarray(0, 160).toString("utf8")}`);
+      }
+      parts.push(buf);
+    }
+    if (!parts.length) throw new HttpError(502, "TTS_FAILED", "Baidu TTS produced no audio");
+    return Buffer.concat(parts);
   }
 
   /** Realtime-friendly TTS: tries the selected provider, then falls back to Edge TTS on failure. */

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.13-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.14-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.14 — 2026-12-23
+- Fixed "TTS failed" on servers where connections to `speech.platform.bing.com` are intermittently reset by peer: when all Edge TTS retries fail, automatically fall back to Baidu Translate TTS over HTTPS (returns MP3 directly, supports long text chunking) so replies stay voiced
+- Empty/punctuation-only fragments are skipped silently instead of showing "没有可朗读的文本" warnings
 
 ### v1.7.13 — 2026-12-23
 - Made barge-in during assistant replies more reliable:

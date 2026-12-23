@@ -1098,6 +1098,12 @@ export class RealtimeService extends Service {
           this.flushTts(state);
         } catch (e) {
           if (!state.aborted && epoch === state.ttsEpoch) {
+            if ((e as any)?.code === "EMPTY_SPEECH") {
+              // Nothing speakable in this fragment (punctuation/markdown only): skip it silently.
+              state.ttsBuffered.set(job.seq, { mime: "", buffer: Buffer.alloc(0) });
+              this.flushTts(state);
+              return;
+            }
             state.ttsBuffered.set(job.seq, { mime: "", buffer: Buffer.alloc(0) });
             this.emitCall(state.call.id, { type: "warning", turnId: state.turnId, code: "TTS_FAILED", message: `语音合成失败：${String((e as Error)?.message || e)}` });
             this.flushTts(state);
@@ -1215,7 +1221,7 @@ export class RealtimeService extends Service {
       const remaining = state.speakBuffer.trim();
       if (remaining) {
         state.speakBuffer = "";
-        this.enqueueSpeak(state, remaining);
+        if (/[\p{L}\p{N}]/u.test(remaining)) this.enqueueSpeak(state, remaining);
       }
     }
     if (!state.aborted) {
