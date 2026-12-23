@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.14-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.15-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.15 — 2026-12-23
+- 修复浏览器/代理异常断开连接时（如 TLS 握手或请求中途 reset）触发未捕获 `ECONNRESET` 导致网关进程崩溃、无法登录的问题
+  - HTTP/HTTPS 复用端口在原始 socket 接入时立即注册 error 处理，TLS/HTTP server 增加 clientError/tlsClientError 兜底，请求/响应流也忽略客户端中断错误
+- 8 号服务器改为守护循环启动，网关退出后自动重启，避免服务中断导致无法登录
 
 ### v1.7.14 — 2026-12-23
 - 修复服务器无法稳定连接 `speech.platform.bing.com`（连接被重置）导致“语音合成失败”的问题：Edge TTS 重试全部失败后自动回退到国内可访问的百度翻译 TTS（HTTPS 直接返回 MP3，支持长文本分段），回复语音不再中断

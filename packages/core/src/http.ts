@@ -194,6 +194,8 @@ export class HttpServer extends Service {
   async listen(): Promise<{ host: string; port: number }> {
     if (this.listening && this.server) return { host: this.host, port: this.port };
     const requestListener = (req: IncomingMessage, res: ServerResponse) => {
+      req.on("error", () => { /* client aborted */ });
+      res.on("error", () => { /* client went away mid-response */ });
       this.handle(req, res).catch((err) => {
         this.ctx.logger.error("Unhandled request error: %s", err?.stack || err);
         if (!res.headersSent) {
@@ -221,14 +223,26 @@ export class HttpServer extends Service {
     };
     const httpServer = createServer(requestListener);
     httpServer.on("upgrade", upgradeListener);
+    httpServer.on("clientError", (_err, socket) => {
+      try { socket.destroy(); } catch { /* ignore */ }
+    });
     const httpsServer = this.tls ? createHttpsServer({ key: this.tls.key, cert: this.tls.cert }, requestListener) : null;
     httpsServer?.on("upgrade", upgradeListener);
+    httpsServer?.on("clientError", (_err, socket) => {
+      try { socket.destroy(); } catch { /* ignore */ }
+    });
+    httpsServer?.on("tlsClientError", () => { /* ignore aborted TLS handshakes */ });
 
     let listenServer: Server | import("node:net").Server = httpServer;
     if (httpsServer) {
       // Multiplex plain HTTP and TLS on the configured port by peeking at the first byte.
       // 0x16 (TLS handshake record) goes to the HTTPS server, everything else to HTTP.
       listenServer = createNetServer({ pauseOnConnect: true }, (socket: Socket) => {
+        // Raw net sockets have no built-in error handler; an aborted browser/proxy connection would
+        // otherwise emit an unhandled ECONNRESET and crash the whole gateway process.
+        socket.on("error", () => {
+          try { socket.destroy(); } catch { /* ignore */ }
+        });
         const onReadable = () => {
           const first = socket.read(1);
           if (!first) {
