@@ -26,6 +26,8 @@ export interface AgentRunInput {
   history?: AgentHistoryMessage[];
   /** Optional workspace-relative files referenced by the trigger message to sync to remote agents. */
   syncFiles?: string[];
+  /** Stable key used by remote agents to isolate their workspace per chat session/group. */
+  workspaceId?: string;
   signal?: AbortSignal;
   onEvent: (event: AgentStreamEvent) => void;
 }

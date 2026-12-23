@@ -545,7 +545,7 @@ export class FederationService extends Service {
       rc.sendJson(200, { ok: true });
     });
     wrap("GET", "/api/v1/peer/fs/pull", async (rc, fromId) => {
-      rc.sendJson(200, await this.peerFsPull(fromId));
+      rc.sendJson(200, await this.peerFsPull(fromId, String(rc.query.get("workspaceId") || "")));
     });
     wrap("GET", "/api/v1/peer/users/search", (rc) => {
       const q = String(rc.query.get("q") || "").trim().toLowerCase();
@@ -1005,7 +1005,7 @@ export class FederationService extends Service {
     if (method === "GET" && p === "/api/v1/peer/providers") return this.peerProviders();
     if (method === "GET" && p === "/api/v1/peer/global-providers") return { providers: this.providers.listGlobalProviderSecrets() };
     if (method === "POST" && p === "/api/v1/peer/fs/push") { await this.peerFsPush(fromId, body); return { ok: true }; }
-    if (method === "GET" && p === "/api/v1/peer/fs/pull") return await this.peerFsPull(fromId);
+    if (method === "GET" && p === "/api/v1/peer/fs/pull") return await this.peerFsPull(fromId, String(url.searchParams.get("workspaceId") || ""));
     if (method === "GET" && p === "/api/v1/peer/users/search") {
       const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
       const rows = this.db.all<any>("SELECT * FROM users WHERE status = 'active' ORDER BY username LIMIT 200");
@@ -1277,7 +1277,8 @@ export class FederationService extends Service {
     if (this.isProxyAgent(agent)) return fail("不允许递归调用跨设备代理智能体");
     const actor = this.superadminUser();
     if (!actor) return fail("远程设备没有可用的超级管理员");
-    const cwd = this.federationWorkspaceDir(fromId);
+    const workspaceId = typeof body?.workspaceId === "string" ? body.workspaceId : "";
+    const cwd = this.federationWorkspaceDir(fromId, workspaceId);
     await mkdir(cwd, { recursive: true });
     const history = Array.isArray(body?.history) ? body.history.filter((h: any) => h && (h.role === "user" || h.role === "assistant") && typeof h.content === "string") : [];
     return await this.agents.run(agent, {
@@ -1291,8 +1292,9 @@ export class FederationService extends Service {
   }
 
   // ---------- Federation workspaces / file sync ----------
-  federationWorkspaceDir(deviceId: string): string {
-    return join(this.db.dataDir, "federation-workspaces", safeSegment(deviceId));
+  federationWorkspaceDir(deviceId: string, workspaceId = ""): string {
+    const base = join(this.db.dataDir, "federation-workspaces", safeSegment(deviceId));
+    return workspaceId ? join(base, safeSegment(workspaceId)) : base;
   }
   private async collectDirFiles(root: string, maxTotal = MAX_SYNC_TOTAL): Promise<Array<{ path: string; dataBase64: string }>> {
     const out: Array<{ path: string; dataBase64: string }> = [];
@@ -1319,7 +1321,8 @@ export class FederationService extends Service {
     return out;
   }
   private async peerFsPush(fromId: string, body: any): Promise<void> {
-    const root = this.federationWorkspaceDir(fromId);
+    const workspaceId = typeof body?.workspaceId === "string" ? body.workspaceId : "";
+    const root = this.federationWorkspaceDir(fromId, workspaceId);
     await mkdir(root, { recursive: true });
     const files = Array.isArray(body?.files) ? body.files : [];
     let total = 0;
@@ -1336,12 +1339,12 @@ export class FederationService extends Service {
       else await writeFile(abs, buf);
     }
   }
-  private async peerFsPull(fromId: string): Promise<{ files: Array<{ path: string; dataBase64: string }> }> {
-    const root = this.federationWorkspaceDir(fromId);
+  private async peerFsPull(fromId: string, workspaceId = ""): Promise<{ files: Array<{ path: string; dataBase64: string }> }> {
+    const root = this.federationWorkspaceDir(fromId, workspaceId);
     return { files: await this.collectDirFiles(root) };
   }
 
-  private async syncWorkspaceToRemote(dev: DeviceRow, localCwd: string, syncFiles?: string[]): Promise<Map<string, string>> {
+  private async syncWorkspaceToRemote(dev: DeviceRow, localCwd: string, syncFiles?: string[], workspaceId = ""): Promise<Map<string, string>> {
     const before = new Map<string, string>();
     if (!localCwd || !existsSync(localCwd)) return before;
     const allFiles = await this.collectDirFiles(localCwd);
@@ -1361,7 +1364,7 @@ export class FederationService extends Service {
     let batchChars = 0;
     const flush = async () => {
       if (!batch.length) return;
-      await this.callPeer(dev, "POST", "/api/v1/peer/fs/push", { files: batch });
+      await this.callPeer(dev, "POST", "/api/v1/peer/fs/push", { files: batch, workspaceId });
       batch = []; batchChars = 0;
     };
     for (const f of files) {
@@ -1383,9 +1386,10 @@ export class FederationService extends Service {
     await flush();
     return before;
   }
-  private async pullWorkspaceFromRemote(dev: DeviceRow, localCwd: string, before: Map<string, string>): Promise<void> {
+  private async pullWorkspaceFromRemote(dev: DeviceRow, localCwd: string, before: Map<string, string>, workspaceId = ""): Promise<void> {
     if (!localCwd) return;
-    const res = await this.callPeer(dev, "GET", "/api/v1/peer/fs/pull");
+    const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+    const res = await this.callPeer(dev, "GET", `/api/v1/peer/fs/pull${qs}`);
     const files = Array.isArray(res?.files) ? res.files : [];
     for (const f of files) {
       if (!f || typeof f.path !== "string" || typeof f.dataBase64 !== "string") continue;
@@ -1400,6 +1404,7 @@ export class FederationService extends Service {
       if (existsSync(abs)) {
         try {
           const currentHash = sha256Hex(await readFile(abs));
+          if (currentHash === hash) continue;
           if (currentHash !== hash && (beforeHash === undefined || currentHash !== beforeHash)) {
             targetAbs = `${abs}.conflict-${safeSegment(dev.id)}`;
           }
@@ -1410,56 +1415,23 @@ export class FederationService extends Service {
     }
   }
 
-  private remoteRunLocks = new Map<string, Promise<void>>();
-  private withRemoteRunLock<T>(key: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const prev = this.remoteRunLocks.get(key) || Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const tail = prev.catch(() => {}).then(() => gate);
-    this.remoteRunLocks.set(key, tail);
-    tail.then(() => { if (this.remoteRunLocks.get(key) === tail) this.remoteRunLocks.delete(key); });
-    const waitTurn = () => new Promise<void>((resolve, reject) => {
-      if (signal?.aborted) { reject(new Error("Aborted")); return; }
-      const onAbort = () => { signal?.removeEventListener("abort", onAbort); reject(new Error("Aborted")); };
-      signal?.addEventListener("abort", onAbort, { once: true });
-      prev.catch(() => {}).then(() => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      });
-    });
-    return (async () => {
-      try {
-        await waitTurn();
-        if (signal?.aborted) throw new Error("Aborted");
-        return await fn();
-      } finally {
-        release();
-      }
-    })();
-  }
-
   async runRemoteAgentById(deviceId: string, remoteAgentId: string, input: AgentRunInput, customInstruction = ""): Promise<AgentRunResult> {
     const dev = this.getDevice(deviceId);
     if (!dev) return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: `设备不存在：${deviceId}` };
     const runInput: AgentRunInput = customInstruction
       ? { ...input, prompt: `${input.prompt}\n\n[用户自定义指令]\n${customInstruction}` }
       : input;
-    const run = async (): Promise<AgentRunResult> => {
-      try {
-        const before = await this.syncWorkspaceToRemote(dev, runInput.cwd, runInput.syncFiles);
-        const result = await this.callPeerRun(dev, remoteAgentId, {
-          prompt: runInput.prompt,
-          nativeSessionId: runInput.nativeSessionId ?? null,
-          history: runInput.history || [],
-        }, runInput.onEvent, runInput.signal);
-        try { await this.pullWorkspaceFromRemote(dev, runInput.cwd, before); } catch { /* file pull failure should not hide answer */ }
-        return result;
-      } catch (e) {
-        return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: String((e as Error)?.message || e) };
-      }
-    };
+    const workspaceId = runInput.workspaceId || "default";
     try {
-      return await this.withRemoteRunLock(dev.id, run, input.signal);
+      const before = await this.syncWorkspaceToRemote(dev, runInput.cwd, runInput.syncFiles, workspaceId);
+      const result = await this.callPeerRun(dev, remoteAgentId, {
+        prompt: runInput.prompt,
+        nativeSessionId: runInput.nativeSessionId ?? null,
+        history: runInput.history || [],
+        workspaceId,
+      }, runInput.onEvent, runInput.signal);
+      try { await this.pullWorkspaceFromRemote(dev, runInput.cwd, before, workspaceId); } catch { /* file pull failure should not hide answer */ }
+      return result;
     } catch (e) {
       return {
         nativeSessionId: input.nativeSessionId || null, text: "", thinking: "",

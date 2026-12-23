@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.10-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,14 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.10 — 2026-12-23
+- 彻底解决智能体响应慢/长时间无回复：不再整段串行 Agent 执行，改为每个会话/群聊使用独立执行工作区，生成文件在会话内隔离检测后合并回用户工作区
+- 远程 Agent 工作区按会话隔离，不再按设备串行阻塞
+- 快照/文件扫描跳过 Python 虚拟环境（含自定义命名的 `.venv_*`）、`node_modules` 等依赖目录；文件哈希增加缓存，生成文件检测改用轻量元数据扫描
+- 聊天/群聊运行前同步工作区时对虚拟环境建立目录联接，保证脚本可用且不参与扫描
+- 服务重启自动将遗留的 streaming 消息标记为中断错误
+- 新增 `phase24` 响应速度与卡死会话隔离测试
 
 ### v1.6.9 — 2026-12-23
 - 修复同时运行的会话（单聊/群聊）生成图片或文件时互相串到对方回复的问题：同一用户共享工作区的 Agent 执行、生成文件检测、快照与回滚现在按工作区串行执行；远程 Agent 调用按目标设备串行，避免远程工作区交叉污染

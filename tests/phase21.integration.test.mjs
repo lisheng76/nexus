@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import http from "node:http";
@@ -11,6 +11,17 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isWindows = process.platform === "win32";
+async function writeWrapper(binDir, name, scriptPath) {
+  const wrapperPath = join(binDir, isWindows ? `${name}.cmd` : name);
+  if (isWindows) {
+    await writeFile(wrapperPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
+  } else {
+    await writeFile(wrapperPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, "utf8");
+    await chmod(wrapperPath, 0o755);
+  }
+  return wrapperPath;
+}
 
 async function freePort() {
   return await new Promise((resolvePort, reject) => {
@@ -47,7 +58,28 @@ test("CLI adapters use Nexus LLM providers: Claude proxy bridge + OpenCode confi
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
         if (auth !== "Bearer sk-test-key") { res.writeHead(401, { "content-type": "application/json" }); res.end(JSON.stringify({ error: { message: "bad key" } })); return; }
         const userMsg = [...(body.messages || [])].reverse().find((m) => m.role === "user")?.content || "";
+        const lastMsg = (body.messages || [])[(body.messages || []).length - 1] || {};
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        if (Array.isArray(body.tools) && body.tools.length && String(userMsg).includes("run-tool")) {
+          if (lastMsg.role === "tool") {
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `TOOL_OK:${lastMsg.content}` } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+          } else {
+            const seen = (body.tools || []).map((t) => t.function && t.function.name);
+            if (!seen.includes("Bash")) {
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "MISSING_TOOLS" }, finish_reason: "stop" }] })}\n\n`);
+            } else {
+              const firstArgs = '{"command":';
+              const secondArgs = '"echo hi"}';
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "Bash", arguments: firstArgs } }] } }] })}\n\n`);
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: secondArgs } }] } }] })}\n\n`);
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }] })}\n\n`);
+            }
+          }
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `OK:${body.model}:${userMsg}` } }] })}\n\n`);
         res.write("data: [DONE]\n\n");
         res.end();
@@ -129,8 +161,7 @@ process.stdin.on("end", async () => {
   console.log(JSON.stringify({ type: "result", is_error: false, result: out, session_id: sid }));
 });
 `, "utf8");
-  const claudeCmd = join(binDir, "fake-claude.cmd");
-  await writeFile(claudeCmd, `@echo off\r\n"${process.execPath}" "${claudeScript}" %*\r\n`, "utf8");
+  const claudeCmd = await writeWrapper(binDir, "fake-claude", claudeScript);
 
   // Fake OpenCode CLI: reads the injected OPENCODE_CONFIG_CONTENT custom provider and calls it directly.
   const ocScript = join(binDir, "fake-opencode.mjs");
@@ -163,8 +194,67 @@ process.stdin.on("end", async () => {
   console.log(JSON.stringify({ type: "text", part: { text: out } }));
 });
 `, "utf8");
-  const ocCmd = join(binDir, "fake-opencode.cmd");
-  await writeFile(ocCmd, `@echo off\r\n"${process.execPath}" "${ocScript}" %*\r\n`, "utf8");
+  const ocCmd = await writeWrapper(binDir, "fake-opencode", ocScript);
+
+  // Fake Claude Code CLI with a tool loop: verifies the Nexus bridge forwards tool definitions, parses tool_use, and returns tool_result.
+  const claudeToolsScript = join(binDir, "fake-claude-tools.mjs");
+  await writeFile(claudeToolsScript, `
+async function call(base, token, messages) {
+  const res = await fetch(base + "/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": token, "anthropic-version": "2023-06-01" },
+    body: JSON.stringify({
+      model: "claude", max_tokens: 256, stream: true, messages,
+      tools: [
+        { name: "Bash", description: "Run shell command", input_schema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } },
+        { name: "Read", description: "Read file", input_schema: { type: "object", properties: { path: { type: "string" } } } },
+      ],
+    }),
+  });
+  const raw = await res.text();
+  const blocks = [];
+  let stop = null;
+  for (const line of raw.split(/\\r?\\n/)) {
+    if (!line.startsWith("data: ")) continue;
+    let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+    if (ev.type === "content_block_start") blocks[ev.index] = { ...ev.content_block, partial: "" };
+    else if (ev.type === "content_block_delta" && blocks[ev.index]) {
+      if (ev.delta.type === "text_delta") blocks[ev.index].text = (blocks[ev.index].text || "") + ev.delta.text;
+      if (ev.delta.type === "input_json_delta") blocks[ev.index].partial += ev.delta.partial_json || "";
+    } else if (ev.type === "message_delta" && ev.delta) stop = ev.delta.stop_reason;
+  }
+  return { blocks: blocks.filter(Boolean), stop };
+}
+let prompt = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => prompt += c);
+process.stdin.on("end", async () => {
+  const base = process.env.ANTHROPIC_BASE_URL || "";
+  const token = process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || "";
+  const sid = "fake-claude-tools-session";
+  const first = await call(base, token, [{ role: "user", content: prompt.trim() }]);
+  const toolUse = first.blocks.find((b) => b.type === "tool_use");
+  console.log(JSON.stringify({ type: "system", subtype: "init", session_id: sid }));
+  if (toolUse && first.stop === "tool_use") {
+    const input = JSON.parse(toolUse.partial || "{}");
+    console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: toolUse.id, name: toolUse.name, input }] } }));
+    const output = input.command === "echo hi" ? "hi from tool" : "unexpected input";
+    const second = await call(base, token, [
+      { role: "user", content: prompt.trim() },
+      { role: "assistant", content: [{ type: "tool_use", id: toolUse.id, name: toolUse.name, input }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: toolUse.id, content: output }] },
+    ]);
+    const text = second.blocks.filter((b) => b.type === "text").map((b) => b.text || "").join("");
+    console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }));
+    console.log(JSON.stringify({ type: "result", is_error: false, result: text, session_id: sid }));
+  } else {
+    const text = first.blocks.filter((b) => b.type === "text").map((b) => b.text || "").join("");
+    console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "NO_TOOL:" + text }] } }));
+    console.log(JSON.stringify({ type: "result", is_error: false, result: text, session_id: sid }));
+  }
+});
+`, "utf8");
+  const claudeToolsCmd = await writeWrapper(binDir, "fake-claude-tools", claudeToolsScript);
 
   for (const [id, adapter, command] of [["fake-claude", "claude", claudeCmd], ["fake-opencode", "opencode", ocCmd]]) {
     const created = await api("POST", "/api/v1/admin/agents", {
@@ -186,5 +276,29 @@ process.stdin.on("end", async () => {
     const text = (msg.content || []).map((b) => b.text || "").join("");
     assert.equal(msg.status, "done", `${id} failed: ${msg.error || text}`);
     assert.ok(text.includes(`OK:mock-model:hello-${id}`), `${id} got: ${text}`);
+  }
+
+  // Claude bridge must forward tools, return tool_use, and accept the tool_result on the next round.
+  {
+    const id = "fake-claude-tools";
+    const created = await api("POST", "/api/v1/admin/agents", {
+      id, name: id, description: "", kind: "local", scope: "system",
+      config: { adapter: "claude", command: claudeToolsCmd, llmProviderId: providerId, llmModel: "mock-model" },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const chat = await api("POST", "/api/v1/chat/sessions", { agentId: id, title: "测试-tools" });
+    const sid = chat.data.session.id;
+    assert.equal((await api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "run-tool hello" })).status, 201);
+    let msg = null;
+    for (let i = 0; i < 80; i++) {
+      const d = (await api("GET", `/api/v1/chat/sessions/${sid}`)).data;
+      msg = d.messages.find((m) => m.role === "assistant" && m.status !== "streaming");
+      if (msg && msg.status !== "queued") break;
+      await sleep(150);
+    }
+    assert.ok(msg, "fake-claude-tools assistant message missing");
+    const text = (msg.content || []).map((b) => b.text || "").join("");
+    assert.equal(msg.status, "done", `fake-claude-tools failed: ${msg.error || text}`);
+    assert.ok(text.includes("TOOL_OK:hi from tool"), `tool bridge got: ${text}`);
   }
 });

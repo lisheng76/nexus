@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.10] - 2026-12-23
+
+### Fixed
+- Slow/long-waiting agent replies: removed the per-user whole-run workspace lock. Chat sessions and groups now execute in isolated per-session workspaces (mirroring the shared workspace, with virtualenv dirs linked), detect generated files locally, and merge changes back to the user workspace under a short lock. A hung or slow session can no longer block other sessions.
+- Remote federation agent calls now use a per-session workspace id instead of sharing one workspace per source device, removing device-wide serialization and cross-session file contamination.
+- Snapshot creation, restore and file scans now skip Python virtualenvs (detected by `pyvenv.cfg` or `.venv*`/`venv*` naming), `node_modules`, `.git`, caches and dependency dirs; file hashes are cached by path/size/mtime and generated-file detection uses lightweight metadata scans, cutting per-turn workspace overhead dramatically.
+- Startup marks leftover `streaming` chat/group messages as interrupted errors instead of leaving them pending forever.
+- Added `phase24` integration test covering fast replies in a virtualenv-heavy workspace and a hung session not blocking another session.
+
 ## [1.6.9] - 2026-12-23
 
 ### Fixed
@@ -326,6 +335,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.10]: https://github.com/lisheng76/nexus/releases/tag/v1.6.10
 [1.6.9]: https://github.com/lisheng76/nexus/releases/tag/v1.6.9
 [1.6.8]: https://github.com/lisheng76/nexus/releases/tag/v1.6.8
 [1.6.7]: https://github.com/lisheng76/nexus/releases/tag/v1.6.7

@@ -778,29 +778,112 @@ export class AgentsService extends Service {
     if (!prov) throw new HttpError(401, "UNAUTHORIZED", "Unknown agent LLM proxy token");
     const body = await rc.readJson();
     if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
-    const messages: Array<{ role: string; content: string }> = [];
-    const extractBlocks = (content: unknown): string => {
+
+    const extractText = (content: unknown): string => {
       if (typeof content === "string") return content;
       if (!Array.isArray(content)) return "";
       const parts: string[] = [];
       for (const block of content) {
         if (!isRecord(block)) continue;
         if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
-        else if (block.type === "tool_result" && block.content !== undefined) parts.push(extractBlocks(block.content));
+        else if (block.type === "tool_result" && block.content !== undefined) parts.push(extractText(block.content));
       }
       return parts.join("\n").trim();
     };
+
+    // Anthropic Messages -> OpenAI chat/completions, preserving tool definitions and tool call/result turns.
+    const messages: Array<Record<string, unknown>> = [];
     if (body.system !== undefined) {
-      const sys = extractBlocks(body.system);
+      const sys = extractText(body.system);
       if (sys) messages.push({ role: "system", content: sys });
     }
     for (const m of Array.isArray(body.messages) ? body.messages : []) {
       if (!isRecord(m)) continue;
-      const text = extractBlocks(m.content);
-      if (!text) continue;
-      messages.push({ role: m.role === "assistant" ? "assistant" : "user", content: text });
+      const role = m.role === "assistant" ? "assistant" : "user";
+      if (typeof m.content === "string") {
+        messages.push({ role, content: m.content });
+        continue;
+      }
+      if (!Array.isArray(m.content)) continue;
+      if (role === "assistant") {
+        const textParts: string[] = [];
+        const toolCalls: Array<Record<string, unknown>> = [];
+        for (const block of m.content) {
+          if (!isRecord(block)) continue;
+          if (block.type === "text" && typeof block.text === "string") {
+            textParts.push(block.text);
+          } else if (block.type === "tool_use") {
+            const name = typeof block.name === "string" ? block.name : "";
+            if (!name) continue;
+            const input = isRecord(block.input) || Array.isArray(block.input) ? block.input : {};
+            toolCalls.push({
+              id: typeof block.id === "string" && block.id ? block.id : newId("call"),
+              type: "function",
+              function: { name, arguments: JSON.stringify(input) },
+            });
+          }
+        }
+        const out: Record<string, unknown> = {
+          role: "assistant",
+          content: textParts.join("\n") || (toolCalls.length ? null : ""),
+        };
+        if (toolCalls.length) out.tool_calls = toolCalls;
+        messages.push(out);
+      } else {
+        const textParts: string[] = [];
+        for (const block of m.content) {
+          if (!isRecord(block)) continue;
+          if (block.type === "tool_result") {
+            let resultText = extractText(block.content);
+            if (!resultText) resultText = block.is_error ? "Tool execution failed with no output." : "";
+            messages.push({
+              role: "tool",
+              tool_call_id: typeof block.tool_use_id === "string" ? block.tool_use_id : "",
+              content: resultText,
+            });
+          } else if (block.type === "text" && typeof block.text === "string") {
+            textParts.push(block.text);
+          }
+        }
+        if (textParts.length) messages.push({ role: "user", content: textParts.join("\n") });
+      }
     }
     if (!messages.some((m) => m.role !== "system")) messages.push({ role: "user", content: "" });
+
+    const tools: Array<Record<string, unknown>> = [];
+    for (const t of Array.isArray(body.tools) ? body.tools : []) {
+      if (!isRecord(t)) continue;
+      const name = typeof t.name === "string" ? t.name.trim() : "";
+      if (!name) continue;
+      const parameters = isRecord(t.input_schema)
+        ? t.input_schema
+        : isRecord(t.parameters)
+          ? t.parameters
+          : { type: "object", properties: {} };
+      tools.push({
+        type: "function",
+        function: {
+          name,
+          description: typeof t.description === "string" ? t.description : "",
+          parameters,
+        },
+      });
+    }
+    let toolChoice: unknown;
+    if (tools.length && isRecord(body.tool_choice)) {
+      const tc = body.tool_choice;
+      if (tc.type === "auto") toolChoice = "auto";
+      else if (tc.type === "any") toolChoice = "required";
+      else if (tc.type === "none") toolChoice = "none";
+      else if (tc.type === "tool" && typeof tc.name === "string") toolChoice = { type: "function", function: { name: tc.name } };
+    }
+
+    const payload: Record<string, unknown> = { model: prov.model, messages, stream: body.stream !== false };
+    if (tools.length) {
+      payload.tools = tools;
+      if (toolChoice !== undefined) payload.tool_choice = toolChoice;
+    }
+
     const url = prov.baseUrl.endsWith("/chat/completions") ? prov.baseUrl : `${prov.baseUrl.replace(/\/+$/, "")}/chat/completions`;
     const wantStream = body.stream !== false;
     let upstream: Response;
@@ -808,7 +891,7 @@ export class AgentsService extends Service {
       upstream = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json", ...(prov.apiKey ? { authorization: `Bearer ${prov.apiKey}` } : {}) },
-        body: JSON.stringify({ model: prov.model, messages, stream: wantStream }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(300000),
       });
     } catch (e) {
@@ -820,35 +903,111 @@ export class AgentsService extends Service {
       rc.sendJson(upstream.status >= 400 ? upstream.status : 502, { type: "error", error: { type: "api_error", message: `HTTP ${upstream.status}: ${text.slice(0, 500)}` } });
       return;
     }
+
+    const mapStopReason = (reason: unknown, hasTools: boolean): string => {
+      if (hasTools || reason === "tool_calls" || reason === "function_call") return "tool_use";
+      if (reason === "length") return "max_tokens";
+      return "end_turn";
+    };
+
     if (!wantStream) {
       const data: any = await upstream.json().catch(() => null);
-      const text = String(data?.choices?.[0]?.message?.content || "");
+      if (!data) {
+        rc.sendJson(502, { type: "error", error: { type: "api_error", message: "Invalid upstream JSON" } });
+        return;
+      }
+      const choice = data?.choices?.[0] || {};
+      const msg = choice.message || {};
+      const content: Array<Record<string, unknown>> = [];
+      const txt = typeof msg.content === "string" ? msg.content : "";
+      if (txt) content.push({ type: "text", text: txt });
+      const rawToolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+      let toolCount = 0;
+      for (const tc of rawToolCalls) {
+        if (!isRecord(tc)) continue;
+        const fn = isRecord(tc.function) ? tc.function : {};
+        const name = typeof fn.name === "string" ? fn.name : "";
+        if (!name) continue;
+        let input: Record<string, unknown> = {};
+        if (typeof fn.arguments === "string" && fn.arguments.trim()) {
+          try {
+            const parsed = JSON.parse(fn.arguments);
+            if (isRecord(parsed)) input = parsed;
+          } catch { input = {}; }
+        } else if (isRecord(fn.arguments)) {
+          input = fn.arguments;
+        }
+        content.push({
+          type: "tool_use",
+          id: typeof tc.id === "string" && tc.id ? tc.id : newId("toolu"),
+          name,
+          input,
+        });
+        toolCount++;
+      }
+      if (!content.length) content.push({ type: "text", text: "" });
+      const usage = isRecord(data.usage)
+        ? { input_tokens: Number(data.usage.prompt_tokens || 0) || 0, output_tokens: Number(data.usage.completion_tokens || 0) || 0 }
+        : { input_tokens: 0, output_tokens: Math.max(1, Math.ceil(txt.length / 4)) };
       rc.sendJson(200, {
         id: newId("msg"), type: "message", role: "assistant", model: prov.model,
-        content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null,
-        usage: { input_tokens: 0, output_tokens: Math.max(1, Math.ceil(text.length / 4)) },
+        content, stop_reason: mapStopReason(choice.finish_reason, toolCount > 0),
+        stop_sequence: null, usage,
       });
       return;
     }
+
     rc.res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
     const send = (event: string, data: unknown) => { try { rc.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ } };
     send("message_start", {
       type: "message_start",
       message: { id: newId("msg"), type: "message", role: "assistant", model: prov.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } },
     });
-    send("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+    let nextBlockIndex = 0;
+    let textBlockIndex: number | null = null;
     let fullText = "";
+    let finishReason: unknown = null;
+    let outputTokens = 0;
+    let streamError = "";
+    const toolCalls = new Map<number, { id: string; name: string; args: string }>();
     const parseLine = (line: string) => {
       if (!line.startsWith("data:")) return;
       const data = line.slice(5).trim();
       if (!data || data === "[DONE]") return;
       let ev: any;
       try { ev = JSON.parse(data); } catch { return; }
-      for (const choice of ev.choices || []) {
-        const t = choice?.delta?.content ?? choice?.message?.content;
+      if (ev.error) {
+        streamError = typeof ev.error === "string" ? ev.error : String(ev.error.message || JSON.stringify(ev.error));
+        return;
+      }
+      if (isRecord(ev.usage)) {
+        const ot = Number(ev.usage.completion_tokens);
+        if (Number.isFinite(ot)) outputTokens = ot;
+      }
+      for (const choice of Array.isArray(ev.choices) ? ev.choices : []) {
+        if (!isRecord(choice)) continue;
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+        const delta = isRecord(choice.delta) ? choice.delta : (isRecord(choice.message) ? choice.message : {});
+        const t = delta.content;
         if (typeof t === "string" && t) {
+          if (textBlockIndex === null) {
+            textBlockIndex = nextBlockIndex++;
+            send("content_block_start", { type: "content_block_start", index: textBlockIndex, content_block: { type: "text", text: "" } });
+          }
           fullText += t;
-          send("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: t } });
+          send("content_block_delta", { type: "content_block_delta", index: textBlockIndex, delta: { type: "text_delta", text: t } });
+        }
+        const chunks = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
+        for (const tc of chunks) {
+          if (!isRecord(tc)) continue;
+          const idx = typeof tc.index === "number" ? tc.index : toolCalls.size;
+          let acc = toolCalls.get(idx);
+          if (!acc) { acc = { id: "", name: "", args: "" }; toolCalls.set(idx, acc); }
+          if (typeof tc.id === "string" && tc.id) acc.id = tc.id;
+          const fn = isRecord(tc.function) ? tc.function : {};
+          if (typeof fn.name === "string" && fn.name) acc.name += fn.name;
+          if (typeof fn.arguments === "string") acc.args += fn.arguments;
+          else if (isRecord(fn.arguments)) acc.args += JSON.stringify(fn.arguments);
         }
       }
     };
@@ -871,8 +1030,36 @@ export class AgentsService extends Service {
         if (buf.trim()) parseLine(buf);
       }
     } catch { /* stream closed */ }
-    send("content_block_stop", { type: "content_block_stop", index: 0 });
-    send("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: Math.max(1, Math.ceil(fullText.length / 4)) } });
+
+    if (textBlockIndex !== null) {
+      send("content_block_stop", { type: "content_block_stop", index: textBlockIndex });
+    }
+    const orderedCalls = Array.from(toolCalls.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map((entry) => entry[1])
+      .filter((tc) => tc.name);
+    for (const tc of orderedCalls) {
+      const index = nextBlockIndex++;
+      send("content_block_start", {
+        type: "content_block_start", index,
+        content_block: { type: "tool_use", id: tc.id || newId("toolu"), name: tc.name, input: {} },
+      });
+      send("content_block_delta", {
+        type: "content_block_delta", index,
+        delta: { type: "input_json_delta", partial_json: tc.args.trim() || "{}" },
+      });
+      send("content_block_stop", { type: "content_block_stop", index });
+    }
+    if (streamError) {
+      send("error", { type: "error", error: { type: "api_error", message: streamError } });
+      rc.res.end();
+      return;
+    }
+    send("message_delta", {
+      type: "message_delta",
+      delta: { stop_reason: mapStopReason(finishReason, orderedCalls.length > 0), stop_sequence: null },
+      usage: { output_tokens: outputTokens || Math.max(1, Math.ceil(fullText.length / 4)) },
+    });
     send("message_stop", { type: "message_stop" });
     rc.res.end();
   }

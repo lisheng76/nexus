@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.6.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.10-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.6.10 — 2026-12-23
+- Fixed slow agent responses and long no-reply waits: removed whole-run workspace serialization; each chat session/group now runs in an isolated execution workspace and merges generated files back to the user workspace
+- Remote agent workspaces are isolated per session instead of serialized per device
+- Snapshot/file scans skip Python virtualenvs (including custom `.venv_*` names), `node_modules`, and similar dependency dirs; added hash caching and switched generated-file detection to fast metadata scans
+- Session workspace mirroring links virtualenv directories via junctions so scripts keep working without scanning them
+- Streaming messages left by a restart are marked as interrupted errors
+- Added `phase24` test for fast replies and hung-session isolation
 
 ### v1.6.9 — 2026-12-23
 - Fixed concurrent chat/group sessions leaking generated images/files into each other's replies: agent runs, generated-file scans, snapshots and rollbacks for a shared user workspace are now serialized; remote agent calls are serialized per target device to avoid remote workspace cross-contamination

@@ -176,6 +176,9 @@ export class ChatService extends Service {
   constructor(ctx: Context) {
     super(ctx, "chat");
     const http = ctx.http as HttpServer;
+    try {
+      this.db.run("UPDATE chat_messages SET status = 'error', error = COALESCE(error, '服务重启，执行已中断') WHERE status = 'streaming'");
+    } catch { /* ignore */ }
 
     http.get("/api/v1/chat/sessions", async (rc) => {
       const user = await this.requireUser(rc);
@@ -279,6 +282,7 @@ export class ChatService extends Service {
       const session = this.getSessionForUser(rc.params.id, user.id);
       this.abortRun(session.id);
       this.db.run("DELETE FROM chat_sessions WHERE id = ? AND user_id = ?", session.id, user.id);
+      void this.files.removeSessionWorkspace(user.id, session.id).catch(() => {});
       rc.sendNoContent();
     });
 
@@ -784,7 +788,7 @@ export class ChatService extends Service {
       const blocks = parseBlocks(userMsg?.content_json);
       const history = this.buildHistory(sessionId, userMessageId);
       const stateRow = this.db.get<any>("SELECT native_session_id FROM chat_agent_state WHERE session_id = ? AND agent_id = ?", sessionId, agentId);
-      const nativeSessionId = stateRow?.native_session_id ?? null;
+      let nativeSessionId = stateRow?.native_session_id ?? null;
 
       this.db.run(
         "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, run_id, created_at) VALUES (?, ?, ?, 'assistant', '[]', 'streaming', ?, ?, ?)",
@@ -829,30 +833,35 @@ export class ChatService extends Service {
         .filter((b): b is Extract<ContentBlock, { type: "file" }> => b.type === "file" && typeof b.path === "string" && !!b.path)
         .map((b) => b.path);
 
-      const runInWorkspace = async () => {
-        try {
-          const snap = await this.files.createSnapshot(user.id, `before ${assistantId}`);
-          snapshotId = snap.id;
-          this.db.run("UPDATE chat_messages SET snapshot_id = ? WHERE id = ?", snapshotId, assistantId);
-        } catch {
-          /* snapshot failure should not block chat */
-        }
+      const runInSessionWorkspace = async () => {
+        const prep = await this.files.withWorkspaceLock(user.id, async () => {
+          const ws = await this.files.ensureSessionWorkspace(user.id, sessionId);
+          if (ws.created && nativeSessionId) {
+            nativeSessionId = null;
+            this.db.run("DELETE FROM chat_agent_state WHERE session_id = ? AND agent_id = ?", sessionId, agentId);
+          }
+          try {
+            const snap = await this.files.createSnapshot(user.id, `before ${assistantId}`);
+            snapshotId = snap.id;
+            this.db.run("UPDATE chat_messages SET snapshot_id = ? WHERE id = ?", snapshotId, assistantId);
+          } catch {
+            /* snapshot failure should not block chat */
+          }
+          const baseline = await this.files.scanWorkspaceStateByRoot(ws.root);
+          const prompt = await this.buildPrompt(user.id, blocks);
+          return { root: ws.root, baseline, prompt };
+        }, controller.signal);
 
-        let beforeRunFiles: Map<string, string> | null = null;
-        try {
-          beforeRunFiles = new Map((await this.files.scanWorkspaceFiles(user.id)).map((f) => [f.path, f.hash]));
-        } catch { /* optional generated-file detection */ }
-
-        const prompt = await this.buildPrompt(user.id, blocks);
         const result = await this.agents.run(agent, {
-          prompt,
-          cwd: this.files.workspaceRoot(user.id),
+          prompt: prep.prompt,
+          cwd: prep.root,
           userId: user.id,
           nativeSessionId,
           history,
           syncFiles,
           signal: controller.signal,
           onEvent,
+          workspaceId: sessionId,
         });
 
         if (result.nativeSessionId) {
@@ -862,22 +871,21 @@ export class ChatService extends Service {
           );
         }
         const generated: ContentBlock[] = [];
-        if (beforeRunFiles) {
-          try {
-            const afterRunFiles = await this.files.scanWorkspaceFiles(user.id);
-            for (const f of afterRunFiles) {
-              if (beforeRunFiles.get(f.path) === f.hash) continue;
+        try {
+          await this.files.withWorkspaceLock(user.id, async () => {
+            const merge = await this.files.mergeSessionWorkspace(user.id, sessionId, prep.baseline);
+            for (const rel of merge.changed) {
               try {
-                const info = await this.files.workspaceFileInfo(user.id, f.path);
+                const info = await this.files.workspaceFileInfo(user.id, rel);
                 generated.push({ type: "file", id: `ws:${info.path}`, name: info.name, mime: info.mime, size: info.size, path: info.path });
               } catch { /* file vanished */ }
             }
-          } catch { /* ignore generated file detection errors */ }
-        }
+          });
+        } catch { /* ignore generated file merge errors */ }
         return { result, generated };
       };
 
-      const { result, generated } = await this.files.withWorkspaceLock(user.id, runInWorkspace, controller.signal);
+      const { result, generated } = await runInSessionWorkspace();
       const content: ContentBlock[] = [];
       if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });
       if (result.text) content.push({ type: "text", text: result.text });

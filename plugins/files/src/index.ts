@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
@@ -20,6 +20,25 @@ interface AuthLike {
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
 const SNAPSHOT_SKIP_DIRS = new Set([".git", "node_modules", ".nexus", "__pycache__", ".venv", "venv"]);
+const ENV_DIR_RE = /^\.?venv([-_.].*)?$/i;
+const IS_WINDOWS = process.platform === "win32";
+
+function isSkippedDir(dirAbs: string, name: string): boolean {
+  if (SNAPSHOT_SKIP_DIRS.has(name) || ENV_DIR_RE.test(name)) return true;
+  try {
+    return existsSync(join(dirAbs, name, "pyvenv.cfg"));
+  } catch {
+    return false;
+  }
+}
+
+function safeSegment(value: string): string {
+  return String(value || "unknown").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 160) || "unknown";
+}
+
+function statFingerprint(st: { size: number; mtimeMs: number }): string {
+  return `${st.size}:${Math.trunc(st.mtimeMs)}`;
+}
 const MIME: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
@@ -221,8 +240,176 @@ export class FilesService extends Service {
     })();
   }
 
+  private hashCache = new Map<string, { size: number; mtimeMs: number; hash: string }>();
+
   workspaceRoot(userId: string): string {
     return this.db.workspaceDir(userId);
+  }
+
+  sessionWorkspaceRoot(userId: string, key: string): string {
+    return join(this.db.dataDir, "session-workspaces", safeSegment(userId), safeSegment(key));
+  }
+
+  private async removeTreeSafe(abs: string): Promise<void> {
+    const st = await lstat(abs).catch(() => null);
+    if (!st) return;
+    if (st.isSymbolicLink()) { await unlink(abs).catch(() => {}); return; }
+    if (st.isDirectory()) {
+      const entries = await readdir(abs).catch(() => []);
+      for (const ent of entries) await this.removeTreeSafe(join(abs, ent));
+      await rm(abs, { recursive: false, force: true }).catch(() => {});
+      return;
+    }
+    await rm(abs, { force: true }).catch(() => {});
+  }
+
+  async removeSessionWorkspace(userId: string, key: string): Promise<void> {
+    await this.removeTreeSafe(this.sessionWorkspaceRoot(userId, key));
+  }
+
+  /**
+   * Prepare a per-session execution workspace. User workspace files are mirrored (copied for
+   * normal files, linked for dependency dirs like virtualenvs) so agents keep seeing the shared
+   * workspace while new generated files stay isolated per session until merged.
+   */
+  async ensureSessionWorkspace(userId: string, key: string): Promise<{ root: string; created: boolean }> {
+    const src = resolve(this.workspaceRoot(userId));
+    const dst = resolve(this.sessionWorkspaceRoot(userId, key));
+    const created = !existsSync(dst);
+    await mkdir(dst, { recursive: true });
+    const expectedFiles = new Set<string>();
+    const expectedDirs = new Set<string>();
+    const mirror = async (srcDir: string, dstDir: string, relDir: string): Promise<void> => {
+      let entries: any[] = [];
+      try { entries = await readdir(srcDir, { withFileTypes: true }); } catch { return; }
+      for (const ent of entries) {
+        if (ent.isSymbolicLink()) continue;
+        const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        const srcAbs = join(srcDir, ent.name);
+        const dstAbs = join(dstDir, ent.name);
+        if (ent.isDirectory()) {
+          expectedDirs.add(rel);
+          if (isSkippedDir(srcDir, ent.name)) {
+            if (!existsSync(dstAbs)) {
+              await mkdir(dirname(dstAbs), { recursive: true }).catch(() => {});
+              try { await symlink(srcAbs, dstAbs, IS_WINDOWS ? "junction" : "dir"); } catch { /* ignore */ }
+            }
+            continue;
+          }
+          await mkdir(dstAbs, { recursive: true });
+          await mirror(srcAbs, dstAbs, rel);
+        } else if (ent.isFile()) {
+          expectedFiles.add(rel);
+          try {
+            const s = await stat(srcAbs);
+            const d = await stat(dstAbs).catch(() => null);
+            if (!d || d.size !== s.size || Math.trunc(d.mtimeMs) !== Math.trunc(s.mtimeMs)) {
+              await mkdir(dirname(dstAbs), { recursive: true });
+              await copyFile(srcAbs, dstAbs);
+              await utimes(dstAbs, s.atime, s.mtime).catch(() => {});
+            }
+          } catch { /* ignore sync errors */ }
+        }
+      }
+    };
+    await mirror(src, dst, "");
+    const prune = async (dirAbs: string, relDir: string): Promise<void> => {
+      let entries: any[] = [];
+      try { entries = await readdir(dirAbs, { withFileTypes: true }); } catch { return; }
+      for (const ent of entries) {
+        const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        const abs = join(dirAbs, ent.name);
+        const lst = await lstat(abs).catch(() => null);
+        if (!lst) continue;
+        if (lst.isSymbolicLink()) {
+          if (!expectedDirs.has(rel)) await unlink(abs).catch(() => {});
+          continue;
+        }
+        if (lst.isDirectory()) {
+          if (!expectedDirs.has(rel)) {
+            await this.removeTreeSafe(abs);
+          } else {
+            await prune(abs, rel);
+            const remain = await readdir(abs).catch(() => ["x"]);
+            if (!remain.length) await rm(abs, { recursive: false, force: true }).catch(() => {});
+          }
+          continue;
+        }
+        if (!expectedFiles.has(rel)) await rm(abs, { force: true }).catch(() => {});
+      }
+    };
+    await prune(dst, "");
+    return { root: dst, created };
+  }
+
+  /** Fast metadata scan (size + mtime) of a workspace root; skips dependency/virtualenv dirs. */
+  async scanWorkspaceStateByRoot(root: string): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const walk = async (dirAbs: string, relDir: string): Promise<void> => {
+      let entries: any[] = [];
+      try { entries = await readdir(dirAbs, { withFileTypes: true }); } catch { return; }
+      for (const ent of entries) {
+        if (ent.isSymbolicLink()) continue;
+        const abs = join(dirAbs, ent.name);
+        const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) {
+          if (isSkippedDir(dirAbs, ent.name)) continue;
+          await walk(abs, rel);
+        } else if (ent.isFile()) {
+          const st = await stat(abs).catch(() => null);
+          if (!st || st.size > 64 * 1024 * 1024) continue;
+          out.set(rel, statFingerprint(st));
+        }
+      }
+    };
+    await walk(root, "");
+    return out;
+  }
+
+  async scanWorkspaceStateByUser(userId: string): Promise<Map<string, string>> {
+    return await this.scanWorkspaceStateByRoot(resolve(this.workspaceRoot(userId)));
+  }
+
+  /** Merge files created/changed in a session workspace back into the user's shared workspace. */
+  async mergeSessionWorkspace(userId: string, key: string, baseline: Map<string, string>): Promise<{ changed: string[]; deleted: string[] }> {
+    const sessionRoot = resolve(this.sessionWorkspaceRoot(userId, key));
+    const userRoot = resolve(this.workspaceRoot(userId));
+    const current = await this.scanWorkspaceStateByRoot(sessionRoot);
+    const changed: string[] = [];
+    for (const [rel, fp] of current) {
+      if (baseline.get(rel) === fp) continue;
+      const srcAbs = resolve(sessionRoot, rel.split("/").join(sep));
+      const dstAbs = resolve(userRoot, rel.split("/").join(sep));
+      if (!(srcAbs === sessionRoot || srcAbs.startsWith(sessionRoot + sep))) continue;
+      if (!(dstAbs === userRoot || dstAbs.startsWith(userRoot + sep))) continue;
+      try {
+        const srcStat = await stat(srcAbs);
+        const dstStat = await stat(dstAbs).catch(() => null);
+        if (!dstStat || dstStat.size !== srcStat.size || Math.trunc(dstStat.mtimeMs) !== Math.trunc(srcStat.mtimeMs)) {
+          await mkdir(dirname(dstAbs), { recursive: true });
+          await copyFile(srcAbs, dstAbs);
+        }
+        const finalStat = await stat(dstAbs);
+        await utimes(srcAbs, finalStat.atime, finalStat.mtime).catch(() => {});
+        changed.push(rel);
+      } catch { /* ignore merge errors */ }
+    }
+    const deleted: string[] = [];
+    for (const [rel, fp] of baseline) {
+      if (current.has(rel)) continue;
+      const dstAbs = resolve(userRoot, rel.split("/").join(sep));
+      if (!(dstAbs === userRoot || dstAbs.startsWith(userRoot + sep))) continue;
+      try {
+        const st = await stat(dstAbs).catch(() => null);
+        if (st && statFingerprint(st) === fp) {
+          await rm(dstAbs, { force: true });
+          deleted.push(rel);
+        }
+      } catch { /* ignore */ }
+    }
+    changed.sort();
+    deleted.sort();
+    return { changed, deleted };
   }
 
   async resolveSafe(userId: string, rel: string): Promise<string> {
@@ -256,6 +443,8 @@ export class FilesService extends Service {
     const out: FileEntry[] = [];
     for (const ent of dirEntries) {
       if (ent.name === ".nexus") continue;
+      if (ent.isSymbolicLink()) continue;
+      if (ent.isDirectory() && isSkippedDir(abs, ent.name)) continue;
       const childRel = rel ? `${rel}/${ent.name}` : ent.name;
       let info;
       try {
@@ -309,8 +498,9 @@ export class FilesService extends Service {
     const walk = async (dirAbs: string, relDir: string): Promise<void> => {
       const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
       for (const ent of entries) {
+        if (ent.isSymbolicLink()) continue;
         if (ent.isDirectory()) {
-          if (SNAPSHOT_SKIP_DIRS.has(ent.name)) continue;
+          if (isSkippedDir(dirAbs, ent.name)) continue;
           await walk(join(dirAbs, ent.name), relDir ? `${relDir}/${ent.name}` : ent.name);
         } else if (ent.isFile()) {
           const abs = join(dirAbs, ent.name);
@@ -318,11 +508,20 @@ export class FilesService extends Service {
           const st = await stat(abs).catch(() => null);
           if (!st) continue;
           if (st.size > 64 * 1024 * 1024) continue;
-          const buf = await readFile(abs);
-          const hash = createHash("sha256").update(buf).digest("hex");
+          let hash: string;
+          const cached = this.hashCache.get(abs);
+          if (cached && cached.size === st.size && Math.trunc(cached.mtimeMs) === Math.trunc(st.mtimeMs)) {
+            hash = cached.hash;
+          } else {
+            const buf = await readFile(abs);
+            hash = createHash("sha256").update(buf).digest("hex");
+            this.hashCache.set(abs, { size: st.size, mtimeMs: st.mtimeMs, hash });
+          }
           const objPath = join(objectsDir, hash);
-          const exists = await stat(objPath).then((s) => s.isFile()).catch(() => false);
-          if (!exists) await writeFile(objPath, buf);
+          if (!existsSync(objPath)) {
+            const buf = await readFile(abs).catch(() => null);
+            if (buf) await writeFile(objPath, buf);
+          }
           files.push({ path: rel, hash, size: st.size, mode: st.mode & 0o777 });
           totalBytes += st.size;
         }
@@ -376,8 +575,9 @@ export class FilesService extends Service {
     const walk = async (dirAbs: string, relDir: string): Promise<void> => {
       const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
       for (const ent of entries) {
+        if (ent.isSymbolicLink()) continue;
         if (ent.isDirectory()) {
-          if (ent.name === ".nexus" || SNAPSHOT_SKIP_DIRS.has(ent.name)) continue;
+          if (isSkippedDir(dirAbs, ent.name)) continue;
           await walk(join(dirAbs, ent.name), relDir ? `${relDir}/${ent.name}` : ent.name);
         } else if (ent.isFile()) {
           const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
@@ -400,8 +600,9 @@ export class FilesService extends Service {
     const walk = async (dirAbs: string, relDir: string): Promise<void> => {
       const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
       for (const ent of entries) {
+        if (ent.isSymbolicLink()) continue;
         if (ent.isDirectory()) {
-          if (SNAPSHOT_SKIP_DIRS.has(ent.name)) continue;
+          if (isSkippedDir(dirAbs, ent.name)) continue;
           await walk(join(dirAbs, ent.name), relDir ? `${relDir}/${ent.name}` : ent.name);
         } else if (ent.isFile()) {
           const abs = join(dirAbs, ent.name);
@@ -409,8 +610,15 @@ export class FilesService extends Service {
           const st = await stat(abs).catch(() => null);
           if (!st) continue;
           if (st.size > 64 * 1024 * 1024) continue;
-          const buf = await readFile(abs);
-          const hash = createHash("sha256").update(buf).digest("hex");
+          let hash: string;
+          const cached = this.hashCache.get(abs);
+          if (cached && cached.size === st.size && Math.trunc(cached.mtimeMs) === Math.trunc(st.mtimeMs)) {
+            hash = cached.hash;
+          } else {
+            const buf = await readFile(abs);
+            hash = createHash("sha256").update(buf).digest("hex");
+            this.hashCache.set(abs, { size: st.size, mtimeMs: st.mtimeMs, hash });
+          }
           files.push({ path: rel, hash, size: st.size, mode: st.mode & 0o777 });
         }
       }
@@ -445,16 +653,20 @@ export class FilesService extends Service {
     const rows = this.db.all<any>("SELECT * FROM workspace_snapshot_files WHERE snapshot_id = ?", snapshotId);
     const wanted = new Set(rows.map((r) => String(r.path)));
     const root = resolve(this.workspaceRoot(userId));
+    for (const k of this.hashCache.keys()) {
+      if (k === root || k.startsWith(root + sep)) this.hashCache.delete(k);
+    }
     const objectsDir = join(this.db.dataDir, "snapshots", userId, "objects");
     let removed = 0;
     let restored = 0;
     const prune = async (dirAbs: string, relDir: string): Promise<void> => {
       const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
       for (const ent of entries) {
-        if (SNAPSHOT_SKIP_DIRS.has(ent.name)) continue;
+        if (ent.isSymbolicLink()) continue;
         const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
         const abs = join(dirAbs, ent.name);
         if (ent.isDirectory()) {
+          if (isSkippedDir(dirAbs, ent.name)) continue;
           await prune(abs, rel);
         } else if (ent.isFile() && !wanted.has(rel)) {
           await rm(abs, { force: true });
