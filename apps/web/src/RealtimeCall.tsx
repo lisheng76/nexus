@@ -1068,10 +1068,10 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         speechFramesRef.current++;
         lastSpeechRef.current = now;
         const strongVoice = rms > effectiveThreshold * 1.35 && voiceRatio >= 0.3 && flatness <= 0.8;
-        const needed = replying ? (strongVoice ? 1 : 2) : 3;
+        const needed = replying ? (strongVoice ? 1 : 2) : (echoRecent ? 6 : 3);
         if (speechFramesRef.current >= needed && !utteranceActiveRef.current) {
           const audioEchoActive = (replying || echoRecent) && (audioPlayingRef.current || outRms > 0.003 || maxOut > 0.01);
-          const needProbe = audioEchoActive && echoCalibratedRef.current && (MOBILE_CLIENT || echoFactorRef.current > 0.04);
+          const needProbe = audioEchoActive && (MOBILE_CLIENT || echoFactorRef.current > 0.04);
           if (needProbe) {
             bargeProbeRef.current = { startedAt: now, baseRms: rms, baseOut: Math.max(0.004, maxOut), dropFrames: 0 };
             setOutputGainLevel(0.02, true);
