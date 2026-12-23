@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.13] - 2026-12-23
+
+### Fixed
+- More reliable barge-in: lower adaptive threshold and relaxed spectral gate during replies; audible/silence detection aligned with onset sensitivity so quiet speech is not cut off; `audioPlayingRef` no longer clears between queued chunks; `turn_end`/`status idle` keep stage `speaking` while audio remains; barge marks all active/playing/queued turn ids ignored.
+- Model directories with a non-empty `._____temp`/`.nexus-download` temp folder are reported as not downloaded.
+
 ## [1.7.12] - 2026-12-23
 
 ### Changed
@@ -443,6 +449,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.13]: https://github.com/lisheng76/nexus/releases/tag/v1.7.13
 [1.7.12]: https://github.com/lisheng76/nexus/releases/tag/v1.7.12
 [1.7.11]: https://github.com/lisheng76/nexus/releases/tag/v1.7.11
 [1.7.10]: https://github.com/lisheng76/nexus/releases/tag/v1.7.10

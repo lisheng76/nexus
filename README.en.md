@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.12-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.13-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.13 — 2026-12-23
+- Made barge-in during assistant replies more reliable:
+  - Lower adaptive onset threshold and relaxed spectral gate while replying so quiet/AEC-attenuated human voice triggers reliably
+  - End-of-speech "audible" detection now uses the same sensitivity as onset detection, preventing quiet speech from being cut off as silence
+  - Fixed `audioPlayingRef` clearing between queued audio chunks and `turn_end`/`status idle` marking the stage idle while audio was still playing (which caused missed barge triggers)
+  - Barge-in now marks all active/playing/queued turn ids as ignored, preventing stale audio from leaking back
+- Local model downloads with non-empty temp folders are treated as incomplete
 
 ### v1.7.12 — 2026-12-23
 - Reworked barge-in during assistant replies:

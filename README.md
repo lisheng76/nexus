@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.12-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.13-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,14 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.13 — 2026-12-23
+- 提升语音回复过程中打断的稳定性与成功率：
+  - 回复期间的人声起音阈值进一步降低并自适应环境噪声，频谱门限放宽，安静/被回声消除衰减的人声也能触发打断
+  - 录音“有效人声”判定与起音判定使用同一灵敏度，避免小声人声被误判为静音而提前截断新语音
+  - 修复队列切换间隙 `audioPlayingRef` 提前清零、以及 `turn_end`/`status idle` 在音频仍播放时把阶段误设为空闲导致漏触发打断的问题
+  - 打断时记录所有正在播放/排队/活动轮次 ID 为忽略，彻底防止旧回复残留音频回灌
+- 同步修复本地模型下载中断时半成品被误判已下载（存在非空临时下载目录视为未完成）
 
 ### v1.7.12 — 2026-12-23
 - 重做回复过程中的实时打断（barge-in）：

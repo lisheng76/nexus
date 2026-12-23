@@ -333,7 +333,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         try { src.disconnect(); } catch { /* ignore */ }
         if (playingSourceRef.current === src) playingSourceRef.current = null;
         if (playingTurnRef.current === item.turnId) playingTurnRef.current = "";
-        if (epoch === playbackEpochRef.current) audioPlayingRef.current = false;
+        if (epoch === playbackEpochRef.current && playbackQueueRef.current.length === 0) audioPlayingRef.current = false;
       }
     } finally {
       playbackRunningRef.current = false;
@@ -555,8 +555,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     if (activeTurnRef.current || oldAudioActive) {
       // Immediate local barge-in: as soon as spectral VAD identifies human voice, drop the old playback,
       // ignore any late audio chunks from the old turn, and tell the server to abort its run right away.
-      const oldTurnId = activeTurnRef.current;
-      if (oldTurnId) ignoredTurnsRef.current.add(oldTurnId);
+      const oldIds = new Set<string>();
+      if (activeTurnRef.current) oldIds.add(activeTurnRef.current);
+      if (playingTurnRef.current) oldIds.add(playingTurnRef.current);
+      for (const item of playbackQueueRef.current) oldIds.add(item.turnId);
+      for (const id of oldIds) ignoredTurnsRef.current.add(id);
       bargeSentRef.current = true;
       stopPlayback();
       setOutputDuck(false);
@@ -607,8 +610,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
     if (type === "status") {
       const stageNext = String(ev.stage || "");
-      if (stageNext === "idle") { activeTurnRef.current = ""; setStageBoth("idle"); }
-      else if (stageNext) setStageBoth(stageNext);
+      if (stageNext === "idle") {
+        activeTurnRef.current = "";
+        const stillAudio = audioPlayingRef.current || playbackQueueRef.current.length > 0 || !!playingSourceRef.current;
+        setStageBoth(stillAudio ? "speaking" : "idle");
+      } else if (stageNext) setStageBoth(stageNext);
       return;
     }
     if (type === "transcript") {
@@ -628,7 +634,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const id = String(ev.turnId || "");
       updateTurn(id, { assistantText: String(ev.text || ""), status: String(ev.status || "done"), error: ev.error ? String(ev.error) : undefined });
       if (activeTurnRef.current === id) activeTurnRef.current = "";
-      setStageBoth("idle");
+      const stillAudio = audioPlayingRef.current || playbackQueueRef.current.length > 0 || !!playingSourceRef.current;
+      setStageBoth(stillAudio ? "speaking" : "idle");
       return;
     }
     if (type === "audio") {
@@ -851,7 +858,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     outputGain.gain.value = 1;
     outputGain.connect(ctx.destination);
     outputGainRef.current = outputGain;
-    noiseFloorRef.current = 0;
+    noiseFloorRef.current = 0.001;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     analyser.smoothingTimeConstant = 0.12;
@@ -938,23 +945,29 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const flatness = arithmetic > 0 ? Math.exp(logSum / Math.max(1, voiceBins)) / arithmetic : 1;
       const playing = audioPlayingRef.current || stageRef.current === "speaking";
       const replying = !!activeTurnRef.current || audioPlayingRef.current || playing;
-      // While the assistant is speaking/thinking, keep the noise floor frozen so playback echo or the
-      // assistant voice cannot raise the threshold and block the user from barging in.
-      const baseThreshold = Math.max(replying ? 0.012 : 0.016, noiseFloorRef.current * (replying ? 1.6 : 2.0));
+      // Sensitive while the assistant is replying: keep the noise floor frozen so playback echo / the
+      // assistant voice cannot raise the threshold, and use a low absolute floor so quiet human voice
+      // still barges in reliably (especially with AEC-attenuated microphones).
+      const nf = noiseFloorRef.current;
+      const baseThreshold = replying
+        ? Math.max(0.0045, nf * 1.35 + 0.0015)
+        : Math.max(0.007, nf * 1.7 + 0.0025);
       const voiceShape = replying
-        ? (voiceRatio >= 0.25 && flatness <= 0.85)
-        : (voiceRatio >= 0.35 && flatness <= 0.72);
+        ? (voiceRatio >= 0.15 && flatness <= 0.95)
+        : (voiceRatio >= 0.3 && flatness <= 0.75);
       const candidate = rms > baseThreshold && voiceShape;
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        const strongVoice = rms > baseThreshold * 1.5 && voiceRatio >= 0.35 && flatness <= 0.7;
+        const strongVoice = rms > baseThreshold * 1.35 && voiceRatio >= 0.3 && flatness <= 0.8;
         const needed = replying ? (strongVoice ? 1 : 2) : 3;
         if (speechFramesRef.current >= needed && !utteranceActiveRef.current) startUtterance();
       } else {
         speechFramesRef.current = 0;
         if (utteranceActiveRef.current) {
-          const audible = rms > Math.max(0.01, noiseFloorRef.current * 1.4) * (playing ? 1.3 : 1);
+          // Use the same sensitivity as onset detection; otherwise quiet speech would be treated as silence
+          // and the utterance would be cut off before the user finishes speaking.
+          const audible = rms > Math.max(0.004, nf * 1.2 + 0.001) * (playing ? 1.15 : 1);
           if (audible) lastSpeechRef.current = now;
           const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
           const silenceMs = replyingNow ? 300 : (cameraOnRef.current ? 500 : 320);
