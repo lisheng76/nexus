@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.2 — 2026-12-23
+- 修复 TTS 配置 Base URL 已包含 `/audio/speech` 时重复拼接导致 404 的问题：读取/保存及合成请求均自动规范化 Base URL；默认 TTS 方案按全局默认供应商生效（默认 Edge TTS），实时通话合成失败时自动降级到 Edge TTS，确保语音稳定可用
+- 提高语音回复速度：文本分块在逗号/短句处更早触发 TTS，非流式 Agent 回复也按短句切分合成；关闭视频后进入“语音通话模式”，停止视频采集与画面理解，缩短静音判定时间（约 0.55s）并精简通话界面
+- 实时通话新增“切换摄像头”按钮，支持移动端前后置摄像头切换及多摄像头设备轮换；前置画面镜像、后置画面正常显示
 
 ### v1.7.1 — 2026-12-23
 - 网关默认在同一监听端口复用 HTTP 与 HTTPS：自动生成包含本机 IP/主机名的自签证书（`<data>/tls`），无需额外端口或反向代理即可用 `https://<当前访问地址>:<NEXUS_PORT>/` 访问；也支持通过 `NEXUS_TLS_CERT` / `NEXUS_TLS_KEY` 配置正式证书，`NEXUS_TLS_DISABLED=1` 可关闭

@@ -158,16 +158,18 @@ function rejectUpgrade(socket: any, status: number, text: string): void {
 }
 
 function findSpeakSplit(buf: string): number {
-  const min = 2;
   for (let i = 0; i < buf.length; i++) {
     const ch = buf[i];
-    if (i + 1 >= min && /[。！？!?；;\n]/.test(ch)) return i;
+    if (i + 1 >= 2 && /[。！？!?；;\n]/.test(ch)) return i;
   }
-  if (buf.length >= 80) {
-    for (let i = Math.min(buf.length - 1, 180); i >= 30; i--) {
+  for (let i = 0; i < buf.length; i++) {
+    if (i + 1 >= 4 && /[，,、]/.test(buf[i])) return i;
+  }
+  if (buf.length >= 48) {
+    for (let i = Math.min(buf.length - 1, 140); i >= 20; i--) {
       if (/[，,、\s]/.test(buf[i])) return i;
     }
-    return Math.min(buf.length - 1, 160);
+    return Math.min(buf.length - 1, 80);
   }
   return -1;
 }
@@ -983,7 +985,7 @@ export class RealtimeService extends Service {
       try {
         const call = this.getCallRow(state.call.id);
         if (!call || call.status !== "active") return;
-        const audio = await this.tts.synthesize(state.user.id, text, call.voice_provider, call.voice_id);
+        const audio = await this.tts.synthesizeReliable(state.user.id, text, call.voice_provider, call.voice_id);
         if (state.aborted) return;
         this.emitCall(call.id, { type: "audio", turnId: state.turnId, seq, mime: audio.mime, data: audio.buffer.toString("base64") });
       } catch (e) {
@@ -1046,12 +1048,12 @@ export class RealtimeService extends Service {
     if (!state.finalText && state.assistantText) state.finalText = state.assistantText;
     const status = state.aborted ? "aborted" : (state.finalStatus || (state.error ? "error" : "done"));
     if (!state.aborted && status === "done") {
+      if (!state.sawTextDelta && state.finalText) this.appendSpeak(state, state.finalText);
       const remaining = state.speakBuffer.trim();
       if (remaining) {
         state.speakBuffer = "";
         this.enqueueSpeak(state, remaining);
       }
-      if (!state.sawTextDelta && state.finalText) this.enqueueSpeak(state, state.finalText);
     }
     if (!state.aborted) {
       try { await state.ttsChain; } catch { /* ignore */ }

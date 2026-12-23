@@ -134,6 +134,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const [muted, setMuted] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraAvailable, setCameraAvailable] = useState(true);
+  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
+  const facingModeRef = useRef<"user" | "environment">("user");
   const [speakMuted, setSpeakMuted] = useState(false);
   const [recordingActive, setRecordingActive] = useState(false);
   const [recordingStopped, setRecordingStopped] = useState(false);
@@ -736,6 +738,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     micStreamRef.current = new MediaStream(audioTracks);
     if (videoTracks.length) {
       videoTrackRef.current = videoTracks[0];
+      const fm = String((videoTracks[0].getSettings?.() as any)?.facingMode || "");
+      if (fm === "environment") { facingModeRef.current = "environment"; setFacingMode("environment"); }
+      else { facingModeRef.current = "user"; setFacingMode("user"); }
       cameraOnRef.current = true;
       setCameraOn(true);
     } else {
@@ -785,7 +790,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         if (speechFramesRef.current >= 2 && !utteranceActiveRef.current) startUtterance();
       } else {
         speechFramesRef.current = 0;
-        if (utteranceActiveRef.current && now - lastSpeechRef.current > 900) finishUtterance();
+        const silenceMs = cameraOnRef.current ? 900 : 550;
+        if (utteranceActiveRef.current && now - lastSpeechRef.current > silenceMs) finishUtterance();
       }
       if (utteranceActiveRef.current && now - utteranceStartRef.current > 30000) finishUtterance();
     }, 80);
@@ -916,6 +922,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     const c = callRef.current;
     if (!c || endedRef.current) return;
     setError("");
+    audioCtxRef.current?.resume().catch(() => {});
     try {
       if (cameraOn) {
         if (recRef.current && recRef.current.state !== "inactive") await stopRecSegment(true);
@@ -934,6 +941,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         const camId = vcfg?.personal?.prefs?.cameraId || "";
         const constraints: MediaTrackConstraints = { width: { ideal: 640 }, height: { ideal: 480 } };
         if (camId) constraints.deviceId = { exact: camId };
+        else constraints.facingMode = { ideal: facingModeRef.current };
         let stream: MediaStream;
         try {
           stream = await navigator.mediaDevices.getUserMedia({ video: constraints });
@@ -944,6 +952,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         if (!track) throw new Error("未获取到摄像头画面");
         if (recRef.current && recRef.current.state !== "inactive") await stopRecSegment(true);
         videoTrackRef.current = track;
+        const fm = String((track.getSettings?.() as any)?.facingMode || "");
+        if (fm === "environment") { facingModeRef.current = "environment"; setFacingMode("environment"); }
+        else if (fm === "user") { facingModeRef.current = "user"; setFacingMode("user"); }
         cameraOnRef.current = true;
         setCameraOn(true);
         setCameraAvailable(true);
@@ -954,6 +965,55 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         if (recEnabledRef.current && !recStoppedRef.current) {
           window.setTimeout(() => startRecSegment(), 100);
         }
+      }
+    } catch (e) {
+      setError(errMessage(e));
+    }
+  }
+
+  async function switchCamera() {
+    const c = callRef.current;
+    if (!c || endedRef.current || !cameraOn) return;
+    setError("");
+    audioCtxRef.current?.resume().catch(() => {});
+    const next: "user" | "environment" = facingModeRef.current === "user" ? "environment" : "user";
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("当前环境无法使用摄像头");
+      if (recRef.current && recRef.current.state !== "inactive") await stopRecSegment(true);
+      const constraints: MediaTrackConstraints = { width: { ideal: 640 }, height: { ideal: 480 } };
+      let stream: MediaStream | null = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { ...constraints, facingMode: { exact: next } } });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { ...constraints, facingMode: { ideal: next } } });
+        } catch { /* fallback to cycling devices */ }
+      }
+      if (!stream) {
+        const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+        if (devices.length > 1) {
+          const curId = String((videoTrackRef.current?.getSettings?.() as any)?.deviceId || "");
+          const idx = devices.findIndex((d) => d.deviceId === curId);
+          const target = devices[(idx + 1) % devices.length];
+          stream = await navigator.mediaDevices.getUserMedia({ video: { ...constraints, deviceId: { exact: target.deviceId } } });
+        }
+      }
+      if (!stream) throw new Error("未找到可切换的摄像头");
+      const track = stream.getVideoTracks()[0];
+      if (!track) throw new Error("未获取到摄像头画面");
+      const old = videoTrackRef.current;
+      videoTrackRef.current = track;
+      try { old?.stop(); } catch { /* ignore */ }
+      const fm = String((track.getSettings?.() as any)?.facingMode || "");
+      const resolved: "user" | "environment" = fm === "environment" ? "environment" : fm === "user" ? "user" : next;
+      facingModeRef.current = resolved;
+      setFacingMode(resolved);
+      if (videoRef.current) {
+        videoRef.current.srcObject = new MediaStream([track]);
+        void videoRef.current.play().catch(() => {});
+      }
+      if (recEnabledRef.current && !recStoppedRef.current) {
+        window.setTimeout(() => startRecSegment(), 100);
       }
     } catch (e) {
       setError(errMessage(e));
@@ -1036,11 +1096,12 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
 
   return (
     <div className="call-overlay" role="dialog" aria-label="实时通话">
-      <section className="call-panel">
+      <section className={`call-panel${!cameraOn ? " voice-mode" : ""}`}>
         <header className="call-header">
           <div className="call-title">
             <b>实时通话 · {displayAgent}</b>
             <span className={`badge ${transport === "http" ? "warn" : ""}`}>{transportLabel}</span>
+            {initialized && !cameraOn && !ended && <span className="tag">语音模式</span>}
             {recordingActive && <span className="badge error">● 录制中</span>}
           </div>
           <div className="call-header-right">
@@ -1062,27 +1123,37 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         )}
         {warnings.map((w, i) => <div className="banner warn" key={`${i}:${w}`}>{w}</div>)}
 
-        <div className="call-stage">
-          <video ref={videoRef} className={`call-video${cameraOn ? "" : " hidden"}`} autoPlay muted playsInline />
-          {!cameraOn && (
-            <div className="call-video-placeholder">
-              <div>{ended ? "通话已结束" : initialized ? "摄像头已关闭" : "正在准备麦克风与摄像头…"}</div>
-              {!ended && <div className="muted small">{stageLabel(stage, listening)}</div>}
+        {cameraOn ? (
+          <div className="call-stage">
+            <video ref={videoRef} className={`call-video${facingMode === "user" ? " mirrored" : ""}`} autoPlay muted playsInline />
+            {!ended && (
+              <div className="call-stage-overlay">
+                <span className={`call-listen-dot${listening ? " active" : ""}`} />
+                <span>{listening ? "正在聆听，说话结束后自动发送" : statusText}</span>
+                <div className="call-level" title="输入音量"><span style={{ width: `${Math.min(100, Math.round(audioLevel * 100))}%` }} /></div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className={`call-stage call-voice-stage${ended ? " ended" : ""}`}>
+            <div className="call-voice-mode-info">
+              <span className="call-voice-icon" aria-hidden="true">🎙</span>
+              <div className="call-voice-text">
+                <b>{ended ? "通话已结束" : initialized ? "语音通话模式" : "正在准备麦克风…"}</b>
+                {!ended && <div className="muted small">{listening ? "正在聆听，说话结束后自动发送" : statusText}</div>}
+              </div>
+              {!ended && (
+                <div className="call-level" title="输入音量"><span style={{ width: `${Math.min(100, Math.round(audioLevel * 100))}%` }} /></div>
+              )}
             </div>
-          )}
-          {!ended && (
-            <div className="call-stage-overlay">
-              <span className={`call-listen-dot${listening ? " active" : ""}`} />
-              <span>{listening ? "正在聆听，说话结束后自动发送" : statusText}</span>
-              <div className="call-level" title="输入音量"><span style={{ width: `${Math.min(100, Math.round(audioLevel * 100))}%` }} /></div>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {!ended && (
           <div className="call-controls">
             <button type="button" className={muted ? "active" : ""} onClick={() => void toggleMic()}>{muted ? "取消静音" : "静音麦克风"}</button>
-            <button type="button" className={cameraOn ? "active" : ""} onClick={() => void toggleCamera()} disabled={!cameraOn && !cameraAvailable && false}>{cameraOn ? "关闭摄像头" : "开启摄像头"}</button>
+            <button type="button" className={cameraOn ? "active" : ""} onClick={() => void toggleCamera()}>{cameraOn ? "关闭摄像头" : "开启摄像头"}</button>
+            <button type="button" onClick={() => void switchCamera()} disabled={!cameraOn} title="切换前置/后置摄像头">切换摄像头</button>
             <button type="button" className={speakMuted ? "active" : ""} onClick={toggleSpeakMuted}>{speakMuted ? "恢复播报" : "停止播报"}</button>
             <button type="button" onClick={() => void lookNow()} disabled={!cameraOn}>看当前画面</button>
             <label className="call-voice-select">音色

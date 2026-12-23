@@ -111,6 +111,14 @@ function mimeExt(mime: string): string {
   return "webm";
 }
 
+function normalizeSpeechBase(baseUrl: string): string {
+  return String(baseUrl || "").trim().replace(/\/+$/, "").replace(/\/audio\/speech$/i, "");
+}
+
+function normalizeTranscriptionBase(baseUrl: string): string {
+  return String(baseUrl || "").trim().replace(/\/+$/, "").replace(/\/audio\/transcriptions$/i, "");
+}
+
 async function readRawBody(req: any, limit = 12 * 1024 * 1024): Promise<Buffer> {
   return await new Promise<Buffer>((resolveBody, rejectBody) => {
     const chunks: Buffer[] = [];
@@ -373,7 +381,7 @@ export class TtsService extends Service {
           }
           if (parsed.openai && typeof parsed.openai === "object") {
             if (typeof parsed.openai.enabled === "boolean") out.openai.enabled = parsed.openai.enabled;
-            if (typeof parsed.openai.baseUrl === "string") out.openai.baseUrl = parsed.openai.baseUrl;
+            if (typeof parsed.openai.baseUrl === "string") out.openai.baseUrl = normalizeSpeechBase(parsed.openai.baseUrl);
             if (typeof parsed.openai.apiKeyEncrypted === "string") out.openai.apiKeyEncrypted = parsed.openai.apiKeyEncrypted;
             if (typeof parsed.openai.model === "string" && parsed.openai.model) out.openai.model = parsed.openai.model;
             if (typeof parsed.openai.voice === "string" && parsed.openai.voice) out.openai.voice = parsed.openai.voice;
@@ -405,7 +413,7 @@ export class TtsService extends Service {
     }
     if (isRecord(patch.openai)) {
       if (typeof patch.openai.enabled === "boolean") cfg.openai.enabled = patch.openai.enabled;
-      if (typeof patch.openai.baseUrl === "string") cfg.openai.baseUrl = patch.openai.baseUrl.trim().replace(/\/+$/, "");
+      if (typeof patch.openai.baseUrl === "string") cfg.openai.baseUrl = normalizeSpeechBase(patch.openai.baseUrl);
       if (typeof patch.openai.model === "string" && patch.openai.model.trim()) cfg.openai.model = patch.openai.model.trim();
       if (typeof patch.openai.voice === "string" && patch.openai.voice.trim()) cfg.openai.voice = patch.openai.voice.trim();
       if (typeof patch.openai.apiKey === "string") {
@@ -673,8 +681,10 @@ export class TtsService extends Service {
       return { provider: "personal-tts", voice: data.tts.voice || prefs.ttsVoice };
     }
     const cfg = this.getConfig();
-    if (cfg.openai.enabled && cfg.openai.baseUrl) return { provider: "openai-tts", voice: prefs.ttsVoice || cfg.openai.voice };
-    return { provider: cfg.defaultProvider === "openai-tts" && cfg.openai.enabled ? "openai-tts" : "edge-tts", voice: prefs.ttsVoice || cfg.edgeTts.defaultVoice };
+    if (cfg.defaultProvider === "openai-tts" && cfg.openai.enabled && cfg.openai.baseUrl) {
+      return { provider: "openai-tts", voice: prefs.ttsVoice || cfg.openai.voice };
+    }
+    return { provider: "edge-tts", voice: prefs.ttsVoice || cfg.edgeTts.defaultVoice };
   }
 
   resolveTtsChoice(userId: string, requestedProvider = "", requestedVoice = ""): { provider: string; voice: string } {
@@ -743,7 +753,7 @@ export class TtsService extends Service {
   private async transcribeHttp(cfg: VoiceApiConfig, audio: Buffer, mime: string, language: string, timeoutMs: number): Promise<string> {
     if (!cfg.baseUrl) throw new HttpError(400, "STT_NOT_CONFIGURED", "语音转文字 API 未配置 Base URL");
     const key = cfg.apiKeyEncrypted ? decryptSecret(cfg.apiKeyEncrypted, this.masterKey) : "";
-    const base = cfg.baseUrl.replace(/\/+$/, "");
+    const base = normalizeTranscriptionBase(cfg.baseUrl);
     const form = new FormData();
     const ext = mimeExt(mime);
     form.append("file", new Blob([new Uint8Array(audio)], { type: mime || "audio/webm" }), `audio.${ext}`);
@@ -837,7 +847,7 @@ export class TtsService extends Service {
       const data = this.getUserVoiceData(userId);
       const api = data.tts;
       const key = api.apiKeyEncrypted ? decryptSecret(api.apiKeyEncrypted, this.masterKey) : "";
-      const baseUrl = api.baseUrl.replace(/\/+$/, "");
+      const baseUrl = normalizeSpeechBase(api.baseUrl);
       const res = await fetch(`${baseUrl}/audio/speech`, {
         method: "POST",
         headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
@@ -862,8 +872,8 @@ export class TtsService extends Service {
       actualCacheFile = join(this.cacheDir, `${hash}.wav`);
     } else if (provider === "openai-tts") {
       const key = cfg.openai.apiKeyEncrypted ? decryptSecret(cfg.openai.apiKeyEncrypted, this.masterKey) : "";
-      const baseUrl = cfg.openai.baseUrl || "https://api.openai.com/v1";
-      const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/audio/speech`, {
+      const baseUrl = normalizeSpeechBase(cfg.openai.baseUrl) || "https://api.openai.com/v1";
+      const res = await fetch(`${baseUrl}/audio/speech`, {
         method: "POST",
         headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify({ model: cfg.openai.model, input: speechText, voice, response_format: "mp3" }),
@@ -908,6 +918,22 @@ export class TtsService extends Service {
     }
     writeFileSync(actualCacheFile, buffer);
     return { buffer, mime, file: actualCacheFile };
+  }
+
+  /** Realtime-friendly TTS: tries the selected provider, then falls back to Edge TTS on failure. */
+  async synthesizeReliable(userId: string, text: string, providerRaw: string, voiceRaw: string): Promise<{ buffer: Buffer; mime: string; file: string }> {
+    try {
+      return await this.synthesize(userId, text, providerRaw, voiceRaw);
+    } catch (e) {
+      const choice = this.resolveTtsChoice(userId, providerRaw, voiceRaw);
+      if (choice.provider === "edge-tts") throw e;
+      const cfg = this.getConfig();
+      try {
+        return await this.synthesize(userId, text, "edge-tts", cfg.edgeTts.defaultVoice);
+      } catch {
+        throw e;
+      }
+    }
   }
 }
 

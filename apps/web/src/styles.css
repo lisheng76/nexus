@@ -643,8 +643,16 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .call-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 0.9rem; flex-wrap: wrap; }
 .call-header-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .call-stage { position: relative; width: 100%; background: #0c1119; aspect-ratio: 16 / 9; max-height: 42dvh; display: grid; place-items: center; overflow: hidden; flex-shrink: 0; }
-.call-video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); background: #000; }
+.call-video { width: 100%; height: 100%; object-fit: cover; background: #000; }
+.call-video.mirrored { transform: scaleX(-1); }
 .call-video.hidden { display: none; }
+.call-voice-stage { aspect-ratio: auto; min-height: 82px; max-height: none; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, var(--panel2)), var(--panel2)); border-bottom: 1px solid var(--border); }
+.call-voice-stage.ended { min-height: 64px; }
+.call-voice-mode-info { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; color: var(--text); }
+.call-voice-icon { display: inline-grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 18%, var(--panel)); font-size: 1.2rem; flex-shrink: 0; }
+.call-voice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.call-voice-text b { font-size: 0.9rem; }
+.call-voice-mode-info .call-level { margin-left: auto; width: 120px; background: color-mix(in srgb, var(--text) 14%, transparent); }
 .call-video-placeholder { color: #dfe7f3; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 0.86rem; padding: 16px; text-align: center; }
 .call-video-placeholder .muted { color: #9fb0c7; }
 .call-stage-overlay { position: absolute; left: 10px; right: 10px; bottom: 10px; background: rgba(0, 0, 0, 0.58); color: #fff; border-radius: 8px; padding: 5px 9px; display: flex; align-items: center; gap: 8px; font-size: 0.76rem; }

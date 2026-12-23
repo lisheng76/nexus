@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.2 — 2026-12-23
+- Fixed OpenAI-compatible TTS 404 when the configured Base URL already ends with `/audio/speech` by normalizing Base URLs on read/save/request; auto TTS selection now respects the configured default provider (Edge TTS by default), and realtime TTS falls back to Edge TTS on failure so voice remains available
+- Faster voice replies: TTS chunking now starts earlier at commas/short phrases and splits non-streaming agent replies into short chunks; turning the camera off switches to "Voice Mode", stopping video capture/vision, shortening silence detection to ~0.55s and compacting the call UI
+- Added a "Switch Camera" button in realtime calls for front/rear camera switching on mobile and cycling multiple cameras on desktop; front camera preview is mirrored while rear preview is not
 
 ### v1.7.1 — 2026-12-23
 - Gateway now multiplexes HTTP and HTTPS on the same listening port by default: auto-generates a self-signed certificate in `<data>/tls` with SANs for localhost and current machine IPs/hostname, so `https://<current host>:<NEXUS_PORT>/` works without an extra port or reverse proxy; custom certificates can be supplied via `NEXUS_TLS_CERT`/`NEXUS_TLS_KEY` and `NEXUS_TLS_DISABLED=1` disables HTTPS

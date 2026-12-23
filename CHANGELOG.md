@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.2] - 2026-12-23
+
+### Fixed
+- TTS 404 (`OpenAI TTS HTTP 404: {"detail":"Not Found"}`) when a provider Base URL already included `/audio/speech`: Base URLs are now normalized when read/saved and before `/audio/speech` or `/audio/transcriptions` requests. Auto TTS selection now respects `defaultProvider` (Edge TTS by default) instead of letting an enabled global OpenAI TTS override it, and realtime calls fall back to Edge TTS if the selected TTS provider fails.
+- Faster voice responses: realtime TTS chunks at commas/short phrases so the first audio starts earlier, and non-streaming agent replies are split into short chunks before synthesis. Turning the camera off enters Voice Mode: video capture/frame uploads/vision calls stop, VAD silence threshold drops to ~550ms, and the call panel switches to a compact voice layout.
+- Added a "切换摄像头" (Switch Camera) button to the realtime call controls for front/rear camera switching on mobile and cycling multiple cameras on desktop; front camera preview is mirrored and rear preview is not.
+
 ## [1.7.1] - 2026-12-23
 
 ### Fixed
@@ -366,6 +373,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.2]: https://github.com/lisheng76/nexus/releases/tag/v1.7.2
 [1.7.1]: https://github.com/lisheng76/nexus/releases/tag/v1.7.1
 [1.7.0]: https://github.com/lisheng76/nexus/releases/tag/v1.7.0
 [1.6.12]: https://github.com/lisheng76/nexus/releases/tag/v1.6.12

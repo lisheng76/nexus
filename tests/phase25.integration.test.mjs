@@ -256,6 +256,16 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.ok(voiceCfg.data.models.some((m) => m.id === "faster-whisper-small"));
   assert.ok(voiceCfg.data.models.some((m) => m.id === "sensevoice-small"));
   assert.ok(voiceCfg.data.models.some((m) => m.id === "cosyvoice2-0.5b"));
+  assert.equal(voiceCfg.data.effective.tts.provider, "edge-tts");
+  // Base URLs entered with a full /audio/speech suffix are normalized instead of producing doubled paths.
+  const normTts = await admin.api("PUT", "/api/v1/admin/tts", {
+    defaultProvider: "edge-tts",
+    openai: { enabled: true, baseUrl: `${mockBase}/audio/speech`, model: "tts-1", voice: "alloy", apiKey: "sk-global" },
+  });
+  assert.equal(normTts.status, 200, JSON.stringify(normTts.data));
+  assert.equal(normTts.data.config.openai.baseUrl, mockBase);
+  const globalSynth = await admin.api("POST", "/api/v1/tts/synthesize", { text: "global tts path test", provider: "openai-tts" });
+  assert.equal(globalSynth.status, 200, JSON.stringify(globalSynth.data));
   const pref = await admin.api("PUT", "/api/v1/voice/preferences", {
     ttsProvider: "personal-tts",
     ttsVoice: "alloy",
