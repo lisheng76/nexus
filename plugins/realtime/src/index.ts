@@ -187,6 +187,7 @@ function findSpeakSplit(buf: string): number {
 export class RealtimeService extends Service {
   static inject = ["db", "http", "auth", "rbac", "agents", "files", "tts", "chat", "groups", "audit"] as string[];
   private activeTurns = new Map<string, TurnState>();
+  private abortedRuns = new Map<string, Set<string>>();
   private conns = new Map<string, Set<LoggedConn>>();
   private httpSinks = new Map<string, Set<(event: Record<string, unknown>) => void>>();
   private latestFrames = new Map<string, FrameData>();
@@ -206,7 +207,8 @@ export class RealtimeService extends Service {
       this.onAgentEvent("chat", sessionId, runId, type, payload);
     }));
     this.disposers.push(this.groups.onGroupEvent((groupId, type, payload) => {
-      this.onAgentEvent("group", groupId, "", type, payload);
+      const rid = payload && typeof (payload as any).runId === "string" ? String((payload as any).runId) : "";
+      this.onAgentEvent("group", groupId, rid, type, payload);
     }));
     try {
       (ctx as any).effect?.(() => () => this.dispose());
@@ -883,6 +885,7 @@ export class RealtimeService extends Service {
       if (!text && input.audio) {
         this.emitCall(call.id, { type: "status", stage: "recognizing", turnId: state.turnId });
         const result = await this.tts.transcribe(user.id, input.audio, input.mime || "audio/webm");
+        if (state.aborted || state.finished || this.activeTurns.get(call.id) !== state) return;
         text = String(result.text || "").trim();
         state.asrProvider = result.provider;
         state.asrModel = result.model;
@@ -906,6 +909,7 @@ export class RealtimeService extends Service {
         this.db.run("UPDATE realtime_turns SET frame_path = ?, updated_at = ? WHERE id = ?", framePath, nowIso(), state.turnId);
         this.emitCall(call.id, { type: "status", stage: "vision", turnId: state.turnId });
         const vision = await this.describeFrame(user, call, text, input.frame);
+        if (state.aborted || state.finished || this.activeTurns.get(call.id) !== state) return;
         if (vision.ok) {
           state.visionText = vision.text;
           this.db.run("UPDATE realtime_turns SET vision_text = ?, updated_at = ? WHERE id = ?", vision.text, nowIso(), state.turnId);
@@ -919,6 +923,7 @@ export class RealtimeService extends Service {
           prompt = `[当前画面文件: ${framePath}（当前 Agent 的模型无法看图：${warning}）]\n\n用户说：\n${text}`;
         }
       }
+      if (state.aborted || state.finished || this.activeTurns.get(call.id) !== state) return;
       this.emitCall(call.id, { type: "status", stage: "thinking", turnId: state.turnId });
       state.phase = "starting";
       let runId = "";
@@ -930,6 +935,14 @@ export class RealtimeService extends Service {
         runId = r.runId;
       }
       state.runId = runId;
+      if (state.aborted || state.finished) {
+        if (runId) this.markAbortedRun(call.id, runId);
+        try {
+          if (call.scope === "chat") this.chat.abortRun(call.target_id);
+          else this.groups.abortGroup(call.target_id);
+        } catch { /* ignore */ }
+        return;
+      }
       state.phase = "agent";
       const timeout = new Promise<void>((resolveTimeout) => {
         const t = setTimeout(() => {
@@ -965,15 +978,28 @@ export class RealtimeService extends Service {
     return null;
   }
 
+  private markAbortedRun(callId: string, runId: string): void {
+    if (!runId) return;
+    let set = this.abortedRuns.get(callId);
+    if (!set) { set = new Set(); this.abortedRuns.set(callId, set); }
+    set.add(runId);
+    if (set.size > 50) {
+      const first = set.values().next().value;
+      if (first) set.delete(first);
+    }
+  }
+
   private onAgentEvent(scope: "chat" | "group", targetId: string, runId: string, type: string, payload: Record<string, unknown>): void {
     const state = this.findActiveTurn(scope, targetId);
     if (!state || state.finished) return;
+    if (runId && this.abortedRuns.get(state.call.id)?.has(runId)) return;
     if (scope === "chat") {
       if (runId) {
         if (!state.runId && state.phase === "starting") state.runId = runId;
         if (state.runId && state.runId !== runId) return;
       }
     } else {
+      if (runId && state.runId && runId !== state.runId) return;
       const agentId = typeof payload.agentId === "string" ? payload.agentId : "";
       if (agentId && agentId !== state.call.agent_id) return;
       if (type === "message") {
@@ -1227,6 +1253,9 @@ export class RealtimeService extends Service {
     state.aborted = true;
     state.phase = "aborting";
     state.finalStatus = "aborted";
+    // Remember the old run id so late events from an aborted agent never leak into the next turn.
+    const oldRunId = state.runId;
+    if (oldRunId) this.markAbortedRun(callId, oldRunId);
     try {
       if (state.call.scope === "chat") this.chat.abortRun(state.call.target_id);
       else this.groups.abortGroup(state.call.target_id);
@@ -1235,7 +1264,9 @@ export class RealtimeService extends Service {
       this.cancelSpeech(state);
       this.emitCall(callId, { type: "interrupted", turnId: state.turnId });
     }
-    await Promise.race([state.donePromise, new Promise<void>((resolveWait) => { const t = setTimeout(resolveWait, 10000); t.unref?.(); })]);
+    // Finish the aborted turn immediately instead of waiting for the agent process to exit:
+    // a new utterance can start right away while the old run is still winding down in the background.
+    await this.finalizeTurn(state, { status: "aborted" });
   }
 
   private async endCallInternal(call: CallRow, reason: string): Promise<void> {
@@ -1243,6 +1274,7 @@ export class RealtimeService extends Service {
     await this.interruptActiveTurn(call.id, false);
     const now = nowIso();
     this.db.run("UPDATE realtime_calls SET status = 'ended', ended_at = ?, end_reason = ?, updated_at = ? WHERE id = ?", now, reason, now, call.id);
+    this.abortedRuns.delete(call.id);
     const updated = this.getCallRow(call.id);
     this.latestFrames.delete(call.id);
     this.audit?.log({ id: call.user_id, username: "" }, "realtime.call.end", "realtime_call", call.id, { reason });
@@ -1288,6 +1320,7 @@ export class RealtimeService extends Service {
     this.conns.clear();
     this.httpSinks.clear();
     this.latestFrames.clear();
+    this.abortedRuns.clear();
   }
 }
 

@@ -563,7 +563,11 @@ export class GroupChatService extends Service {
   /** Internal entry used by the realtime plugin: append a user message and run only the selected agent. */
   sendRealtimeMessage(user: UserPublic, groupId: string, agentId: string, content: string, options: { displayText?: string; agentPrompt?: string } = {}): { message: any; runId: string } {
     const group = this.requireGroupAccess(user, groupId);
-    if (this.activeRuns.has(group.id)) throw new HttpError(409, "RUN_IN_PROGRESS", "当前群聊正在执行中");
+    const previous = this.activeRuns.get(group.id);
+    if (previous) {
+      // Realtime barge-in: abort superseded run; its finally block checks runId before deleting the new slot.
+      try { previous.controller.abort(); } catch { /* ignore */ }
+    }
     const text = String(content || "").trim();
     if (!text) throw new HttpError(400, "VALIDATION_ERROR", "content is required");
     const displayText = String(options.displayText || text).trim() || text;
@@ -700,7 +704,7 @@ export class GroupChatService extends Service {
         if (controller.signal.aborted) return;
         const agent = this.agents.getAgent(member.id);
         if (!agent || !agent.enabled) {
-          this.emitGroupEvent(group.id, "member_error", { groupId: group.id, agentId: member.id, error: "Agent not found or disabled" });
+          this.emitGroupEvent(group.id, "member_error", { runId, groupId: group.id, agentId: member.id, error: "Agent not found or disabled" });
           return;
         }
         const msgId = newId("gmsg");
@@ -709,7 +713,7 @@ export class GroupChatService extends Service {
           "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, agent_id, run_id, created_at) VALUES (?, ?, 'agent', ?, ?, '[]', 'streaming', ?, ?, ?)",
           msgId, group.id, agent.id, agent.name, agent.id, runId, now,
         );
-        this.emitGroupEvent(group.id, "member_start", { groupId: group.id, agentId: agent.id, agentName: agent.name, messageId: msgId });
+        this.emitGroupEvent(group.id, "member_start", { runId, groupId: group.id, agentId: agent.id, agentName: agent.name, messageId: msgId });
         let snapshotId: string | null = null;
         try {
           const snap = await this.files.withWorkspaceLock(ownerId, () => this.files.createSnapshot(ownerId, `before group ${msgId}`), controller.signal);
@@ -729,18 +733,18 @@ export class GroupChatService extends Service {
         const onEvent = (ev: AgentStreamEvent) => {
           if (ev.type === "thinking_delta") {
             thinkingTools.thinking += ev.delta;
-            this.emitGroupEvent(group.id, "thinking_delta", { groupId: group.id, messageId: msgId, agentId: agent.id, delta: ev.delta });
+            this.emitGroupEvent(group.id, "thinking_delta", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, delta: ev.delta });
           } else if (ev.type === "text_delta") {
             thinkingTools.text += ev.delta;
-            this.emitGroupEvent(group.id, "text_delta", { groupId: group.id, messageId: msgId, agentId: agent.id, delta: ev.delta });
+            this.emitGroupEvent(group.id, "text_delta", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, delta: ev.delta });
           } else if (ev.type === "tool_start") {
             thinkingTools.tools.set(ev.id, { id: ev.id, name: ev.name, args: ev.args });
-            this.emitGroupEvent(group.id, "tool_start", { groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: ev.name, args: ev.args });
+            this.emitGroupEvent(group.id, "tool_start", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: ev.name, args: ev.args });
           } else if (ev.type === "tool_end") {
             const t = thinkingTools.tools.get(ev.id) || { id: ev.id, name: ev.name, args: {} };
             t.output = ev.output; t.isError = ev.isError;
             thinkingTools.tools.set(ev.id, t);
-            this.emitGroupEvent(group.id, "tool_end", { groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: t.name, output: ev.output, isError: ev.isError });
+            this.emitGroupEvent(group.id, "tool_end", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: t.name || ev.name, output: ev.output, isError: ev.isError });
           }
         };
         let cfgNa: Record<string, unknown> = {};
@@ -777,8 +781,8 @@ export class GroupChatService extends Service {
         );
         const finalMsg = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
         this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", nowIso(), group.id);
-        this.emitGroupEvent(group.id, "message", { message: finalMsg });
-        this.emitGroupEvent(group.id, "member_end", { groupId: group.id, agentId: agent.id, messageId: msgId, status });
+        this.emitGroupEvent(group.id, "message", { runId, message: finalMsg });
+        this.emitGroupEvent(group.id, "member_end", { runId, groupId: group.id, agentId: agent.id, messageId: msgId, status });
       };
       if (groupRow.mode === "parallel") {
         await Promise.all(agentMembers.map((m: any) => runOne(m)));
@@ -798,7 +802,7 @@ export class GroupChatService extends Service {
       await this.syncGroupGeneratedFiles(groupRow, group.id, runId, changedFiles);
       this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
     } catch (err) {
-      this.emitGroupEvent(group.id, "error", { groupId: group.id, error: String((err as Error)?.message || err) });
+      if (!controller.signal.aborted) this.emitGroupEvent(group.id, "error", { runId, groupId: group.id, error: String((err as Error)?.message || err) });
       this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
     } finally {
       const active = this.activeRuns.get(group.id);

@@ -520,7 +520,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     const duration = Date.now() - utteranceStartRef.current;
     let total = 0;
     for (const c of chunks) total += c.length;
-    if (duration < 200 || total <= 0) return;
+    if (duration < 150 || total <= 0) return;
     const merged = new Float32Array(total);
     let offset = 0;
     for (const c of chunks) { merged.set(c, offset); offset += c.length; }
@@ -551,15 +551,16 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     utteranceSamplesRef.current = preRollChunksRef.current.slice();
     listeningRef.current = true;
     setListening(true);
-    if (activeTurnRef.current || audioPlayingRef.current) {
-      // Immediate local barge-in: stop old playback and tell the server to abort its run
-      // as soon as spectral VAD identifies human voice, without waiting for ASR.
-      setOutputDuck(true);
-      if (!bargeSentRef.current) {
-        bargeSentRef.current = true;
-        stopPlayback();
-        void sendBarge();
-      }
+    const oldAudioActive = audioPlayingRef.current || playbackQueueRef.current.length > 0 || stageRef.current === "speaking";
+    if (activeTurnRef.current || oldAudioActive) {
+      // Immediate local barge-in: as soon as spectral VAD identifies human voice, drop the old playback,
+      // ignore any late audio chunks from the old turn, and tell the server to abort its run right away.
+      const oldTurnId = activeTurnRef.current;
+      if (oldTurnId) ignoredTurnsRef.current.add(oldTurnId);
+      bargeSentRef.current = true;
+      stopPlayback();
+      setOutputDuck(false);
+      void sendBarge();
     }
   }, [sendBarge, setOutputDuck, stopPlayback]);
 
@@ -853,7 +854,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     noiseFloorRef.current = 0;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.35;
+    analyser.smoothingTimeConstant = 0.12;
     analyserRef.current = analyser;
     source.connect(analyser);
     const dest = ctx.createMediaStreamDestination();
@@ -936,29 +937,34 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const arithmetic = voiceBins ? voicePower / voiceBins : 0;
       const flatness = arithmetic > 0 ? Math.exp(logSum / Math.max(1, voiceBins)) / arithmetic : 1;
       const playing = audioPlayingRef.current || stageRef.current === "speaking";
-      const baseThreshold = Math.max(0.018, noiseFloorRef.current * 2.2);
-      const startThreshold = baseThreshold * (playing ? 1.6 : 1);
-      const voiceShape = voiceRatio >= 0.35 && flatness <= 0.72;
-      const candidate = rms > startThreshold && voiceShape;
+      const replying = !!activeTurnRef.current || audioPlayingRef.current || playing;
+      // While the assistant is speaking/thinking, keep the noise floor frozen so playback echo or the
+      // assistant voice cannot raise the threshold and block the user from barging in.
+      const baseThreshold = Math.max(replying ? 0.012 : 0.016, noiseFloorRef.current * (replying ? 1.6 : 2.0));
+      const voiceShape = replying
+        ? (voiceRatio >= 0.25 && flatness <= 0.85)
+        : (voiceRatio >= 0.35 && flatness <= 0.72);
+      const candidate = rms > baseThreshold && voiceShape;
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
-        if (speechFramesRef.current >= (replyingNow ? 2 : 3) && !utteranceActiveRef.current) startUtterance();
+        const strongVoice = rms > baseThreshold * 1.5 && voiceRatio >= 0.35 && flatness <= 0.7;
+        const needed = replying ? (strongVoice ? 1 : 2) : 3;
+        if (speechFramesRef.current >= needed && !utteranceActiveRef.current) startUtterance();
       } else {
         speechFramesRef.current = 0;
         if (utteranceActiveRef.current) {
-          const audible = rms > Math.max(0.012, noiseFloorRef.current * 1.4) * (playing ? 1.4 : 1);
+          const audible = rms > Math.max(0.01, noiseFloorRef.current * 1.4) * (playing ? 1.3 : 1);
           if (audible) lastSpeechRef.current = now;
-          const replying = !!activeTurnRef.current || audioPlayingRef.current;
-          const silenceMs = replying ? 250 : (cameraOnRef.current ? 600 : 350);
+          const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
+          const silenceMs = replyingNow ? 300 : (cameraOnRef.current ? 500 : 320);
           if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
-        } else if (!utteranceActiveRef.current) {
+        } else if (!utteranceActiveRef.current && !replying) {
           noiseFloorRef.current = noiseFloorRef.current * 0.96 + rms * 0.04;
         }
       }
       if (utteranceActiveRef.current && now - utteranceStartRef.current > 30000) finishUtterance();
-    }, 60);
+    }, 50);
   }, [finishUtterance, startUtterance]);
 
   const init = useCallback(async () => {

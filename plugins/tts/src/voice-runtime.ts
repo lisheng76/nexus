@@ -159,6 +159,18 @@ function hasModelFiles(dir: string): boolean {
   return false;
 }
 
+/** A downloader temp directory with partial files means the model is still incomplete even if other files exist. */
+function hasIncompleteTemp(dir: string): boolean {
+  try {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === "._____temp" || ent.name === ".nexus-download") {
+        if (ent.isDirectory() && readdirSync(join(dir, ent.name)).length > 0) return true;
+      }
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
 /** Quick TCP probe used to skip configured proxies that are not running on this machine (e.g. a proxy from another OS). */
 export async function isProxyReachable(proxy: string, timeoutMs = 600): Promise<boolean> {
   const raw = String(proxy || "").trim();
@@ -297,7 +309,7 @@ export class VoiceRuntime {
       const dir = this.modelDir(def.id);
       const job = this.downloadJobs.get(def.id);
       const sizeBytes = existsSync(dir) ? dirSize(dir) : 0;
-      const hasFiles = existsSync(dir) && hasModelFiles(dir);
+      const hasFiles = existsSync(dir) && hasModelFiles(dir) && !hasIncompleteTemp(dir);
       // Require at least half the expected model size (or a finished download job) so partial downloads
       // left by an interrupted downloader are never treated as usable models.
       const enough = sizeBytes >= Math.max(1024 * 1024, Math.floor((def.approxMB || 1) * 1024 * 1024 * 0.5));

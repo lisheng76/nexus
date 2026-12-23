@@ -760,7 +760,12 @@ export class ChatService extends Service {
   /** Internal entry used by the realtime plugin: append a user turn and start the normal agent run. */
   sendRealtimeMessage(user: UserPublic, sessionId: string, content: string, options: { displayText?: string; agentPrompt?: string } = {}): { message: any; runId: string } {
     const session = this.getSessionForUser(sessionId, user.id);
-    if (this.activeRuns.has(sessionId)) throw new HttpError(409, "RUN_IN_PROGRESS", "当前会话正在执行中");
+    const previous = this.activeRuns.get(sessionId);
+    if (previous) {
+      // Realtime barge-in: abort the previous reply immediately and supersede its run slot so the new turn
+      // can start without waiting for a slow/stuck agent process to finish winding down.
+      try { previous.controller.abort(); } catch { /* ignore */ }
+    }
     const text = String(content || "").trim();
     if (!text) throw new HttpError(400, "VALIDATION_ERROR", "content is required");
     const displayText = String(options.displayText || text).trim() || text;

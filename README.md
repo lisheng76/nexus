@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.11-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.12-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.12 — 2026-12-23
+- 重做回复过程中的实时打断（barge-in）：
+  - 前端人声检测更快：VAD 轮询 50ms、频谱平滑系数降低；助手思考/播报期间不再用环境噪声基线抬高阈值，并对强人声 1 帧（约 50ms）触发打断；打断时立即停止并丢弃旧回复音频、发送 barge 信号
+  - 后端打断立即结束旧轮次并取消旧 TTS，不再等待旧 Agent 进程退出；会话/群聊允许新实时消息抢占旧运行（旧运行被中止且旧事件按 runId 丢弃），新内容到达后立即开始新回复，避免 `RUN_IN_PROGRESS` 报错和数秒阻塞
+  - 静音判定缩短：回复中约 0.3 秒、语音模式约 0.32 秒、视频模式约 0.5 秒
+- 集成测试覆盖 barge 后新轮次立即开始、旧轮次中止状态与输出隔离
 
 ### v1.7.11 — 2026-12-23
 - 彻底修复服务器（Windows/Linux）试听 TTS 与语音识别测试不可用的问题：

@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.12] - 2026-12-23
+
+### Changed
+- Realtime barge-in: client VAD polls every 50ms with lower spectral smoothing, freezes noise-floor adaptation while the assistant is replying (no inflated threshold), and triggers on strong human voice in 1 frame (~50ms); old playback is stopped/discarded and `barge` is sent immediately.
+- `interruptActiveTurn` now finalizes the aborted turn immediately (cancel TTS, mark aborted) instead of waiting up to 10s for the old agent process; `chat.sendRealtimeMessage` / `groups.sendRealtimeMessage` abort and supersede the previous run so the next utterance starts without `RUN_IN_PROGRESS`.
+- Stale events from aborted runs are filtered by runId in realtime; group chat events now include `runId`; runTurn checks aborted state after async ASR/vision steps.
+- Silence thresholds shortened to ~300ms during replies, 320ms voice mode, 500ms with camera.
+- Extended phase25 integration test for barge → immediate new turn with old turn aborted and isolated.
+
 ## [1.7.11] - 2026-12-23
 
 ### Fixed
@@ -434,6 +443,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.12]: https://github.com/lisheng76/nexus/releases/tag/v1.7.12
 [1.7.11]: https://github.com/lisheng76/nexus/releases/tag/v1.7.11
 [1.7.10]: https://github.com/lisheng76/nexus/releases/tag/v1.7.10
 [1.7.9]: https://github.com/lisheng76/nexus/releases/tag/v1.7.9

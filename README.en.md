@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.11-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.12-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.12 — 2026-12-23
+- Reworked barge-in during assistant replies:
+  - Faster client VAD (50ms polling, lower spectral smoothing); while the assistant is thinking/speaking the noise floor is frozen instead of raising the threshold, and strong human voice triggers barge-in on the first frame (~50ms); old audio is stopped and discarded immediately and a barge signal is sent
+  - Server interrupts immediately by finalizing the old turn and cancelling its TTS without waiting for the old agent process to exit; chat/group realtime messages supersede the previous run (old run aborted and its events dropped by runId) so new replies start right away without `RUN_IN_PROGRESS` errors or multi-second blocking
+  - Shorter silence thresholds: ~0.3s while replying, ~0.32s voice mode, ~0.5s with camera
+- Integration test covers immediate next-turn start after barge, aborted status and output isolation from the old turn
 
 ### v1.7.11 — 2026-12-23
 - Fixed TTS preview and speech-recognition test on servers (Windows/Linux):

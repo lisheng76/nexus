@@ -188,7 +188,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
         if (parsed.stream) {
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
           let closed = false;
-          req.on("close", () => { closed = true; });
+          res.on("close", () => { closed = true; });
           res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "第一段内容" } }] })}\n\n`);
           setTimeout(() => {
             if (closed) return;
@@ -392,7 +392,8 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.ok(gDetail.data.messages.some((m) => m.senderType === "agent" && (m.content || []).some((b) => b.type === "text" && String(b.text).includes("Echo"))));
   assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${gCallId}/end`)).status, 200);
 
-  // Barge-in: user speech during agent reply aborts the current run and keeps partial text.
+  // Barge-in: user speech during agent reply aborts the current run, and the next utterance starts a new
+  // turn immediately even while the old agent run is still winding down (no 409 / multi-second wait).
   const slowSession = await admin.api("POST", "/api/v1/chat/sessions", { agentId: "rt-slow" });
   const slowSid = slowSession.data.session.id;
   const slowCall = await admin.api("POST", "/api/v1/realtime/calls", { scope: "chat", targetId: slowSid });
@@ -402,12 +403,21 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   try {
     await slowWs.nextEvent((e) => e.type === "hello");
     slowWs.sendJson({ type: "utterance", audio: Buffer.from("FAKE-AUDIO").toString("base64"), mime: "audio/webm" });
+    const firstStart = await slowWs.nextEvent((e) => e.type === "turn_start");
     await slowWs.nextEvent((e) => e.type === "assistant_delta" && String(e.delta).includes("第一段内容"));
-    slowWs.sendJson({ type: "interrupt" });
-    const abortedEnd = await slowWs.nextEvent((e) => e.type === "turn_end");
+    const bargeAt = Date.now();
+    slowWs.sendJson({ type: "barge" });
+    slowWs.sendJson({ type: "utterance", audio: Buffer.from("FAKE-AUDIO").toString("base64"), mime: "audio/webm" });
+    const nextStart = await slowWs.nextEvent((e) => e.type === "turn_start" && e.turnId !== firstStart.turnId, 3000);
+    const bargeToNextTurn = Date.now() - bargeAt;
+    assert.ok(bargeToNextTurn < 1500, `new turn should start immediately after barge, took ${bargeToNextTurn}ms: ${JSON.stringify(slowWs.events)}`);
+    const abortedEnd = await slowWs.nextEvent((e) => e.type === "turn_end" && e.turnId === firstStart.turnId, 2000);
     assert.equal(abortedEnd.status, "aborted", JSON.stringify(slowWs.events));
     assert.ok(String(abortedEnd.text).includes("第一段内容"), String(abortedEnd.text));
     assert.ok(!String(abortedEnd.text).includes("第二段内容"), String(abortedEnd.text));
+    const nextEnd = await slowWs.nextEvent((e) => e.type === "turn_end" && e.turnId === nextStart.turnId, 10000);
+    assert.equal(nextEnd.status, "done", JSON.stringify(slowWs.events));
+    assert.ok(!slowWs.events.some((e) => e.type === "error"), JSON.stringify(slowWs.events));
   } finally {
     slowWs.close();
   }
