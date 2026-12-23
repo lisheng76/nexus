@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.19-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.20-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,12 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.20 — 2026-12-24
+- Fixed mobile false barge-in from ambient noise:
+  - Added pitch periodicity (autocorrelation) validation to onset detection so fans/AC/white noise/keyboard etc. with no voiced periodicity are rejected
+  - Silent probe now counts periodic voiced frames and requires at least 2 before treating speech as human; persistent aperiodic noise is treated as ambient noise, does not barge in, and raises the noise floor to suppress repeats
+  - Tightened reply-time spectral gate and locked the utterance audibility floor at onset to prevent noise from cutting speech early
 
 ### v1.7.19 — 2026-12-24
 - Hardened mobile echo-tail handling: longer onset confirmation after playback ends and silent probe confirmation even before echo calibration completes, preventing trailing echo from being treated as a new utterance

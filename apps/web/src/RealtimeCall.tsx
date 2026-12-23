@@ -211,7 +211,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const wasReplyingRef = useRef(false);
   const outHistoryRef = useRef<number[]>([]);
   const lastOutputAtRef = useRef(0);
-  const bargeProbeRef = useRef<{ startedAt: number; baseRms: number; baseOut: number; dropFrames: number } | null>(null);
+  const bargeProbeRef = useRef<{ startedAt: number; baseRms: number; baseOut: number; dropFrames: number; voiceFrames: number } | null>(null);
+  const utteranceFloorRef = useRef(0.0015);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
@@ -567,6 +568,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     const mic = micStreamRef.current;
     if (!mic.getAudioTracks().some((t) => t.readyState === "live")) return;
     utteranceActiveRef.current = true;
+    utteranceFloorRef.current = Math.max(0.0015, Math.min(0.02, noiseFloorRef.current));
     bargeSentRef.current = false;
     utteranceStartRef.current = Date.now();
     lastSpeechRef.current = Date.now();
@@ -835,6 +837,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     outHistoryRef.current = [];
     lastOutputAtRef.current = 0;
     bargeProbeRef.current = null;
+    utteranceFloorRef.current = 0.0015;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
     try { wsRef.current?.close(); } catch { /* ignore */ }
     wsRef.current = null; wsOpenRef.current = false;
@@ -902,6 +905,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     outHistoryRef.current = [];
     lastOutputAtRef.current = 0;
     bargeProbeRef.current = null;
+    utteranceFloorRef.current = 0.0015;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     analyser.smoothingTimeConstant = 0.12;
@@ -987,6 +991,27 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const voiceRatio = totalPower > 0 ? voicePower / totalPower : 0;
       const arithmetic = voiceBins ? voicePower / voiceBins : 0;
       const flatness = arithmetic > 0 ? Math.exp(logSum / Math.max(1, voiceBins)) / arithmetic : 1;
+      // Voiced human speech is periodic (strong autocorrelation at pitch lags 80-600 samples); steady
+      // ambient noise / fans / traffic / keyboard clicks are not. Use this to reject noise false alarms.
+      let harmonicity = 0;
+      {
+        const N = Math.min(timeData.length, 1024);
+        const minLag = 80;
+        const maxLag = Math.min(560, Math.max(minLag + 2, Math.floor(N * 0.7)));
+        for (let lag = minLag; lag <= maxLag; lag += 2) {
+          let corr = 0, e1 = 0, e2 = 0;
+          const limit = N - lag;
+          for (let i = 0; i < limit; i += 2) {
+            const a = timeData[i], b = timeData[i + lag];
+            corr += a * b; e1 += a * a; e2 += b * b;
+          }
+          if (e1 > 1e-10 && e2 > 1e-10) {
+            const c = corr / Math.sqrt(e1 * e2);
+            if (c > harmonicity) harmonicity = c;
+          }
+        }
+      }
+      const periodicVoice = harmonicity >= 0.22;
       const playing = audioPlayingRef.current || stageRef.current === "speaking";
       const replying = !!activeTurnRef.current || audioPlayingRef.current || playing;
       // Measure the assistant's own output so echo leaking into the microphone (common on phones) can be
@@ -1028,8 +1053,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         : 0;
       const effectiveThreshold = Math.max(baseThreshold, echoGate);
       const voiceShape = echoRecent
-        ? (voiceRatio >= 0.15 && flatness <= 0.95)
-        : (voiceRatio >= 0.3 && flatness <= 0.75);
+        ? (voiceRatio >= 0.22 && flatness <= 0.86)
+        : (voiceRatio >= 0.3 && flatness <= 0.78);
 
       // Echo probe: while assistant audio is playing and echo risk is high (mobile, or calibrated echo
       // present), duck playback briefly and check whether the sound persists. Echo disappears when the
@@ -1038,6 +1063,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (probe) {
         speechFramesRef.current = 0;
         const elapsed = now - probe.startedAt;
+        if (rms > baseThreshold * 0.9 && voiceShape && harmonicity >= 0.2) probe.voiceFrames++;
         if (rms < baseThreshold * 0.8) probe.dropFrames++;
         else probe.dropFrames = 0;
         if (elapsed >= 120 && probe.dropFrames >= 3) {
@@ -1048,32 +1074,36 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           echoCalibratedRef.current = true;
           bargeProbeRef.current = null;
           setOutputGainLevel(1, false);
-        } else if (elapsed >= 320) {
-          const human = rms > baseThreshold * 1.05 && voiceShape && rms > probe.baseRms * 0.18;
+        } else if (elapsed >= 360) {
+          // Human voice must show periodic voiced frames; persistent aperiodic ambient noise is rejected.
+          const human = probe.voiceFrames >= 2 && rms > baseThreshold * 0.85 && voiceShape && rms > probe.baseRms * 0.15;
           bargeProbeRef.current = null;
-          if (human) startUtterance();
-          else {
-            if (probe.baseOut > 0.003) {
-              echoFactorRef.current = Math.min(1.5, Math.max(echoFactorRef.current, probe.baseRms / probe.baseOut));
-            }
+          if (human) {
+            startUtterance();
+          } else if (probe.baseOut > 0.003 && rms < probe.baseRms * 0.45) {
+            // Echo-like drop (assistant audio muted) -> learn echo coefficient.
+            echoFactorRef.current = Math.min(1.5, Math.max(echoFactorRef.current, probe.baseRms / probe.baseOut));
             echoCalibratedRef.current = true;
+          } else {
+            // Ambient noise: raise the noise floor so it won't repeatedly trigger.
+            noiseFloorRef.current = Math.max(noiseFloorRef.current, Math.min(0.25, probe.baseRms * 0.85));
           }
           setOutputGainLevel(1, false);
         }
         return;
       }
 
-      const candidate = !calibrating && rms > effectiveThreshold && voiceShape;
+      const candidate = !calibrating && periodicVoice && rms > effectiveThreshold && voiceShape;
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        const strongVoice = rms > effectiveThreshold * 1.35 && voiceRatio >= 0.3 && flatness <= 0.8;
+        const strongVoice = periodicVoice && harmonicity >= 0.35 && rms > effectiveThreshold * 1.35 && voiceRatio >= 0.3 && flatness <= 0.8;
         const needed = replying ? (strongVoice ? 1 : 2) : (echoRecent ? 6 : 3);
         if (speechFramesRef.current >= needed && !utteranceActiveRef.current) {
           const audioEchoActive = (replying || echoRecent) && (audioPlayingRef.current || outRms > 0.003 || maxOut > 0.01);
           const needProbe = audioEchoActive && (MOBILE_CLIENT || echoFactorRef.current > 0.04);
           if (needProbe) {
-            bargeProbeRef.current = { startedAt: now, baseRms: rms, baseOut: Math.max(0.004, maxOut), dropFrames: 0 };
+            bargeProbeRef.current = { startedAt: now, baseRms: rms, baseOut: Math.max(0.004, maxOut), dropFrames: 0, voiceFrames: 1 };
             setOutputGainLevel(0.02, true);
             speechFramesRef.current = 0;
           } else {
@@ -1083,9 +1113,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       } else {
         speechFramesRef.current = 0;
         if (utteranceActiveRef.current) {
-          // Use the same sensitivity as onset detection; otherwise quiet speech would be treated as silence
-          // and the utterance would be cut off before the user finishes speaking.
-          const audible = rms > Math.max(0.004, nf * 1.2 + 0.001) * (playing ? 1.15 : 1);
+          // Use a stable noise floor captured at utterance start so ambient noise never cuts speech early.
+          const uf = utteranceFloorRef.current;
+          const audible = rms > Math.max(0.0038, uf * 1.15 + 0.001) * (playing ? 1.15 : 1);
           if (audible) lastSpeechRef.current = now;
           const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
           const silenceMs = replyingNow ? 300 : (cameraOnRef.current ? 500 : 320);

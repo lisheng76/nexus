@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.19-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.20-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.20 — 2026-12-24
+- 修复手机端外界杂音误触发打断的问题：
+  - 人声起音增加周期性（基音自相关）校验：正常人声在 80-600 采样延迟范围存在明显周期性峰值，风扇/空调/白噪/键盘等杂音周期性低，直接排除
+  - 静音探测确认阶段按帧累计“周期性人声帧”，至少 2 帧周期性语音才判定为真人打断；持续非周期噪音判定为环境噪声，不再打断并抬高噪声基线抑制重复触发
+  - 回复期间频谱门限回调到更合理的范围，避免宽带杂音轻易通过；录音有效人声阈值使用起音时锁定的稳定基线，防止环境噪声上升导致语音被提前截断
 
 ### v1.7.19 — 2026-12-24
 - 进一步完善手机端回声拖尾防护：助手播报结束后的短回声期内延长起音确认帧数，移动端即使首次标定未完成也会走静音探测确认，避免播报结束后的回声称谓被当作新语音
