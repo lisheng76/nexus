@@ -945,9 +945,15 @@ export class TtsService extends Service {
     const attempts: Array<{ voice: string; text: string }> = [{ voice: voice || cfg.edgeTts.defaultVoice, text: normalized }];
     if ((voice || cfg.edgeTts.defaultVoice) !== fallbackVoice) attempts.push({ voice: fallbackVoice, text: normalized });
     if (stripped && stripped !== normalized) attempts.push({ voice: fallbackVoice, text: stripped });
+    // Edge's service occasionally drops the websocket mid-stream (close 1006 / IncompleteAudio);
+    // retry the same and fallback voices a couple of times before reporting failure.
+    for (const a of [...attempts]) attempts.push({ ...a });
     let lastErr: Error | null = null;
+    let attemptNo = 0;
     for (const attempt of attempts) {
       if (!/[\p{L}\p{N}]/u.test(attempt.text)) continue;
+      if (attemptNo > 0) await new Promise((r) => setTimeout(r, Math.min(1000, 180 * attemptNo)));
+      attemptNo++;
       const textFile = join(tmpdir(), `nexus-tts-${newId("txt")}.txt`);
       const outFile = join(tmpdir(), `nexus-tts-${newId("mp3")}.mp3`);
       writeFileSync(textFile, attempt.text, "utf8");

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.10-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.10 — 2026-12-23
+- edge-tts now retries automatically with backoff and fallback voices, reducing intermittent `IncompleteAudio`/connection-closed (code 1006) TTS failures
+- During an active reply, human-voice detection immediately stops local playback and sends a barge signal; onset confirmation is 2 frames (~0.12s), VAD polling is 60ms, and reply silence thresholds are shortened to 0.25s (0.35s voice mode, 0.6s video mode) for the fastest new reply
 
 ### v1.7.9 — 2026-12-23
 - Faster replies after speech recognition: local ASR models are warmed up in the background on gateway startup, model download completion and engine switching to avoid cold-start latency

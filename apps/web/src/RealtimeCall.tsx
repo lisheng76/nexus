@@ -551,8 +551,17 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     utteranceSamplesRef.current = preRollChunksRef.current.slice();
     listeningRef.current = true;
     setListening(true);
-    if (activeTurnRef.current || audioPlayingRef.current) setOutputDuck(true);
-  }, [setOutputDuck]);
+    if (activeTurnRef.current || audioPlayingRef.current) {
+      // Immediate local barge-in: stop old playback and tell the server to abort its run
+      // as soon as spectral VAD identifies human voice, without waiting for ASR.
+      setOutputDuck(true);
+      if (!bargeSentRef.current) {
+        bargeSentRef.current = true;
+        stopPlayback();
+        void sendBarge();
+      }
+    }
+  }, [sendBarge, setOutputDuck, stopPlayback]);
 
   const dispatchEvent = useCallback((ev: any) => {
     if (!ev || typeof ev !== "object") return;
@@ -934,27 +943,23 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        if (speechFramesRef.current >= 3 && !utteranceActiveRef.current) startUtterance();
-        const strongVoice = rms > startThreshold && voiceRatio >= 0.45 && flatness <= 0.6;
-        if (speechFramesRef.current >= 4 && utteranceActiveRef.current && !bargeSentRef.current && strongVoice && (activeTurnRef.current || audioPlayingRef.current)) {
-          bargeSentRef.current = true;
-          void sendBarge();
-        }
+        const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
+        if (speechFramesRef.current >= (replyingNow ? 2 : 3) && !utteranceActiveRef.current) startUtterance();
       } else {
         speechFramesRef.current = 0;
         if (utteranceActiveRef.current) {
           const audible = rms > Math.max(0.012, noiseFloorRef.current * 1.4) * (playing ? 1.4 : 1);
           if (audible) lastSpeechRef.current = now;
           const replying = !!activeTurnRef.current || audioPlayingRef.current;
-          const silenceMs = replying ? 300 : (cameraOnRef.current ? 650 : 400);
+          const silenceMs = replying ? 250 : (cameraOnRef.current ? 600 : 350);
           if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
         } else if (!utteranceActiveRef.current) {
           noiseFloorRef.current = noiseFloorRef.current * 0.96 + rms * 0.04;
         }
       }
       if (utteranceActiveRef.current && now - utteranceStartRef.current > 30000) finishUtterance();
-    }, 80);
-  }, [finishUtterance, sendBarge, startUtterance]);
+    }, 60);
+  }, [finishUtterance, startUtterance]);
 
   const init = useCallback(async () => {
     setError("");

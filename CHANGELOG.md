@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.10] - 2026-12-23
+
+### Fixed
+- Edge TTS `IncompleteAudio`/WebSocket close 1006 errors: each synthesis attempt set is retried in two rounds with backoff and fallback voices (including symbol-stripped retry).
+- Immediate barge-in during an active reply: spectral human-voice onset stops local playback and sends `barge` after 2 frames (~120ms), VAD polling 60ms; silence thresholds shortened to 250ms during replies (350ms voice mode, 600ms video mode).
+
 ## [1.7.9] - 2026-12-23
 
 ### Changed
@@ -420,6 +426,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.10]: https://github.com/lisheng76/nexus/releases/tag/v1.7.10
 [1.7.9]: https://github.com/lisheng76/nexus/releases/tag/v1.7.9
 [1.7.8]: https://github.com/lisheng76/nexus/releases/tag/v1.7.8
 [1.7.7]: https://github.com/lisheng76/nexus/releases/tag/v1.7.7

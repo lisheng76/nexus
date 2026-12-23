@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.10-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.10 — 2026-12-23
+- edge-tts 增加自动重试与备用音色重试（间隔退避），减少偶发 `IncompleteAudio`/连接被中断（close code 1006）导致的语音合成失败
+- 回复过程中检测到人声后立即本地停止旧播报并发送打断信号，起音确认缩短为 2 帧（约 0.12 秒）、VAD 轮询 60ms；回复中静音阈值缩短到 0.25 秒，语音模式 0.35 秒、视频模式 0.6 秒，以最快速度开始新回复
 
 ### v1.7.9 — 2026-12-23
 - 提升人声识别后的回复速度：本地 ASR 模型在网关启动、模型下载完成及切换识别引擎时后台预热，避免首次调用冷启动等待
