@@ -295,13 +295,19 @@ export class VoiceRuntime {
   listModels(): VoiceModelStatus[] {
     return VOICE_MODELS.map((def) => {
       const dir = this.modelDir(def.id);
-      const downloaded = existsSync(dir) && hasModelFiles(dir);
+      const job = this.downloadJobs.get(def.id);
+      const sizeBytes = existsSync(dir) ? dirSize(dir) : 0;
+      const hasFiles = existsSync(dir) && hasModelFiles(dir);
+      // Require at least half the expected model size (or a finished download job) so partial downloads
+      // left by an interrupted downloader are never treated as usable models.
+      const enough = sizeBytes >= Math.max(1024 * 1024, Math.floor((def.approxMB || 1) * 1024 * 1024 * 0.5));
+      const downloaded = hasFiles && (job ? job.status === "done" && enough : enough);
       return {
         ...def,
         dir,
         downloaded,
-        sizeBytes: downloaded ? dirSize(dir) : 0,
-        job: this.downloadJobs.get(def.id),
+        sizeBytes: hasFiles ? sizeBytes : 0,
+        job,
       };
     });
   }

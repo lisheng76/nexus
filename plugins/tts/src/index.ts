@@ -966,17 +966,16 @@ export class TtsService extends Service {
     const configuredProxy = (cfg.edgeTts.proxy || "").trim();
     const proxyUsable = configuredProxy ? await this.runtime.proxyReachable(configuredProxy) : false;
     const primaryProxy = proxyUsable ? configuredProxy : "";
-    // Edge's service occasionally drops the websocket mid-stream (close 1006 / IncompleteAudio);
-    // retry the same/fallback voices twice, then retry directly if a proxy was configured.
+    // Edge's service occasionally drops the websocket mid-stream (close 1006 / IncompleteAudio) or a direct
+    // connection blips; retry the same/fallback voices three rounds, then retry directly if a proxy was used.
     const planned: Array<{ voice: string; text: string; proxy: string }> = [];
-    for (const v of variants) planned.push({ ...v, proxy: primaryProxy });
-    for (const v of variants) planned.push({ ...v, proxy: primaryProxy });
+    for (let round = 0; round < 3; round++) for (const v of variants) planned.push({ ...v, proxy: primaryProxy });
     if (primaryProxy) for (const v of variants) planned.push({ ...v, proxy: "" });
     let lastErr: Error | null = null;
     let attemptNo = 0;
     for (const attempt of planned) {
       if (!/[\p{L}\p{N}]/u.test(attempt.text)) continue;
-      if (attemptNo > 0) await new Promise((r) => setTimeout(r, Math.min(1000, 180 * attemptNo)));
+      if (attemptNo > 0) await new Promise((r) => setTimeout(r, Math.min(1500, 250 * attemptNo)));
       attemptNo++;
       const textFile = join(tmpdir(), `nexus-tts-${newId("txt")}.txt`);
       const outFile = join(tmpdir(), `nexus-tts-${newId("mp3")}.mp3`);
