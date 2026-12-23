@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.3] - 2026-12-23
+
+### Changed
+- Realtime call TTS now runs up to two sentence chunks in parallel and emits audio in sequence, reducing total voice latency for multi-sentence replies while preserving playback order; interrupted turns discard pending audio.
+
 ## [1.7.2] - 2026-12-23
 
 ### Fixed
@@ -373,6 +378,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.3]: https://github.com/lisheng76/nexus/releases/tag/v1.7.3
 [1.7.2]: https://github.com/lisheng76/nexus/releases/tag/v1.7.2
 [1.7.1]: https://github.com/lisheng76/nexus/releases/tag/v1.7.1
 [1.7.0]: https://github.com/lisheng76/nexus/releases/tag/v1.7.0

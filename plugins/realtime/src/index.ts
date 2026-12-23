@@ -80,7 +80,11 @@ interface TurnState {
   visionText: string;
   framePath: string;
   speakBuffer: string;
-  ttsChain: Promise<void>;
+  ttsQueue: Array<{ seq: number; text: string }>;
+  ttsBuffered: Map<number, { mime: string; buffer: Buffer }>;
+  ttsActive: number;
+  ttsEmitSeq: number;
+  ttsIdleWaiters: Array<() => void>;
   ttsSeq: number;
   sawTextDelta: boolean;
   aborted: boolean;
@@ -809,7 +813,11 @@ export class RealtimeService extends Service {
       visionText: "",
       framePath: "",
       speakBuffer: "",
-      ttsChain: Promise.resolve(),
+      ttsQueue: [],
+      ttsBuffered: new Map(),
+      ttsActive: 0,
+      ttsEmitSeq: 1,
+      ttsIdleWaiters: [],
       ttsSeq: 0,
       sawTextDelta: false,
       aborted: false,
@@ -980,20 +988,64 @@ export class RealtimeService extends Service {
     const text = rawText.trim();
     if (!text) return;
     const seq = ++state.ttsSeq;
-    state.ttsChain = state.ttsChain.then(async () => {
-      if (state.aborted) return;
-      try {
-        const call = this.getCallRow(state.call.id);
-        if (!call || call.status !== "active") return;
-        const audio = await this.tts.synthesizeReliable(state.user.id, text, call.voice_provider, call.voice_id);
-        if (state.aborted) return;
-        this.emitCall(call.id, { type: "audio", turnId: state.turnId, seq, mime: audio.mime, data: audio.buffer.toString("base64") });
-      } catch (e) {
-        if (!state.aborted) {
-          this.emitCall(state.call.id, { type: "warning", turnId: state.turnId, code: "TTS_FAILED", message: `语音合成失败：${String((e as Error)?.message || e)}` });
+    state.ttsQueue.push({ seq, text });
+    this.pumpTts(state);
+  }
+
+  private pumpTts(state: TurnState): void {
+    while (state.ttsActive < 2 && state.ttsQueue.length && !state.aborted) {
+      const job = state.ttsQueue.shift()!;
+      state.ttsActive++;
+      void (async () => {
+        try {
+          if (state.aborted) return;
+          const call = this.getCallRow(state.call.id);
+          if (!call || call.status !== "active") return;
+          const audio = await this.tts.synthesizeReliable(state.user.id, job.text, call.voice_provider, call.voice_id);
+          if (state.aborted) return;
+          state.ttsBuffered.set(job.seq, { mime: audio.mime, buffer: audio.buffer });
+          this.flushTts(state);
+        } catch (e) {
+          if (!state.aborted) {
+            state.ttsBuffered.set(job.seq, { mime: "", buffer: Buffer.alloc(0) });
+            this.emitCall(state.call.id, { type: "warning", turnId: state.turnId, code: "TTS_FAILED", message: `语音合成失败：${String((e as Error)?.message || e)}` });
+            this.flushTts(state);
+          }
+        } finally {
+          state.ttsActive--;
+          this.pumpTts(state);
+          this.notifyTtsIdle(state);
         }
+      })();
+    }
+    this.notifyTtsIdle(state);
+  }
+
+  private flushTts(state: TurnState): void {
+    for (;;) {
+      const item = state.ttsBuffered.get(state.ttsEmitSeq);
+      if (!item) break;
+      state.ttsBuffered.delete(state.ttsEmitSeq);
+      const seq = state.ttsEmitSeq;
+      state.ttsEmitSeq++;
+      if (item.buffer.length) {
+        this.emitCall(state.call.id, { type: "audio", turnId: state.turnId, seq, mime: item.mime, data: item.buffer.toString("base64") });
       }
-    }).catch(() => {});
+    }
+  }
+
+  private notifyTtsIdle(state: TurnState): void {
+    if (state.ttsQueue.length || state.ttsActive > 0) return;
+    const waiters = state.ttsIdleWaiters;
+    state.ttsIdleWaiters = [];
+    for (const resolve of waiters) {
+      try { resolve(); } catch { /* ignore */ }
+    }
+  }
+
+  private async waitTtsIdle(state: TurnState): Promise<void> {
+    if (!state.ttsQueue.length && state.ttsActive === 0 && state.ttsBuffered.size === 0) return;
+    await new Promise<void>((resolve) => { state.ttsIdleWaiters.push(resolve); });
   }
 
   private async describeFrame(user: UserPublic, call: CallRow, question: string, frame: FrameData): Promise<{ ok: boolean; text: string; error?: string }> {
@@ -1056,7 +1108,7 @@ export class RealtimeService extends Service {
       }
     }
     if (!state.aborted) {
-      try { await state.ttsChain; } catch { /* ignore */ }
+      try { await this.waitTtsIdle(state); } catch { /* ignore */ }
     }
     const finalText = state.finalText || state.assistantText || "";
     try {

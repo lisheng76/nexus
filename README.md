@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.3 — 2026-12-23
+- 实时通话 TTS 支持多句并行合成（最多 2 路并发）并按顺序播报，显著缩短长回复的语音总等待时间；打断时立即丢弃未播报结果
 
 ### v1.7.2 — 2026-12-23
 - 修复 TTS 配置 Base URL 已包含 `/audio/speech` 时重复拼接导致 404 的问题：读取/保存及合成请求均自动规范化 Base URL；默认 TTS 方案按全局默认供应商生效（默认 Edge TTS），实时通话合成失败时自动降级到 Edge TTS，确保语音稳定可用
