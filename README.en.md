@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.15-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.16-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,12 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.16 — 2026-12-24
+- Fixed mobile calls where the assistant's own voice interrupted its reply:
+  - Added output-reference echo gating: measures live playback level, calibrates the mic/playback echo ratio on first assistant audio, then raises the barge onset threshold by expected echo × safety factor during replies so phone speaker echo no longer triggers false barge-in
+  - PC with good echo cancellation calibrates near zero and keeps full barge sensitivity; with real speaker echo only self-echo is gated while normal near-field human voice still triggers
+  - Microphone fallback constraints keep echoCancellation / noiseSuppression / autoGainControl enabled
 
 ### v1.7.15 — 2026-12-23
 - Fixed gateway crashes causing login failures when browsers/proxies abort connections (unhandled `ECONNRESET` during TLS handshake or mid-request): raw sockets in the HTTP/HTTPS multiplexer now get an error handler, HTTP/TLS servers handle client errors, and request/response streams ignore client aborts

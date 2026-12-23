@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.15-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.16-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.16 — 2026-12-24
+- 修复手机端语音通话时助手回复声音被自己的声音打断的问题：
+  - 新增输出参考回声门控：分析助手实际播放音频的实时电平，通话首次播放音频时标定麦克风拾取到的回声比例，之后回复期间按“预期回声 × 安全系数”动态抬高起音阈值，避免手机扬声器回声误触发打断
+  - PC 端回声消除良好时标定比例接近 0，打断灵敏度保持不变；入耳/扬声器回声较大时只屏蔽自身回声，正常近场人声仍可触发
+  - 麦克风权限降级重试也保留 echoCancellation / noiseSuppression / autoGainControl，避免手机设备变化后失去回声消除
 
 ### v1.7.15 — 2026-12-23
 - 修复浏览器/代理异常断开连接时（如 TLS 握手或请求中途 reset）触发未捕获 `ECONNRESET` 导致网关进程崩溃、无法登录的问题

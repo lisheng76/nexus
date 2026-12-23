@@ -195,7 +195,12 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const wsOpenRef = useRef(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const outputGainRef = useRef<GainNode | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
   const noiseFloorRef = useRef(0);
+  const echoFactorRef = useRef(0);
+  const echoCalibFramesRef = useRef(0);
+  const echoCalibratedRef = useRef(false);
+  const wasReplyingRef = useRef(false);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
@@ -803,7 +808,13 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     captureSinkRef.current = null;
     try { outputGainRef.current?.disconnect(); } catch { /* ignore */ }
     outputGainRef.current = null;
+    try { outputAnalyserRef.current?.disconnect(); } catch { /* ignore */ }
+    outputAnalyserRef.current = null;
     noiseFloorRef.current = 0;
+    echoFactorRef.current = 0;
+    echoCalibFramesRef.current = 0;
+    echoCalibratedRef.current = false;
+    wasReplyingRef.current = false;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
     try { wsRef.current?.close(); } catch { /* ignore */ }
     wsRef.current = null; wsOpenRef.current = false;
@@ -837,7 +848,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio, video: false });
     } catch {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
     }
     const audioTracks = stream.getAudioTracks();
     if (!audioTracks.length) throw new Error("未获取到麦克风音轨");
@@ -856,9 +867,18 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     micSourceRef.current = source;
     const outputGain = ctx.createGain();
     outputGain.gain.value = 1;
-    outputGain.connect(ctx.destination);
+    const outputAnalyser = ctx.createAnalyser();
+    outputAnalyser.fftSize = 1024;
+    outputAnalyser.smoothingTimeConstant = 0.1;
+    outputGain.connect(outputAnalyser);
+    outputAnalyser.connect(ctx.destination);
     outputGainRef.current = outputGain;
+    outputAnalyserRef.current = outputAnalyser;
     noiseFloorRef.current = 0.001;
+    echoFactorRef.current = 0;
+    echoCalibFramesRef.current = 0;
+    echoCalibratedRef.current = false;
+    wasReplyingRef.current = false;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     analyser.smoothingTimeConstant = 0.12;
@@ -905,6 +925,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     if (vadTimerRef.current) window.clearInterval(vadTimerRef.current);
     let timeData: any = null;
     let freqData: any = null;
+    let outTimeData: any = null;
     vadTimerRef.current = window.setInterval(() => {
       if (endedRef.current) return;
       const analyser = analyserRef.current;
@@ -945,21 +966,45 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const flatness = arithmetic > 0 ? Math.exp(logSum / Math.max(1, voiceBins)) / arithmetic : 1;
       const playing = audioPlayingRef.current || stageRef.current === "speaking";
       const replying = !!activeTurnRef.current || audioPlayingRef.current || playing;
-      // Sensitive while the assistant is replying: keep the noise floor frozen so playback echo / the
-      // assistant voice cannot raise the threshold, and use a low absolute floor so quiet human voice
-      // still barges in reliably (especially with AEC-attenuated microphones).
+      // Measure the assistant's own output so echo leaking into the microphone (common on phones) can be
+      // gated out. Calibrate the mic/output ratio over the first assistant audio frames of the call.
+      let outRms = 0;
+      const outA = outputAnalyserRef.current;
+      if (outA) {
+        if (!outTimeData || outTimeData.length !== outA.fftSize) outTimeData = new Float32Array(outA.fftSize);
+        outA.getFloatTimeDomainData(outTimeData);
+        let osum = 0;
+        for (let i = 0; i < outTimeData.length; i++) osum += outTimeData[i] * outTimeData[i];
+        outRms = Math.sqrt(osum / outTimeData.length);
+      }
+      if (!replying) {
+        wasReplyingRef.current = false;
+      } else {
+        wasReplyingRef.current = true;
+        if (!echoCalibratedRef.current && outRms > 0.006 && !utteranceActiveRef.current) {
+          const ratio = Math.min(1.0, rms / Math.max(0.001, outRms));
+          echoFactorRef.current = Math.max(echoFactorRef.current, ratio);
+          echoCalibFramesRef.current++;
+          if (echoCalibFramesRef.current >= 12) echoCalibratedRef.current = true;
+        }
+      }
+      const calibrating = replying && !echoCalibratedRef.current && outRms > 0.006;
       const nf = noiseFloorRef.current;
       const baseThreshold = replying
         ? Math.max(0.0045, nf * 1.35 + 0.0015)
         : Math.max(0.007, nf * 1.7 + 0.0025);
+      const echoGate = replying && echoCalibratedRef.current
+        ? echoFactorRef.current * outRms * 1.35 + 0.004
+        : 0;
+      const effectiveThreshold = Math.max(baseThreshold, echoGate);
       const voiceShape = replying
         ? (voiceRatio >= 0.15 && flatness <= 0.95)
         : (voiceRatio >= 0.3 && flatness <= 0.75);
-      const candidate = rms > baseThreshold && voiceShape;
+      const candidate = !calibrating && rms > effectiveThreshold && voiceShape;
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        const strongVoice = rms > baseThreshold * 1.35 && voiceRatio >= 0.3 && flatness <= 0.8;
+        const strongVoice = rms > effectiveThreshold * 1.35 && voiceRatio >= 0.3 && flatness <= 0.8;
         const needed = replying ? (strongVoice ? 1 : 2) : 3;
         if (speechFramesRef.current >= needed && !utteranceActiveRef.current) startUtterance();
       } else {
