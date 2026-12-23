@@ -332,6 +332,9 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
   // Admin can grant local agent to normal user, but not remote proxy until superadmin grants it.
   assert.equal((await adminClient.api("PUT", `/api/v1/users/${normalId}/agents`, { agentIds: [adminLocalId] })).status, 200);
   assert.equal((await adminClient.api("PUT", `/api/v1/users/${normalId}/agents`, { agentIds: [proxyEcho] })).status, 403);
+  // Superadmin can directly assign remote (federation proxy) agents to normal users.
+  assert.equal((await a.api("PUT", `/api/v1/users/${normalId}/agents`, { agentIds: [proxyEcho] })).status, 200);
+  assert.ok((await normalClient.api("GET", "/api/v1/agents")).data.agents.some((x) => x.id === proxyEcho));
   assert.equal((await a.api("PUT", `/api/v1/users/${adminId}/agents`, { agentIds: [proxyEcho] })).status, 200);
   assert.equal((await adminClient.api("PUT", `/api/v1/users/${normalId}/agents`, { agentIds: [adminLocalId, proxyEcho] })).status, 200);
   const normalAgents = (await normalClient.api("GET", "/api/v1/agents")).data.agents.map((x) => x.id);
@@ -362,6 +365,10 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
   assert.equal(friendRemoteAgent.status, 201, JSON.stringify(friendRemoteAgent.data));
   const friendProxy = friendRemoteAgent.data.agent;
   await waitUntil(async () => (await a.api("GET", "/api/v1/agents/manage")).data.agents.some((x) => x.id === friendProxy.id), 5000, "friend remote agent visible");
+  // Admin login can also see and assign a manually added remote (friend) agent to normal users.
+  assert.ok((await adminClient.api("GET", "/api/v1/agents/manage")).data.agents.some((x) => x.id === friendProxy.id));
+  assert.equal((await adminClient.api("PUT", `/api/v1/users/${normalId}/agents`, { agentIds: [adminLocalId, friendProxy.id] })).status, 200);
+  assert.ok((await normalClient.api("GET", "/api/v1/agents")).data.agents.some((x) => x.id === friendProxy.id));
   // Cross-device invite accepted by a third user (normaluser on A) adds B admin as friend there too.
   const invite = await b.api("POST", "/api/v1/friends/remote/invites", {});
   assert.equal(invite.status, 201);
@@ -370,7 +377,42 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
   assert.equal(inviteAccept.status, 200, JSON.stringify(inviteAccept.data));
   assert.ok((await normalClient.api("GET", "/api/v1/friends")).data.friends.some((u) => u.remote && u.deviceId === infoB.id && u.userId === bAdminId));
 
+  // Cross-device user management: superadmin on A lists and manages users on connected device B.
+  const fedUsers = await a.api("GET", "/api/v1/federation/users");
+  assert.equal(fedUsers.status, 200, JSON.stringify(fedUsers.data));
+  assert.ok(fedUsers.data.devices.some((d) => d.id === infoA.id && d.local));
+  assert.ok(fedUsers.data.devices.some((d) => d.id === infoB.id && d.name === infoB.name && !d.local));
+  assert.ok(fedUsers.data.users.some((u) => u.username === "admin" && !u.remote && u.deviceName === infoA.name));
+  assert.ok(fedUsers.data.users.some((u) => u.id === bAdminId && u.remote && u.deviceId === infoB.id && u.deviceName === infoB.name));
+  assert.equal((await adminClient.api("GET", "/api/v1/federation/users")).status, 403);
+  const remoteUserCreate = await a.api("POST", `/api/v1/federation/devices/${infoB.id}/users`, {
+    username: "remoteuser", password: "remoteuser123", displayName: "Remote User", role: "user",
+  });
+  assert.equal(remoteUserCreate.status, 201, JSON.stringify(remoteUserCreate.data));
+  const remoteUserId = remoteUserCreate.data.user.id;
+  assert.equal((await makeClient(baseB).api("POST", "/api/v1/auth/login", { username: "remoteuser", password: "remoteuser123" })).status, 200);
+  const remoteUserPatch = await a.api("PATCH", `/api/v1/federation/devices/${infoB.id}/users/${remoteUserId}`, { displayName: "Remote User 2", status: "disabled" });
+  assert.equal(remoteUserPatch.status, 200, JSON.stringify(remoteUserPatch.data));
+  assert.equal(remoteUserPatch.data.user.displayName, "Remote User 2");
+  assert.equal(remoteUserPatch.data.user.status, "disabled");
+  assert.equal((await makeClient(baseB).api("POST", "/api/v1/auth/login", { username: "remoteuser", password: "remoteuser123" })).status, 403);
+  assert.equal((await a.api("PATCH", `/api/v1/federation/devices/${infoB.id}/users/${remoteUserId}`, { status: "active" })).status, 200);
+  const remoteUserAgents = await a.api("GET", `/api/v1/federation/devices/${infoB.id}/user-agents`);
+  assert.equal(remoteUserAgents.status, 200, JSON.stringify(remoteUserAgents.data));
+  assert.ok(remoteUserAgents.data.agents.some((x) => x.id === "echo"));
+  const remoteGrant = await a.api("PUT", `/api/v1/federation/devices/${infoB.id}/users/${remoteUserId}/agents`, { agentIds: ["echo"] });
+  assert.equal(remoteGrant.status, 200, JSON.stringify(remoteGrant.data));
+  assert.deepEqual(remoteGrant.data.agentIds, ["echo"]);
+  const remoteUserClient = makeClient(baseB);
+  assert.equal((await remoteUserClient.api("POST", "/api/v1/auth/login", { username: "remoteuser", password: "remoteuser123" })).status, 200);
+  assert.ok((await remoteUserClient.api("GET", "/api/v1/agents")).data.agents.some((x) => x.id === "echo"));
+  const fedUsers2 = await a.api("GET", "/api/v1/federation/users");
+  assert.ok(fedUsers2.data.users.some((u) => u.id === remoteUserId && u.remote && u.deviceId === infoB.id && u.displayName === "Remote User 2" && (u.agentIds || []).includes("echo")));
+  assert.equal((await a.api("DELETE", `/api/v1/federation/devices/${infoB.id}/users/${remoteUserId}`)).status, 204);
+  assert.equal((await makeClient(baseB).api("POST", "/api/v1/auth/login", { username: "remoteuser", password: "remoteuser123" })).status, 401);
+
   // Auth-free peer endpoints must reject unauthenticated callers.
   assert.equal((await fetch(`${baseB}/api/v1/peer/agents`)).status, 401);
   assert.equal((await fetch(`${baseB}/api/v1/peer/info`)).status, 401);
+  assert.equal((await fetch(`${baseB}/api/v1/peer/users`)).status, 401);
 });

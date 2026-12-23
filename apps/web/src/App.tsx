@@ -21,7 +21,11 @@ type User = {
   updatedAt: string;
   lastLoginAt?: string | null;
   agentIds?: string[];
+  deviceId?: string;
+  deviceName?: string;
+  remote?: boolean;
 };
+type UserDevice = { id: string; name: string; online: boolean; local?: boolean };
 type Agent = {
   id: string;
   name: string;
@@ -278,50 +282,83 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
 
 function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentUser: User; agents: Agent[]; onChanged: () => Promise<void>; canManageUsers: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
+  const [devices, setDevices] = useState<UserDevice[]>([]);
+  const [targetDevice, setTargetDevice] = useState("");
   const [form, setForm] = useState({ username: "", password: "", displayName: "", role: "user" as Role });
-  const [editingGrants, setEditingGrants] = useState<string | null>(null);
+  const [editingGrants, setEditingGrants] = useState<User | null>(null);
+  const [grantAgents, setGrantAgents] = useState<Agent[]>([]);
   const [grantDraft, setGrantDraft] = useState<string[]>([]);
+  const [grantBusy, setGrantBusy] = useState(false);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
 
   const load = useCallback(async () => {
     try {
-      const res = await api<{ users: User[] }>("/api/v1/users");
-      setUsers(res.users);
+      if (canManageUsers) {
+        const res = await api<{ users: User[]; devices?: UserDevice[] }>("/api/v1/federation/users");
+        setUsers(res.users || []);
+        const list = res.devices || [];
+        setDevices(list);
+        setTargetDevice((cur) => (cur && list.some((d) => d.id === cur) ? cur : (list.find((d) => d.local)?.id || list[0]?.id || "")));
+      } else {
+        const res = await api<{ users: User[] }>("/api/v1/users");
+        setUsers((res.users || []).map((u) => ({ ...u, remote: false })));
+      }
     } catch (e) { setErr(errMessage(e)); }
-  }, []);
+  }, [canManageUsers]);
   useEffect(() => { void load(); }, [load]);
+
+  function userPath(u: User, suffix = "") {
+    return u.remote && u.deviceId
+      ? `/api/v1/federation/devices/${encodeURIComponent(u.deviceId)}/users/${encodeURIComponent(u.id)}${suffix}`
+      : `/api/v1/users/${encodeURIComponent(u.id)}${suffix}`;
+  }
 
   async function createUser(e: React.FormEvent) {
     e.preventDefault(); setErr(""); setMsg("");
     try {
-      await api("/api/v1/users", { method: "POST", body: JSON.stringify(form) });
+      const localId = devices.find((d) => d.local)?.id;
+      const remoteTarget = canManageUsers && targetDevice && localId && targetDevice !== localId;
+      const url = remoteTarget ? `/api/v1/federation/devices/${encodeURIComponent(targetDevice)}/users` : "/api/v1/users";
+      await api(url, { method: "POST", body: JSON.stringify(form) });
       setForm({ username: "", password: "", displayName: "", role: "user" });
       setMsg("用户已创建");
       await load(); await onChanged();
     } catch (e) { setErr(errMessage(e)); }
   }
-  async function patchUser(id: string, patch: Record<string, unknown>) {
+  async function patchUser(u: User, patch: Record<string, unknown>) {
     setErr(""); setMsg("");
     try {
-      await api(`/api/v1/users/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+      await api(userPath(u), { method: "PATCH", body: JSON.stringify(patch) });
       await load(); await onChanged();
     } catch (e) { setErr(errMessage(e)); }
   }
-  async function deleteUser(id: string, username: string) {
-    if (!confirm(`删除用户 ${username}？`)) return;
+  async function deleteUser(u: User) {
+    if (!confirm(`删除用户 ${u.username}${u.deviceName ? `（${u.deviceName}）` : ""}？`)) return;
+    setErr(""); setMsg("");
     try {
-      await api(`/api/v1/users/${id}`, { method: "DELETE" });
+      await api(userPath(u), { method: "DELETE" });
       await load(); await onChanged();
     } catch (e) { setErr(errMessage(e)); }
   }
   async function openGrants(u: User) {
-    setEditingGrants(u.id);
-    setGrantDraft(u.agentIds || []);
-  }
-  async function saveGrants(userId: string) {
+    setErr(""); setMsg(""); setGrantBusy(true);
     try {
-      await api(`/api/v1/users/${userId}/agents`, { method: "PUT", body: JSON.stringify({ agentIds: grantDraft }) });
+      let list = agents;
+      if (u.remote && u.deviceId) {
+        const res = await api<{ agents: Agent[] }>(`/api/v1/federation/devices/${encodeURIComponent(u.deviceId)}/user-agents`);
+        list = res.agents || [];
+      }
+      setGrantAgents(list);
+      setGrantDraft(u.agentIds || []);
+      setEditingGrants(u);
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setGrantBusy(false); }
+  }
+  async function saveGrants(u: User) {
+    setErr(""); setMsg("");
+    try {
+      await api(userPath(u, "/agents"), { method: "PUT", body: JSON.stringify({ agentIds: grantDraft }) });
       setEditingGrants(null); setMsg("Agent 授权已保存");
       await load();
     } catch (e) { setErr(errMessage(e)); }
@@ -335,6 +372,15 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
         <section className="card">
           <h3>创建用户</h3>
           <form className="inline-form wrap" onSubmit={createUser}>
+            {devices.length > 0 && (
+              <select value={targetDevice} onChange={(e) => setTargetDevice(e.target.value)} title="所属设备">
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id} disabled={!d.local && !d.online}>
+                    {d.name}{d.local ? "（本机）" : d.online ? "" : "（离线）"}
+                  </option>
+                ))}
+              </select>
+            )}
             <input placeholder="用户名" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
             <input placeholder="显示名称" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} />
             <input type="password" placeholder="初始密码（≥8位）" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={8} />
@@ -348,49 +394,51 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
       <section className="card">
         <h3>用户列表</h3>
         <table className="table">
-          <thead><tr><th>用户名</th><th>显示名称</th><th>角色</th><th>状态</th><th>Agent 授权</th><th>操作</th></tr></thead>
+          <thead><tr><th>设备名称</th><th>用户名</th><th>显示名称</th><th>角色</th><th>状态</th><th>Agent 授权</th><th>操作</th></tr></thead>
           <tbody>
             {users.map((u) => (
-              <tr key={u.id}>
-                <td>{u.username}{u.id === currentUser.id && <span className="tag">我</span>}</td>
+              <tr key={`${u.deviceId || "local"}:${u.id}`}>
+                <td>{u.deviceName || "本机"}{u.remote ? <span className="tag">远程</span> : null}</td>
+                <td>{u.username}{!u.remote && u.id === currentUser.id && <span className="tag">我</span>}</td>
                 <td>{u.displayName}</td>
                 <td>
-                  <select value={u.role} onChange={(e) => patchUser(u.id, { role: e.target.value })} disabled={!canManageUsers || u.id === currentUser.id}>
+                  <select value={u.role} onChange={(e) => void patchUser(u, { role: e.target.value })} disabled={!canManageUsers || (!u.remote && u.id === currentUser.id)}>
                     <option value="user">user</option><option value="admin">admin</option><option value="superadmin">superadmin</option>
                   </select>
                 </td>
                 <td>
-                  <select value={u.status} onChange={(e) => patchUser(u.id, { status: e.target.value })} disabled={!canManageUsers || u.id === currentUser.id}>
+                  <select value={u.status} onChange={(e) => void patchUser(u, { status: e.target.value })} disabled={!canManageUsers || (!u.remote && u.id === currentUser.id)}>
                     <option value="active">启用</option><option value="disabled">禁用</option>
                   </select>
                 </td>
                 <td>{(u.agentIds || []).length ? (u.agentIds || []).map((id) => <span className="tag" key={id}>{id}</span>) : <span className="muted">无</span>}</td>
                 <td className="actions">
-                  {(canManageUsers || u.role === "user") && <button className="small-btn" type="button" onClick={() => openGrants(u)}>授权</button>}
-                  {canManageUsers && <button className="danger small-btn" type="button" onClick={() => deleteUser(u.id, u.username)} disabled={u.id === currentUser.id}>删除</button>}
+                  {(canManageUsers || u.role === "user") && <button className="small-btn" type="button" onClick={() => void openGrants(u)} disabled={grantBusy}>授权</button>}
+                  {canManageUsers && <button className="danger small-btn" type="button" onClick={() => void deleteUser(u)} disabled={!u.remote && u.id === currentUser.id}>删除</button>}
                 </td>
               </tr>
             ))}
+            {!users.length && <tr><td colSpan={7} className="muted">暂无用户</td></tr>}
           </tbody>
         </table>
       </section>
       {editingGrants && (
         <div className="modal-backdrop" onClick={() => setEditingGrants(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>分配 Agent 权限</h3>
+            <h3>分配 Agent 权限{editingGrants.deviceName ? ` · ${editingGrants.deviceName}` : ""}</h3>
             <div className="checkbox-list">
-              {agents.map((a) => (
+              {grantAgents.map((a) => (
                 <label key={a.id} className="check-row">
                   <input type="checkbox" checked={grantDraft.includes(a.id)} onChange={(e) => setGrantDraft(e.target.checked ? [...grantDraft, a.id] : grantDraft.filter((x) => x !== a.id))} />
                   <span>{(a.alias || "").trim() || a.name} <code>{a.id}</code>{a.deviceName ? <span className="tag">{a.deviceName}</span> : null}</span>
                   <span className="muted small">{a.kind} · {a.scope}{a.enabled ? "" : " · 已禁用"}</span>
                 </label>
               ))}
-              {!agents.length && <p className="muted">还没有 Agent，请先在「智能体」中创建。</p>}
+              {!grantAgents.length && <p className="muted">还没有 Agent，请先在「智能体」中创建。</p>}
             </div>
             <div className="modal-actions">
               <button type="button" onClick={() => setEditingGrants(null)}>取消</button>
-              <button className="primary" type="button" onClick={() => saveGrants(editingGrants)}>保存授权</button>
+              <button className="primary" type="button" onClick={() => void saveGrants(editingGrants)}>保存授权</button>
             </div>
           </div>
         </div>

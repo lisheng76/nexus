@@ -2,6 +2,16 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.8] - 2026-12-23
+
+### Added
+- Cross-device user management for superadmin: `GET /api/v1/federation/users` aggregates local and connected-device users; remote create/update/delete/agent-grant routes proxy to new peer user endpoints (`/api/v1/peer/users`, `/api/v1/peer/users/:id`, `/api/v1/peer/users/:id/agents`, `/api/v1/peer/all-agents`).
+- The user list now shows a leading "设备名称" column and supports choosing the target device when creating a user.
+
+### Fixed
+- Agent permission assignment modal: long remote agent IDs no longer shrink the checkbox out of view; checkbox size is fixed, text/IDs wrap, and the row layout stays usable on narrow mobile screens.
+- Added integration assertions that superadmin can directly assign federation remote proxy agents to normal users, that admin-level users can see and assign manually added remote agents to normal users, and that superadmin can list/create/update/grant/delete users on a connected remote device.
+
 ## [1.6.7] - 2026-12-23
 
 ### Fixed
@@ -307,6 +317,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.8]: https://github.com/lisheng76/nexus/releases/tag/v1.6.8
 [1.6.7]: https://github.com/lisheng76/nexus/releases/tag/v1.6.7
 [1.6.6]: https://github.com/lisheng76/nexus/releases/tag/v1.6.6
 [1.6.5]: https://github.com/lisheng76/nexus/releases/tag/v1.6.5

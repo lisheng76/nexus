@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.8 — 2026-12-23
+- 超级管理员“用户与权限”可管理所有接入 Nexus 设备的用户：用户列表左侧第一列新增“设备名称”，支持跨设备创建用户、修改角色/状态、删除及分配 Agent 权限
+- 修复“分配 Agent 权限”弹窗中长 ID 的远程智能体复选框被挤压隐藏/无法点击的问题，移动端可正常勾选并保存授权
+- 确认并补充测试：超级管理员可直接将远程智能体分配给普通用户；管理员可为手动添加的远程智能体分配用户
 
 ### v1.6.7 — 2026-12-23
 - 修复设备互联列表中残留大量已下线测试/历史设备的问题：内嵌中继自动清理长时间无心跳的设备，本机同步时下线并移除过期中继设备及其代理智能体/全局供应商镜像

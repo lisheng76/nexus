@@ -153,7 +153,7 @@ export class AuthService extends Service {
     return { ...sanitizeUser(row), agentIds: grants.map((g) => String(g.agent_id)) };
   }
 
-  async updateUser(id: string, patch: Record<string, unknown>, actor: UserPublic): Promise<UserWithGrants> {
+  async updateUser(id: string, patch: Record<string, unknown>, actor: UserPublic, opts?: { allowSelf?: boolean }): Promise<UserWithGrants> {
     const row = this.db.get<any>("SELECT * FROM users WHERE id = ?", id);
     if (!row) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
     const sets: string[] = [];
@@ -164,7 +164,7 @@ export class AuthService extends Service {
     }
     if (patch.role !== undefined) {
       if (patch.role !== "user" && patch.role !== "superadmin" && patch.role !== "admin") throw new HttpError(400, "VALIDATION_ERROR", "role must be user, admin or superadmin");
-      if (id === actor.id && patch.role !== "superadmin") throw new HttpError(400, "CANNOT_DEMOTE_SELF", "You cannot demote yourself");
+      if (!opts?.allowSelf && id === actor.id && patch.role !== "superadmin") throw new HttpError(400, "CANNOT_DEMOTE_SELF", "You cannot demote yourself");
       if (patch.role !== "superadmin" && row.role === "superadmin") {
         const count = this.db.get<any>("SELECT COUNT(*) AS c FROM users WHERE role = 'superadmin' AND status = 'active'");
         if (Number(count?.c || 0) <= 1) throw new HttpError(400, "LAST_ADMIN", "Cannot remove the last superadmin");
@@ -174,7 +174,7 @@ export class AuthService extends Service {
     }
     if (patch.status !== undefined) {
       if (patch.status !== "active" && patch.status !== "disabled") throw new HttpError(400, "VALIDATION_ERROR", "status must be active or disabled");
-      if (id === actor.id && patch.status !== "active") throw new HttpError(400, "CANNOT_DISABLE_SELF", "You cannot disable yourself");
+      if (!opts?.allowSelf && id === actor.id && patch.status !== "active") throw new HttpError(400, "CANNOT_DISABLE_SELF", "You cannot disable yourself");
       if (patch.status !== "active" && row.role === "superadmin") {
         const count = this.db.get<any>("SELECT COUNT(*) AS c FROM users WHERE role = 'superadmin' AND status = 'active'");
         if (Number(count?.c || 0) <= 1) throw new HttpError(400, "LAST_ADMIN", "Cannot disable the last active superadmin");
@@ -224,10 +224,10 @@ export class AuthService extends Service {
     return this.getUser(user.id)!;
   }
 
-  deleteUser(id: string, actor: UserPublic): void {
+  deleteUser(id: string, actor: UserPublic, opts?: { allowSelf?: boolean }): void {
     const row = this.db.get<any>("SELECT * FROM users WHERE id = ?", id);
     if (!row) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
-    if (id === actor.id) throw new HttpError(400, "CANNOT_DELETE_SELF", "You cannot delete yourself");
+    if (!opts?.allowSelf && id === actor.id) throw new HttpError(400, "CANNOT_DELETE_SELF", "You cannot delete yourself");
     if (row.role === "superadmin") {
       const count = this.db.get<any>("SELECT COUNT(*) AS c FROM users WHERE role = 'superadmin'");
       if (Number(count?.c || 0) <= 1) throw new HttpError(400, "LAST_ADMIN", "Cannot delete the last superadmin");
@@ -484,7 +484,16 @@ export class AuthService extends Service {
 
     http.get("/api/v1/users", async (rc) => {
       await this.requireManager(rc);
-      rc.sendJson(200, { users: this.listUsers() });
+      let deviceId = "";
+      let deviceName = "";
+      try {
+        const row = this.db.get<any>("SELECT device_id, name FROM local_device WHERE id = 1");
+        deviceId = String(row?.device_id || "");
+        deviceName = String(row?.name || "");
+      } catch { /* federation plugin not ready */ }
+      rc.sendJson(200, {
+        users: this.listUsers().map((u) => ({ ...u, deviceId, deviceName, remote: false })),
+      });
     });
 
     http.post("/api/v1/users", async (rc) => {

@@ -31,6 +31,11 @@ declare module "@deepseek-ai/cordis" {
 interface AuthLike {
   requireUser(rc: RouteContext): Promise<UserPublic>;
   getUser(id: string): UserPublic | null;
+  listUsers(): any[];
+  createUser(input: any): Promise<UserPublic>;
+  updateUser(id: string, patch: Record<string, unknown>, actor: UserPublic, opts?: { allowSelf?: boolean }): Promise<any>;
+  deleteUser(id: string, actor: UserPublic, opts?: { allowSelf?: boolean }): void;
+  setUserAgents(userId: string, agentIds: unknown, actor: UserPublic): string[];
 }
 interface AuditLike {
   log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
@@ -428,6 +433,70 @@ export class FederationService extends Service {
       const res = await this.callPeer(dev, "GET", "/api/v1/peer/providers");
       rc.sendJson(200, { providers: Array.isArray(res?.providers) ? res.providers : [] });
     });
+
+    // ---------- Cross-device user management (superadmin) ----------
+    http.get("/api/v1/federation/users", async (rc) => {
+      await this.requireSuper(rc);
+      const localId = this.local.device_id;
+      const localName = this.local.name;
+      const localUsers = this.auth.listUsers().map((u: any) => ({
+        ...u, deviceId: localId, deviceName: localName, remote: false,
+      }));
+      const rows = this.db.all<DeviceRow>("SELECT * FROM devices ORDER BY name ASC, id ASC");
+      const devices = [
+        { id: localId, name: localName, online: true, local: true },
+        ...rows.map((d) => ({ id: d.id, name: d.name || d.id, online: Number(d.online) !== 0, local: false })),
+      ];
+      const targets = rows.filter((d) => Number(d.online) !== 0);
+      const results = await Promise.allSettled(targets.map(async (dev) => {
+        const res = await this.callPeer(dev, "GET", "/api/v1/peer/users");
+        return (Array.isArray(res?.users) ? res.users : []).map((u: any) => ({
+          ...u, deviceId: dev.id, deviceName: dev.name || dev.id, remote: true,
+        }));
+      }));
+      const remoteUsers = results.flatMap((r) => r.status === "fulfilled" ? r.value : []);
+      rc.sendJson(200, { users: [...localUsers, ...remoteUsers], devices });
+    });
+    http.post("/api/v1/federation/devices/:id/users", async (rc) => {
+      const actor = await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const res = await this.callPeer(dev, "POST", "/api/v1/peer/users", body);
+      this.audit?.log(actor, "federation.remote_user.create", "user", String(res?.user?.id || ""), { deviceId: dev.id, username: res?.user?.username });
+      rc.sendJson(201, res);
+    });
+    http.patch("/api/v1/federation/devices/:id/users/:userId", async (rc) => {
+      const actor = await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const res = await this.callPeer(dev, "PATCH", `/api/v1/peer/users/${encodeURIComponent(rc.params.userId)}`, body);
+      this.audit?.log(actor, "federation.remote_user.update", "user", rc.params.userId, { deviceId: dev.id, fields: Object.keys(body) });
+      rc.sendJson(200, res);
+    });
+    http.delete("/api/v1/federation/devices/:id/users/:userId", async (rc) => {
+      const actor = await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      await this.callPeer(dev, "DELETE", `/api/v1/peer/users/${encodeURIComponent(rc.params.userId)}`);
+      this.audit?.log(actor, "federation.remote_user.delete", "user", rc.params.userId, { deviceId: dev.id });
+      rc.sendNoContent();
+    });
+    http.put("/api/v1/federation/devices/:id/users/:userId/agents", async (rc) => {
+      const actor = await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const res = await this.callPeer(dev, "PUT", `/api/v1/peer/users/${encodeURIComponent(rc.params.userId)}/agents`, body);
+      this.audit?.log(actor, "federation.remote_user.agents.update", "user", rc.params.userId, { deviceId: dev.id, agentIds: res?.agentIds || [] });
+      rc.sendJson(200, res);
+    });
+    http.get("/api/v1/federation/devices/:id/user-agents", async (rc) => {
+      await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      const res = await this.callPeer(dev, "GET", "/api/v1/peer/all-agents");
+      rc.sendJson(200, { agents: Array.isArray(res?.agents) ? res.agents : [] });
+    });
   }
 
   private registerPeerRoutes(http: HttpServer): void {
@@ -500,6 +569,25 @@ export class FederationService extends Service {
     });
     wrap("GET", "/api/v1/peer/friends/:userId/agents", (rc) => {
       rc.sendJson(200, this.peerFriendAgents(rc.params.userId));
+    });
+    wrap("GET", "/api/v1/peer/users", (rc) => {
+      rc.sendJson(200, this.peerListUsers());
+    });
+    wrap("POST", "/api/v1/peer/users", async (rc, fromId, body) => {
+      rc.sendJson(201, await this.peerCreateUser(fromId, body));
+    });
+    wrap("GET", "/api/v1/peer/all-agents", (rc) => {
+      rc.sendJson(200, { agents: this.agents.listAll() });
+    });
+    wrap("PATCH", "/api/v1/peer/users/:id", async (rc, fromId, body) => {
+      rc.sendJson(200, await this.peerUpdateUser(fromId, rc.params.id, body));
+    });
+    wrap("DELETE", "/api/v1/peer/users/:id", (rc, fromId) => {
+      this.peerDeleteUser(fromId, rc.params.id);
+      rc.sendNoContent();
+    });
+    wrap("PUT", "/api/v1/peer/users/:id/agents", (rc, fromId, body) => {
+      rc.sendJson(200, this.peerSetUserAgents(fromId, rc.params.id, body));
     });
   }
 
@@ -929,6 +1017,14 @@ export class FederationService extends Service {
     if (method === "POST" && p === "/api/v1/peer/friends/invite-accept") return this.peerAcceptFriendInvite(fromId, body);
     m = /^\/api\/v1\/peer\/friends\/([^/]+)\/agents$/.exec(p);
     if (m && method === "GET") return this.peerFriendAgents(decodeURIComponent(m[1]));
+    if (method === "GET" && p === "/api/v1/peer/users") return this.peerListUsers();
+    if (method === "POST" && p === "/api/v1/peer/users") return await this.peerCreateUser(fromId, body);
+    if (method === "GET" && p === "/api/v1/peer/all-agents") return { agents: this.agents.listAll() };
+    m = /^\/api\/v1\/peer\/users\/([^/]+)\/agents$/.exec(p);
+    if (m && method === "PUT") return this.peerSetUserAgents(fromId, decodeURIComponent(m[1]), body);
+    m = /^\/api\/v1\/peer\/users\/([^/]+)$/.exec(p);
+    if (m && method === "PATCH") return await this.peerUpdateUser(fromId, decodeURIComponent(m[1]), body);
+    if (m && method === "DELETE") { this.peerDeleteUser(fromId, decodeURIComponent(m[1])); return { ok: true }; }
     throw new HttpError(404, "PEER_ROUTE_NOT_FOUND", `Unknown peer route: ${method} ${p}`);
   }
 
@@ -1125,6 +1221,38 @@ export class FederationService extends Service {
     if (!existing) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found");
     if (this.isProxyAgent(existing)) throw new HttpError(403, "FORBIDDEN", "Cannot delete proxy agent");
     this.agents.delete(id);
+  }
+  private peerActor(): UserPublic {
+    const actor = this.superadminUser();
+    if (!actor) throw new HttpError(500, "NO_SUPERADMIN", "Local superadmin missing");
+    return actor;
+  }
+  private peerListUsers() {
+    return { users: this.auth.listUsers() };
+  }
+  private async peerCreateUser(fromId: string, body: any) {
+    const actor = this.peerActor();
+    const input = isRecord(body) ? body : {};
+    const user = await this.auth.createUser(input);
+    this.audit?.log(actor, "federation.peer_user.create", "user", user.id, { fromDeviceId: fromId, username: user.username, role: user.role });
+    return { user: { ...user, agentIds: [] } };
+  }
+  private async peerUpdateUser(fromId: string, id: string, body: any) {
+    const actor = this.peerActor();
+    const user = await this.auth.updateUser(id, isRecord(body) ? body : {}, actor, { allowSelf: true });
+    this.audit?.log(actor, "federation.peer_user.update", "user", id, { fromDeviceId: fromId, fields: Object.keys(isRecord(body) ? body : {}).filter((k) => k !== "password") });
+    return { user };
+  }
+  private peerDeleteUser(fromId: string, id: string) {
+    const actor = this.peerActor();
+    this.auth.deleteUser(id, actor, { allowSelf: true });
+    this.audit?.log(actor, "federation.peer_user.delete", "user", id, { fromDeviceId: fromId });
+  }
+  private peerSetUserAgents(fromId: string, id: string, body: any) {
+    const actor = this.peerActor();
+    const agentIds = this.auth.setUserAgents(id, isRecord(body) ? body.agentIds : [], actor);
+    this.audit?.log(actor, "federation.peer_user.agents.update", "user", id, { fromDeviceId: fromId, agentIds });
+    return { userId: id, agentIds };
   }
   private peerProviders() {
     const rows = this.db.all<any>("SELECT id, name, kind, models_json, default_model, scope, enabled, federation_device_id FROM llm_providers ORDER BY scope DESC, name ASC");

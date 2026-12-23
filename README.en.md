@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.6.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.6.8 — 2026-12-23
+- Superadmin user management now covers users across all connected Nexus devices: the user list has a new first column "Device Name" and supports creating users, changing role/status, deleting, and assigning agent permissions on remote devices
+- Fixed the agent-permission modal squeezing/hiding checkboxes for remote agents with long IDs, so they can be selected and saved on mobile
+- Verified and added tests: superadmin can assign remote agents directly to normal users; admins can assign manually added remote agents to users
 
 ### v1.6.7 — 2026-12-23
 - Fixed stale offline/test devices piling up in the Device Federation list: the embedded relay expires devices that stop heartbeating, and local sync now removes expired relay devices along with their proxy agents and mirrored global providers
