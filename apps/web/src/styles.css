@@ -677,6 +677,10 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .call-panel .banner { margin: 6px 12px 0; }
 .call-panel .banner.error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .call-https-link { margin-left: auto; padding: 4px 9px; font-size: 0.78rem; color: var(--accent); border-color: var(--accent); }
+.voice-stt-test { margin-top: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel2); }
+.voice-stt-test .card-head { margin-bottom: 4px; flex-wrap: wrap; }
+.voice-stt-test h3 { margin: 0; font-size: 0.92rem; }
+.voice-stt-test .banner { margin: 6px 0 0; }
 .voice-models-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 8px; }
 .voice-model-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--panel2); min-width: 0; }
 .voice-model-card .card-head { margin-bottom: 4px; align-items: flex-start; }

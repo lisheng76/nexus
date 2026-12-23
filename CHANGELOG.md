@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.8] - 2026-12-23
+
+### Fixed
+- Selecting SenseVoice while `localAsrModel` still pointed at a faster-whisper model no longer spawns the SenseVoice worker against the wrong directory: local model ids are validated against the selected engine and fallback to `sensevoice-small` / `faster-whisper-small`; missing local ASR models auto-start downloading; SenseVoice worker explicitly runs with `device="cpu"` and `kaldi-native-fbank` is included in the Python requirements so FunASR feature extraction works.
+- Voice settings STT test now uses the current form selections (provider, local engine/model, language) via query params without saving first, shows recording state/timer, supports stopping or uploading an audio file, and reports provider/model/latency/errors clearly.
+- Realtime calls start with camera off by default (audio-only permission) and only request/enable the camera when the user clicks "开启摄像头".
+
 ## [1.7.7] - 2026-12-23
 
 ### Changed
@@ -405,6 +412,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.8]: https://github.com/lisheng76/nexus/releases/tag/v1.7.8
 [1.7.7]: https://github.com/lisheng76/nexus/releases/tag/v1.7.7
 [1.7.6]: https://github.com/lisheng76/nexus/releases/tag/v1.7.6
 [1.7.5]: https://github.com/lisheng76/nexus/releases/tag/v1.7.5

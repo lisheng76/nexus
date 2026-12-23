@@ -801,42 +801,24 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       throw new Error("当前浏览器不支持麦克风/摄像头 API");
     }
     const audioDevice = typeof prefs?.micId === "string" ? prefs.micId : "";
-    const cameraDevice = typeof prefs?.cameraId === "string" ? prefs.cameraId : "";
     const baseAudio: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
-    const baseVideo: MediaTrackConstraints = { width: { ideal: 640 }, height: { ideal: 480 } };
     if (audioDevice) baseAudio.deviceId = { exact: audioDevice };
-    if (cameraDevice) baseVideo.deviceId = { exact: cameraDevice };
+    // Calls start in voice mode: the camera is only requested after the user clicks "开启摄像头".
     let stream: MediaStream | null = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio, video: baseVideo });
-    } catch (e1) {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-      } catch (e2) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          setCameraAvailable(false);
-        } catch {
-          throw e2;
-        }
-      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio, video: false });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
     }
     const audioTracks = stream.getAudioTracks();
-    const videoTracks = stream.getVideoTracks();
     if (!audioTracks.length) throw new Error("未获取到麦克风音轨");
     micStreamRef.current = new MediaStream(audioTracks);
-    if (videoTracks.length) {
-      videoTrackRef.current = videoTracks[0];
-      const fm = String((videoTracks[0].getSettings?.() as any)?.facingMode || "");
-      if (fm === "environment") { facingModeRef.current = "environment"; setFacingMode("environment"); }
-      else { facingModeRef.current = "user"; setFacingMode("user"); }
-      cameraOnRef.current = true;
-      setCameraOn(true);
-    } else {
-      setCameraAvailable(false);
-      cameraOnRef.current = false;
-      setCameraOn(false);
-    }
+    videoTrackRef.current = null;
+    cameraOnRef.current = false;
+    setCameraOn(false);
+    setCameraAvailable(true);
+    facingModeRef.current = "user";
+    setFacingMode("user");
     const Ctx = window.AudioContext || (window as any).webkitAudioContext;
     const ctx: AudioContext = new Ctx();
     audioCtxRef.current = ctx;

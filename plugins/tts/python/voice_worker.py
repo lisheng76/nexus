@@ -95,7 +95,7 @@ class FasterWhisperEngine:
 class SenseVoiceEngine:
     def __init__(self, model_path):
         from funasr import AutoModel
-        self.model = AutoModel(model=model_path, trust_remote_code=True, disable_update=True)
+        self.model = AutoModel(model=model_path, trust_remote_code=True, disable_update=True, device="cpu")
 
     def warmup(self):
         pass

@@ -299,11 +299,15 @@ export class TtsService extends Service {
       const audio = await readRawBody(rc.req);
       if (!audio.length) throw new HttpError(400, "VALIDATION_ERROR", "audio body is required");
       const mime = String(rc.req.headers["content-type"] || "audio/webm").split(";")[0].trim();
+      const provider = String(rc.query.get("provider") || "").trim();
+      const localAsrProvider = String(rc.query.get("localAsrProvider") || "").trim();
+      const localAsrModel = String(rc.query.get("localAsrModel") || "").trim();
+      const language = String(rc.query.get("language") || "").trim();
       try {
-        const result = await this.transcribe(user.id, audio, mime);
+        const result = await this.transcribe(user.id, audio, mime, { provider, language, localAsrProvider, localAsrModel });
         rc.sendJson(200, { ok: true, ...result });
       } catch (e) {
-        rc.sendJson(200, { ok: false, error: String((e as Error)?.message || e) });
+        rc.sendJson(200, { ok: false, error: String((e as Error)?.message || e), code: String((e as any)?.code || "") });
       }
     });
     http.get("/api/v1/tts/voices", async (rc) => {
@@ -712,8 +716,9 @@ export class TtsService extends Service {
     return { provider, voice };
   }
 
-  resolveSttProvider(userId: string, requestedProvider = ""): { provider: string; model: string } {
+  resolveSttProvider(userId: string, requestedProvider = "", overrides: { localAsrProvider?: string; localAsrModel?: string } = {}): { provider: string; model: string } {
     const prefs = this.getUserVoicePrefs(userId);
+    const prefLocalAsrProvider = overrides.localAsrProvider || prefs.localAsrProvider || "faster-whisper";
     let provider = (requestedProvider || "").trim();
     if (!provider || provider === "auto") {
       const pref = (prefs.sttProvider || "").trim();
@@ -724,15 +729,20 @@ export class TtsService extends Service {
     if (!provider) {
       if (global.realtime.allowUserCustomApis && data.stt.enabled && data.stt.baseUrl) provider = "personal-stt";
       else if (global.stt.enabled && global.stt.baseUrl) provider = "http-stt";
-      else if (prefs.localAsrProvider === "sensevoice") provider = "sensevoice";
+      else if (prefLocalAsrProvider === "sensevoice") provider = "sensevoice";
       else provider = "faster-whisper";
     }
     const localEngine = provider === "sensevoice" ? "sensevoice" : "faster-whisper";
+    const requestedLocalModel = (overrides.localAsrModel || prefs.localAsrModel || "").trim();
+    const requestedDef = requestedLocalModel ? VOICE_MODELS.find((m) => m.id === requestedLocalModel) : null;
+    const localModel = requestedDef && requestedDef.engine === localEngine
+      ? requestedDef.id
+      : (localEngine === "sensevoice" ? "sensevoice-small" : "faster-whisper-small");
     const model = provider === "personal-stt"
       ? (data.stt.model || "whisper-1")
       : provider === "http-stt"
         ? (global.stt.model || "whisper-1")
-        : (prefs.localAsrModel || (localEngine === "sensevoice" ? "sensevoice-small" : "faster-whisper-small"));
+        : localModel;
     return { provider, model };
   }
 
@@ -776,8 +786,8 @@ export class TtsService extends Service {
     return text.trim();
   }
 
-  async transcribe(userId: string, audio: Buffer, mime: string, opts: { provider?: string; language?: string } = {}): Promise<{ text: string; provider: string; model: string }> {
-    const resolved = this.resolveSttProvider(userId, opts.provider || "");
+  async transcribe(userId: string, audio: Buffer, mime: string, opts: { provider?: string; language?: string; localAsrProvider?: string; localAsrModel?: string } = {}): Promise<{ text: string; provider: string; model: string }> {
+    const resolved = this.resolveSttProvider(userId, opts.provider || "", { localAsrProvider: opts.localAsrProvider, localAsrModel: opts.localAsrModel });
     const global = this.getVoiceConfig();
     const data = this.getUserVoiceData(userId);
     const language = opts.language || global.stt.language || "zh";
@@ -800,11 +810,8 @@ export class TtsService extends Service {
       const modelStatus = this.runtime.listModels().find((m) => m.id === modelId);
       if (!modelStatus) throw new HttpError(400, "VOICE_MODEL_NOT_FOUND", `未知本地语音模型：${modelId}`);
       if (!modelStatus.downloaded) {
-        if (engine === "faster-whisper") {
-          try { this.runtime.startDownload(modelId); } catch { /* ignore */ }
-          throw new HttpError(409, "VOICE_MODEL_DOWNLOADING", `本地语音模型 ${modelId} 尚未下载，已开始自动下载，请稍后重试`);
-        }
-        throw new HttpError(409, "VOICE_MODEL_NOT_DOWNLOADED", `本地语音模型 ${modelId} 尚未下载，请先在“语音模型”设置中下载`);
+        try { this.runtime.startDownload(modelId); } catch { /* ignore */ }
+        throw new HttpError(409, "VOICE_MODEL_DOWNLOADING", `本地语音模型 ${modelId} 尚未下载，已开始自动下载，请稍后重试`);
       }
       const text = await this.runtime.transcribeLocal(engine, modelId, audio, mime, language);
       return { text, provider: engine, model: modelId };

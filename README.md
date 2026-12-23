@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.8 — 2026-12-23
+- 修复选择 SenseVoice 时仍使用 faster-whisper 模型目录导致本地引擎退出的问题：本地 ASR 模型按当前引擎校验/过滤，模型不匹配时自动回退到该引擎默认模型；本地 ASR 模型未下载时自动开始下载并提示；补充 `kaldi-native-fbank` 依赖并让 SenseVoice 显式使用 CPU 运行
+- 优化“语音识别测试”：直接使用表单当前选择的识别方案/模型（无需先保存）、显示实时录音计时与“停止并识别”、支持上传音频文件测试，结果展示实际使用的供应商/模型/耗时与错误信息
+- 实时通话默认进入语音模式，摄像头默认关闭且不请求摄像头权限；点击“开启摄像头”后才打开摄像头并开始画面理解
 
 ### v1.7.7 — 2026-12-23
 - 增强实时通话人声检测：基于频谱能量分布（100–4000Hz 人声频段占比 + 谱平坦度）与自适应背景噪声底、持续帧判定，过滤风扇/敲击/环境杂音等非人声

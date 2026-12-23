@@ -64,19 +64,30 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
   const [msg, setMsg] = useState("");
   const [testText, setTestText] = useState("你好，这是 Nexus 语音模型测试。");
   const [testAudioUrl, setTestAudioUrl] = useState("");
-  const [asrBusy, setAsrBusy] = useState(false);
+  const [asrPhase, setAsrPhase] = useState<"idle" | "recording" | "uploading">("idle");
+  const [asrElapsed, setAsrElapsed] = useState(0);
   const [asrResult, setAsrResult] = useState("");
+  const [asrMeta, setAsrMeta] = useState("");
+  const [asrErr, setAsrErr] = useState("");
   const asrRecRef = useRef<MediaRecorder | null>(null);
   const asrStreamRef = useRef<MediaStream | null>(null);
   const asrChunksRef = useRef<Blob[]>([]);
+  const asrTimerRef = useRef<number | null>(null);
+  const asrAutoStopRef = useRef<number | null>(null);
+  const asrFileRef = useRef<HTMLInputElement | null>(null);
   const pollRef = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     try {
       const data = await api<VoiceConfig>("/api/v1/voice/config");
       setCfg(data);
+      const prefs = { ...data.personal.prefs };
+      const engineModels = data.models.filter((m) => m.kind === "asr" && m.engine === (prefs.localAsrProvider || "faster-whisper"));
+      if (!engineModels.some((m) => m.id === prefs.localAsrModel)) {
+        prefs.localAsrModel = engineModels.find((m) => m.downloaded)?.id || engineModels[0]?.id || "";
+      }
       setPersonal({
-        ...data.personal.prefs,
+        ...prefs,
         ttsApi: { ...data.personal.ttsApi },
         sttApi: { ...data.personal.sttApi },
       });
@@ -96,6 +107,12 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => () => {
+    if (asrTimerRef.current) window.clearInterval(asrTimerRef.current);
+    if (asrAutoStopRef.current) window.clearTimeout(asrAutoStopRef.current);
+    try { if (asrRecRef.current && asrRecRef.current.state !== "inactive") asrRecRef.current.stop(); } catch { /* ignore */ }
+    try { asrStreamRef.current?.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+  }, []);
   useEffect(() => {
     const md = navigator.mediaDevices;
     if (!md?.enumerateDevices) return;
@@ -245,44 +262,81 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
     } catch (e) { setErr(errMessage(e)); }
   }
 
+  function sttTestQuery(): string {
+    const q = new URLSearchParams();
+    if (personal?.sttProvider) q.set("provider", personal.sttProvider);
+    if (personal?.localAsrProvider) q.set("localAsrProvider", personal.localAsrProvider);
+    if (personal?.localAsrModel) q.set("localAsrModel", personal.localAsrModel);
+    if (personal?.sttApi?.language) q.set("language", personal.sttApi.language);
+    return q.toString();
+  }
+
+  async function runSttTest(blob: Blob, label = "") {
+    setErr(""); setAsrErr(""); setAsrResult(""); setAsrMeta(""); setAsrPhase("uploading");
+    const startedAt = Date.now();
+    try {
+      const r = await fetch(`/api/v1/voice/stt-test?${sttTestQuery()}`, {
+        method: "POST", credentials: "same-origin",
+        headers: { "content-type": blob.type || "audio/webm" },
+        body: blob,
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || data.ok === false) {
+        const extra = data.code === "VOICE_MODEL_DOWNLOADING" ? "（模型已开始后台下载，完成后可再次测试）" : "";
+        throw new Error(`${data.error || data?.error?.message || `HTTP ${r.status}`}${extra}`);
+      }
+      setAsrResult(String(data.text || ""));
+      setAsrMeta(`${data.provider || personal?.sttProvider || "auto"} / ${data.model || "-"} · ${Date.now() - startedAt}ms${label ? ` · ${label}` : ""}`);
+    } catch (e) { setAsrErr(errMessage(e)); }
+    finally { setAsrPhase("idle"); }
+  }
+
   async function toggleSttTest() {
-    setErr("");
-    if (asrRecRef.current && asrRecRef.current.state !== "inactive") {
-      asrRecRef.current.stop();
+    setErr(""); setAsrErr("");
+    if (asrPhase === "recording") {
+      try { if (asrRecRef.current && asrRecRef.current.state !== "inactive") asrRecRef.current.stop(); } catch { /* ignore */ }
       return;
     }
-    if (!navigator.mediaDevices?.getUserMedia) { setErr("当前环境无法使用麦克风（需要 HTTPS 或 localhost）"); return; }
+    if (asrPhase === "uploading") return;
+    if (!navigator.mediaDevices?.getUserMedia) { setAsrErr("当前环境无法使用麦克风（需要 HTTPS 或 localhost）"); return; }
     try {
-      setAsrBusy(true); setAsrResult("");
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      setAsrResult(""); setAsrMeta("");
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       asrStreamRef.current = stream;
       const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
       const mime = candidates.find((t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t)) || "";
       const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       asrRecRef.current = rec;
       asrChunksRef.current = [];
+      setAsrPhase("recording");
+      setAsrElapsed(0);
+      const started = Date.now();
+      if (asrTimerRef.current) window.clearInterval(asrTimerRef.current);
+      asrTimerRef.current = window.setInterval(() => setAsrElapsed(Math.floor((Date.now() - started) / 1000)), 200);
+      const finish = () => {
+        if (asrTimerRef.current) { window.clearInterval(asrTimerRef.current); asrTimerRef.current = null; }
+        if (asrAutoStopRef.current) { window.clearTimeout(asrAutoStopRef.current); asrAutoStopRef.current = null; }
+        try { if (rec.state !== "inactive") rec.stop(); } catch { /* ignore */ }
+      };
       rec.ondataavailable = (ev) => { if (ev.data.size) asrChunksRef.current.push(ev.data); };
       rec.onstop = async () => {
-        asrBusy && setAsrBusy(false);
         try { stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
         asrStreamRef.current = null; asrRecRef.current = null;
         const blob = new Blob(asrChunksRef.current, { type: rec.mimeType || mime || "audio/webm" });
-        if (!blob.size) { setAsrResult(""); return; }
-        try {
-          const r = await fetch("/api/v1/voice/stt-test", {
-            method: "POST", credentials: "same-origin",
-            headers: { "content-type": blob.type || "audio/webm" },
-            body: blob,
-          });
-          const data = await r.json().catch(() => ({}));
-          if (!r.ok || data.ok === false) throw new Error(data.error || data?.error?.message || `HTTP ${r.status}`);
-          setAsrResult(data.text || "");
-        } catch (e) { setErr(`识别测试失败：${errMessage(e)}`); }
+        if (!blob.size) { setAsrErr("没有录到音频，请检查麦克风权限"); setAsrPhase("idle"); return; }
+        await runSttTest(blob, "麦克风");
       };
       rec.start();
-      window.setTimeout(() => { try { if (rec.state !== "inactive") rec.stop(); } catch { /* ignore */ } }, 6000);
-      setMsg("正在录音测试（6 秒后自动停止，也可再次点击停止）");
-    } catch (e) { setAsrBusy(false); setErr(errMessage(e)); }
+      asrAutoStopRef.current = window.setTimeout(() => { try { if (rec.state !== "inactive") rec.stop(); } catch { /* ignore */ } }, 10000);
+      setMsg("正在录音测试：说完后点击“停止并识别”（最长 10 秒自动停止）");
+    } catch (e) { setAsrPhase("idle"); setAsrErr(errMessage(e)); }
+  }
+
+  async function onSttFile(file: File | null) {
+    if (!file) return;
+    setErr(""); setAsrErr("");
+    if (!file.size) { setAsrErr("选择的音频文件为空"); return; }
+    await runSttTest(new Blob([await file.arrayBuffer()], { type: file.type || "audio/wav" }), file.name);
   }
 
   if (!cfg || !personal || !admin) {
@@ -324,15 +378,23 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
             </select>
           </label>
           <label>本地语音识别引擎
-            <select value={personal.localAsrProvider} onChange={(e) => setPersonal({ ...personal, localAsrProvider: e.target.value })}>
+            <select
+              value={personal.localAsrProvider}
+              onChange={(e) => {
+                const nextProvider = e.target.value;
+                const nextModels = cfg.models.filter((m) => m.kind === "asr" && m.engine === nextProvider);
+                const nextModel = nextModels.find((m) => m.downloaded)?.id || nextModels[0]?.id || "";
+                setPersonal({ ...personal, localAsrProvider: nextProvider, localAsrModel: nextModel });
+              }}
+            >
               <option value="faster-whisper">Faster Whisper（默认）</option>
               <option value="sensevoice">SenseVoice</option>
             </select>
           </label>
-          <label>本地 ASR 模型
+          <label>本地 ASR 模型（当前引擎）
             <select value={personal.localAsrModel} onChange={(e) => setPersonal({ ...personal, localAsrModel: e.target.value })}>
               <option value="">引擎默认</option>
-              {cfg.models.filter((m) => m.kind === "asr").map((m) => <option key={m.id} value={m.id}>{m.name}{m.downloaded ? "" : "（未下载）"}</option>)}
+              {cfg.models.filter((m) => m.kind === "asr" && m.engine === personal.localAsrProvider).map((m) => <option key={m.id} value={m.id}>{m.name}{m.downloaded ? "" : "（未下载）"}</option>)}
             </select>
           </label>
           <label>本地 TTS 模型
@@ -375,14 +437,47 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
           <label>识别语言<input value={personal.sttApi.language} onChange={(e) => setPersonal({ ...personal, sttApi: { ...personal.sttApi, language: e.target.value } })} placeholder="zh" /></label>
           <div className="form-actions">
             <button type="button" onClick={() => void playTestAudio()}>试听 TTS</button>
-            <button type="button" onClick={() => void toggleSttTest()} disabled={asrBusy && !asrRecRef.current}>{asrBusy ? "停止录音测试" : "开始语音识别测试"}</button>
             <button className="primary" type="submit" disabled={busyPersonal}>{busyPersonal ? "保存中…" : "保存个人设置"}</button>
           </div>
         </form>
         <div className="form grid2" style={{ marginTop: 10 }}>
           <label>试听文本<input value={testText} onChange={(e) => setTestText(e.target.value)} /></label>
           {testAudioUrl && <div className="full-span"><audio controls src={testAudioUrl} /></div>}
-          {asrResult && <div className="full-span muted small">识别结果：{asrResult}</div>}
+        </div>
+        <div className="voice-stt-test">
+          <div className="card-head">
+            <h3>语音识别测试</h3>
+            <span className="muted small">
+              测试配置：{(personal.sttProvider === "auto" ? `自动（本地 ${personal.localAsrProvider}/${personal.localAsrModel || "默认"}）` : personal.sttProvider)}
+              {personal.sttProvider === "personal-stt" ? ` / ${personal.sttApi.model || "默认"}` : personal.sttProvider === "http-stt" ? ` / ${admin.stt.model || "默认"}` : ` / ${personal.localAsrModel || "默认"}`}
+            </span>
+          </div>
+          {(() => {
+            const selectedModel = cfg.models.find((m) => m.id === personal.localAsrModel);
+            const localActive = ["auto", "faster-whisper", "sensevoice"].includes(personal.sttProvider);
+            return localActive && selectedModel && !selectedModel.downloaded ? (
+              <div className="banner warn">本地模型 {selectedModel.name} 尚未下载，测试时会自动开始下载；请稍候在“本地语音模型”中查看进度后再试。</div>
+            ) : null;
+          })()}
+          <div className="actions" style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              className={asrPhase === "recording" ? "danger" : ""}
+              onClick={() => void toggleSttTest()}
+              disabled={asrPhase === "uploading"}
+            >
+              {asrPhase === "recording" ? "停止并识别" : asrPhase === "uploading" ? "识别中…" : "开始录音识别测试"}
+            </button>
+            <label className="button-link" style={{ cursor: "pointer" }}>
+              上传音频测试
+              <input ref={asrFileRef} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0] || null; e.target.value = ""; void onSttFile(f); }} />
+            </label>
+            {asrPhase === "recording" && <span className="muted small">● 录音中 {asrElapsed}s（最多 10 秒，说完点击“停止并识别”）</span>}
+            {asrPhase === "uploading" && <span className="muted small">正在识别，请稍候…</span>}
+          </div>
+          {asrResult && <div className="banner ok">识别结果{asrMeta ? `（${asrMeta}）` : ""}：{asrResult}</div>}
+          {asrErr && <div className="banner error">{asrErr}<button className="small-btn" type="button" onClick={() => setAsrErr("")}>关闭</button></div>}
+          <p className="muted small" style={{ marginBottom: 0 }}>测试会直接使用上方当前选择的方案和模型（无需先保存），支持麦克风录音或上传音频文件；本地模型首次使用/未下载时会自动下载。</p>
         </div>
       </section>
 

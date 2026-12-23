@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.8 — 2026-12-23
+- Fixed selecting SenseVoice still using the faster-whisper model directory and crashing the local worker: local ASR models are now validated/filtered by engine (auto-fallback to that engine's default), and missing local ASR models auto-start downloading with a clear message
+- Improved Voice Recognition Test in settings: tests the currently selected provider/model without saving first, shows live recording timer with "Stop and recognize", supports audio file upload, and displays actual provider/model/latency/errors
+- Realtime calls now start in voice mode with the camera off by default and do not request camera permission; clicking "开启摄像头" enables the camera and vision
 
 ### v1.7.7 — 2026-12-23
 - Improved realtime human-voice detection: spectral voice-band ratio (100–4000Hz), spectral flatness, adaptive background noise floor and sustained-frame confirmation reject noise such as fans, taps and ambient sounds

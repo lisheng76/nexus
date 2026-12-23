@@ -257,6 +257,11 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.ok(voiceCfg.data.models.some((m) => m.id === "sensevoice-small"));
   assert.ok(voiceCfg.data.models.some((m) => m.id === "cosyvoice2-0.5b"));
   assert.equal(voiceCfg.data.effective.tts.provider, "edge-tts");
+  // Selecting SenseVoice with an old faster-whisper model id must resolve to the SenseVoice model.
+  await admin.api("PUT", "/api/v1/voice/preferences", { sttProvider: "sensevoice", localAsrProvider: "sensevoice", localAsrModel: "faster-whisper-small" });
+  const mismatchCfg = await admin.api("GET", "/api/v1/voice/config");
+  assert.equal(mismatchCfg.data.effective.stt.provider, "sensevoice");
+  assert.equal(mismatchCfg.data.effective.stt.model, "sensevoice-small");
   // Base URLs entered with a full /audio/speech suffix are normalized instead of producing doubled paths.
   const normTts = await admin.api("PUT", "/api/v1/admin/tts", {
     defaultProvider: "edge-tts",
