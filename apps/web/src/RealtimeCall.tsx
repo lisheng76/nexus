@@ -107,11 +107,22 @@ function stageLabel(stage: string, listening: boolean): string {
   }
 }
 
+function isSecureOrigin(): boolean {
+  const host = window.location.hostname;
+  return !!window.isSecureContext || window.location.protocol === "https:" || host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+}
+
+function currentHttpsUrl(): string {
+  const port = window.location.port ? `:${window.location.port}` : "";
+  return `https://${window.location.hostname}${port}${window.location.pathname}${window.location.search}`;
+}
+
 export default function RealtimeCall({ scope, targetId, agentId, agentName, initialCallId, onClose, onEnded }: RealtimeCallProps) {
   const [call, setCall] = useState<CallInfo | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [error, setError] = useState("");
+  const [httpsHint, setHttpsHint] = useState("");
   const [warnings, setWarnings] = useState<string[]>([]);
   const [stage, setStage] = useState("preparing");
   const [listening, setListening] = useState(false);
@@ -682,7 +693,22 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   }, [stopPlayback]);
 
   const setupMedia = useCallback(async (prefs: any) => {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error("当前环境无法使用麦克风和摄像头（需要 HTTPS 或 localhost）");
+    if (!isSecureOrigin() || !navigator.mediaDevices?.getUserMedia) {
+      let tlsAvailable = false;
+      try {
+        const meta = await api<{ https?: boolean }>("/api/v1/meta");
+        tlsAvailable = !!meta.https;
+      } catch { /* ignore */ }
+      const httpsUrl = tlsAvailable ? currentHttpsUrl() : "";
+      if (!isSecureOrigin()) {
+        const err = new Error(tlsAvailable
+          ? "当前通过 HTTP 访问，浏览器只允许在 HTTPS 或 localhost 下使用麦克风和摄像头。请打开下方 HTTPS 安全地址（自签证书首次访问需点击“高级 → 继续前往”）。"
+          : "当前通过 HTTP 访问，浏览器只允许在 HTTPS 或 localhost 下使用麦克风和摄像头。请配置 HTTPS 反向代理后访问。");
+        (err as any).httpsUrl = httpsUrl;
+        throw err;
+      }
+      throw new Error("当前浏览器不支持麦克风/摄像头 API");
+    }
     const audioDevice = typeof prefs?.micId === "string" ? prefs.micId : "";
     const cameraDevice = typeof prefs?.cameraId === "string" ? prefs.cameraId : "";
     const baseAudio: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
@@ -815,6 +841,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       setInitialized(true);
     } catch (e) {
       const message = errMessage(e);
+      const hint = (e as any)?.httpsUrl ? String((e as any).httpsUrl) : "";
+      setHttpsHint(hint);
       setError(message);
       setStageBoth("ended");
       if (activeCall?.status === "active") {
@@ -1025,7 +1053,13 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           </div>
         </header>
 
-        {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
+        {error && (
+          <div className="banner error">
+            <span>{error}</span>
+            {httpsHint && <a className="button-link call-https-link" href={httpsHint}>打开 HTTPS 地址</a>}
+            <button className="small-btn" type="button" onClick={() => setError("")}>关闭</button>
+          </div>
+        )}
         {warnings.map((w, i) => <div className="banner warn" key={`${i}:${w}`}>{w}</div>)}
 
         <div className="call-stage">

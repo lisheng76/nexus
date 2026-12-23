@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.1 — 2026-12-23
+- 网关默认在同一监听端口复用 HTTP 与 HTTPS：自动生成包含本机 IP/主机名的自签证书（`<data>/tls`），无需额外端口或反向代理即可用 `https://<当前访问地址>:<NEXUS_PORT>/` 访问；也支持通过 `NEXUS_TLS_CERT` / `NEXUS_TLS_KEY` 配置正式证书，`NEXUS_TLS_DISABLED=1` 可关闭
+- 修复通过非 HTTPS 地址访问时无法使用麦克风/摄像头的问题：实时通话在检测到非安全上下文时给出明确提示和“打开 HTTPS 地址”按钮，点击后使用同端口 HTTPS（首次需信任自签证书）即可正常授权麦克风和摄像头
+- 公网转发/反向代理保持 TCP 透传或 HTTPS 终止均可工作；WebSocket 在 HTTPS 下自动使用 `wss://`
 
 ### v1.7.0 — 2026-12-23
 - 新增内置“实时通话”插件：在单聊/群聊中发起浏览器与 Agent 的实时语音视频通话，支持 VAD 免打扰对话、说话打断、逐句语音播报并同步显示文字；群聊一次只呼叫选定 Agent，通话期间锁定会话，转写和产物写入原会话/群聊

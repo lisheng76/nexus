@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.1] - 2026-12-23
+
+### Fixed
+- Microphone/camera unavailable over plain HTTP (`当前环境无法使用麦克风和摄像头（需要 HTTPS 或 localhost）`): gateway now multiplexes HTTP and HTTPS on the same `NEXUS_PORT` using an auto-generated self-signed certificate stored in `<data>/tls` (SAN includes localhost, hostname, 127.0.0.1, ::1 and all current non-internal machine IPs). Both `http://host:port` and `https://host:port` work simultaneously; `NEXUS_TLS_CERT`/`NEXUS_TLS_KEY` can provide a real certificate, `NEXUS_TLS_HOSTS` adds extra SANs, and `NEXUS_TLS_DISABLED=1` disables HTTPS.
+- Realtime call panel detects insecure contexts and shows an explanation with an "打开 HTTPS 地址" link (same host/port with `https://`); WebSocket automatically upgrades to `wss://` over HTTPS, and HTTPS works through TCP port forwarding or an HTTPS reverse proxy without hardcoded addresses.
+- Existing HTTP health checks, API tests, browser UI and WebSocket fallback continue to work unchanged on the same port.
+
 ## [1.7.0] - 2026-12-23
 
 ### Added
@@ -359,6 +366,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.1]: https://github.com/lisheng76/nexus/releases/tag/v1.7.1
 [1.7.0]: https://github.com/lisheng76/nexus/releases/tag/v1.7.0
 [1.6.12]: https://github.com/lisheng76/nexus/releases/tag/v1.6.12
 [1.6.11]: https://github.com/lisheng76/nexus/releases/tag/v1.6.11

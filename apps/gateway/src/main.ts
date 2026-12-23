@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Context } from "@deepseek-ai/cordis";
 import Loader from "@deepseek-ai/cordis-plugin-loader";
 import type { HealthResponse } from "@nexus/contracts";
-import { HttpServer, NEXUS_VERSION, errorBody } from "@nexus/core";
+import { HttpServer, NEXUS_VERSION, errorBody, resolveTlsMaterial } from "@nexus/core";
 import type { CatalogEntry } from "@nexus/plugin-manager";
 import { registerSystemRoutes } from "./system";
 
@@ -112,7 +112,16 @@ function openApiDocument(port: number): Record<string, unknown> {
 
 async function main(): Promise<void> {
   const root = new Context();
-  await root.plugin(HttpServer, { host: HOST, port: PORT, staticDir: WEB_DIST });
+  const tlsDisabled = process.env.NEXUS_TLS_DISABLED === "1" || String(process.env.NEXUS_TLS_DISABLED || "").toLowerCase() === "true";
+  const tls = tlsDisabled
+    ? null
+    : resolveTlsMaterial(DATA_DIR, {
+      certPath: process.env.NEXUS_TLS_CERT || "",
+      keyPath: process.env.NEXUS_TLS_KEY || "",
+      auto: true,
+      extraHosts: String(process.env.NEXUS_TLS_HOSTS || "").split(",").map((s) => s.trim()).filter(Boolean),
+    });
+  await root.plugin(HttpServer, { host: HOST, port: PORT, staticDir: WEB_DIST, ...(tls ? { tls } : {}) });
   const http = root.http;
 
   http.get("/api/v1/health", (rc) => {
@@ -123,7 +132,7 @@ async function main(): Promise<void> {
     rc.sendJson(200, openApiDocument(PORT));
   });
   http.get("/api/v1/meta", (rc) => {
-    rc.sendJson(200, { name: "nexus", version: NEXUS_VERSION, docs: "/api/v1/openapi.json" });
+    rc.sendJson(200, { name: "nexus", version: NEXUS_VERSION, docs: "/api/v1/openapi.json", https: http.tlsEnabled });
   });
 
   await root.plugin(Loader, { baseUrl: import.meta.url });
@@ -157,7 +166,7 @@ async function main(): Promise<void> {
   });
 
   const address = await http.listen();
-  root.logger.info("Nexus gateway listening on http://%s:%d (data: %s)", address.host, address.port, DATA_DIR);
+  root.logger.info("Nexus gateway listening on http%s://%s:%d (data: %s)", http.tlsEnabled ? "s (and http)" : "", address.host, address.port, DATA_DIR);
 
   const shutdown = async (signal: string) => {
     root.logger.info("Received %s, shutting down", signal);

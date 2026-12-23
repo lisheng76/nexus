@@ -667,6 +667,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .call-recordings { padding: 8px 12px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
 .call-recordings a { color: var(--accent); font-size: 0.78rem; }
 .call-panel .banner { margin: 6px 12px 0; }
+.call-panel .banner.error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.call-https-link { margin-left: auto; padding: 4px 9px; font-size: 0.78rem; color: var(--accent); border-color: var(--accent); }
 .voice-models-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 8px; }
 .voice-model-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--panel2); min-width: 0; }
 .voice-model-card .card-head { margin-bottom: 4px; align-items: flex-start; }

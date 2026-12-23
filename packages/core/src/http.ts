@@ -1,5 +1,7 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { createServer as createNetServer, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
@@ -55,6 +57,8 @@ export interface HttpConfig {
   host?: string;
   port?: number;
   staticDir?: string;
+  /** When provided, the same port also accepts HTTPS connections (HTTP and HTTPS multiplexed). */
+  tls?: { key: string; cert: string };
 }
 
 const MIME: Record<string, string> = {
@@ -115,7 +119,9 @@ export class HttpServer extends Service {
   readonly routes: Route[] = [];
   readonly upgradeRoutes: UpgradeRoute[] = [];
   staticDir: string;
-  private server: Server | null = null;
+  readonly tlsEnabled: boolean;
+  private readonly tls: { key: string; cert: string } | null;
+  private server: Server | import("node:net").Server | null = null;
   private listening = false;
 
   constructor(ctx: Context, config: HttpConfig = {}) {
@@ -123,6 +129,8 @@ export class HttpServer extends Service {
     this.host = config.host || process.env.NEXUS_HOST || "0.0.0.0";
     this.port = Number(config.port || process.env.NEXUS_PORT || 8091);
     this.staticDir = resolve(config.staticDir || process.env.NEXUS_WEB_DIST || join(process.cwd(), "apps/web/dist"));
+    this.tls = config.tls && config.tls.key && config.tls.cert ? { key: config.tls.key, cert: config.tls.cert } : null;
+    this.tlsEnabled = !!this.tls;
   }
 
   route(method: string, path: string, handler: RouteHandler): void {
@@ -185,7 +193,7 @@ export class HttpServer extends Service {
 
   async listen(): Promise<{ host: string; port: number }> {
     if (this.listening && this.server) return { host: this.host, port: this.port };
-    const server = createServer((req, res) => {
+    const requestListener = (req: IncomingMessage, res: ServerResponse) => {
       this.handle(req, res).catch((err) => {
         this.ctx.logger.error("Unhandled request error: %s", err?.stack || err);
         if (!res.headersSent) {
@@ -199,10 +207,9 @@ export class HttpServer extends Service {
           }
         }
       });
-    });
-    this.server = server;
-    server.on("upgrade", (req, socket, head) => {
-      void this.handleUpgrade(req, socket as Duplex, head).catch((err) => {
+    };
+    const upgradeListener = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      void this.handleUpgrade(req, socket, head).catch((err) => {
         try {
           socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
         } catch { /* ignore */ }
@@ -211,11 +218,40 @@ export class HttpServer extends Service {
         } catch { /* ignore */ }
         this.ctx.logger.error("Upgrade handler error: %s", (err as any)?.stack || err);
       });
-    });
+    };
+    const httpServer = createServer(requestListener);
+    httpServer.on("upgrade", upgradeListener);
+    const httpsServer = this.tls ? createHttpsServer({ key: this.tls.key, cert: this.tls.cert }, requestListener) : null;
+    httpsServer?.on("upgrade", upgradeListener);
+
+    let listenServer: Server | import("node:net").Server = httpServer;
+    if (httpsServer) {
+      // Multiplex plain HTTP and TLS on the configured port by peeking at the first byte.
+      // 0x16 (TLS handshake record) goes to the HTTPS server, everything else to HTTP.
+      listenServer = createNetServer({ pauseOnConnect: true }, (socket: Socket) => {
+        const onReadable = () => {
+          const first = socket.read(1);
+          if (!first) {
+            socket.once("readable", onReadable);
+            return;
+          }
+          try {
+            socket.unshift(first);
+            const target = first[0] === 0x16 ? httpsServer : httpServer;
+            target.emit("connection", socket);
+            socket.resume();
+          } catch {
+            try { socket.destroy(); } catch { /* ignore */ }
+          }
+        };
+        socket.once("readable", onReadable);
+      });
+    }
+    this.server = listenServer;
     await new Promise<void>((resolveListen, rejectListen) => {
-      server.once("error", rejectListen);
-      server.listen(this.port, this.host, () => {
-        server.removeListener("error", rejectListen);
+      listenServer.once("error", rejectListen);
+      listenServer.listen(this.port, this.host, () => {
+        listenServer.removeListener("error", rejectListen);
         resolveListen();
       });
     });
@@ -223,10 +259,12 @@ export class HttpServer extends Service {
     this.ctx.effect(() => () => {
       this.listening = false;
       try {
-        server.close();
+        listenServer.close();
       } catch {
         /* ignore */
       }
+      try { httpServer.close(); } catch { /* ignore */ }
+      try { httpsServer?.close(); } catch { /* ignore */ }
     });
     return { host: this.host, port: this.port };
   }

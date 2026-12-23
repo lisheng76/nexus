@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.1 — 2026-12-23
+- Gateway now multiplexes HTTP and HTTPS on the same listening port by default: auto-generates a self-signed certificate in `<data>/tls` with SANs for localhost and current machine IPs/hostname, so `https://<current host>:<NEXUS_PORT>/` works without an extra port or reverse proxy; custom certificates can be supplied via `NEXUS_TLS_CERT`/`NEXUS_TLS_KEY` and `NEXUS_TLS_DISABLED=1` disables HTTPS
+- Fixed microphone/camera being unavailable when accessing via plain HTTP: the realtime call panel detects insecure contexts and shows a clear message plus an "Open HTTPS URL" button; after trusting the self-signed certificate (or using a valid HTTPS proxy) mic/camera permission works normally
+- Public port forwarding or reverse proxies work with TCP passthrough or HTTPS termination; WebSocket automatically uses `wss://` over HTTPS
 
 ### v1.7.0 — 2026-12-23
 - Added the built-in Realtime Voice & Video plugin: browser-to-agent real-time calls in direct and group chats with VAD hands-free turns, barge-in interruption, streaming text plus sentence-chunked TTS; group calls target one selected agent, lock the conversation while active and persist transcripts/artifacts to the original chat/group
