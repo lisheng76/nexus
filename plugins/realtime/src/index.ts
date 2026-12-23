@@ -777,12 +777,26 @@ export class RealtimeService extends Service {
     }
   }
 
+  private meaningfulSpeech(text: string): boolean {
+    const cleaned = String(text || "").replace(/[\s\p{P}\p{S}]/gu, "");
+    if (!cleaned) return false;
+    if (cleaned.length > 40) return true;
+    return !/^(谢谢(大家)?观看|感谢(您的|您的)?观看|请不吝点赞|点赞订阅|字幕(由|提供|校对)?|subtitles?|thank you( for watching)?|bye|mbc|amara\.org|please subscribe)/i.test(cleaned);
+  }
+
   private async handleUtterance(callId: string, user: UserPublic, audio: Buffer, mime: string, frame: FrameData | null): Promise<void> {
     const call = this.getCallRow(callId);
     if (!call || call.status !== "active") throw new HttpError(409, "CALL_ENDED", "通话已结束");
     if (call.user_id !== user.id) throw new HttpError(404, "CALL_NOT_FOUND", "Call not found");
+    this.emitCall(callId, { type: "status", stage: "recognizing" });
+    const result = await this.tts.transcribe(user.id, audio, mime);
+    const text = String(result.text || "").trim();
+    if (!this.meaningfulSpeech(text)) {
+      this.emitCall(callId, { type: "noise_ignored", message: "未识别到有效人声" });
+      return;
+    }
     await this.interruptActiveTurn(callId, true);
-    await this.runTurn(call, user, { audio, mime, frame, mode: "voice" });
+    await this.runTurn(call, user, { text, frame, mode: "voice", asrProvider: result.provider, asrModel: result.model });
   }
 
   private async handleLook(callId: string, user: UserPublic, prompt: string, frame: FrameData | null): Promise<void> {
@@ -852,7 +866,7 @@ export class RealtimeService extends Service {
     return false;
   }
 
-  private async runTurn(call: CallRow, user: UserPublic, input: { text?: string; audio?: Buffer; mime?: string; frame: FrameData | null; mode: "voice" | "look" }): Promise<void> {
+  private async runTurn(call: CallRow, user: UserPublic, input: { text?: string; audio?: Buffer; mime?: string; frame: FrameData | null; mode: "voice" | "look"; asrProvider?: string; asrModel?: string }): Promise<void> {
     const state = this.createTurnState(call, user);
     this.activeTurns.set(call.id, state);
     this.touchCall(call.id);
@@ -868,8 +882,9 @@ export class RealtimeService extends Service {
         if (!text) throw new HttpError(422, "NO_SPEECH", "没有识别到语音内容");
         this.emitCall(call.id, { type: "transcript", turnId: state.turnId, text, provider: result.provider, model: result.model });
       } else if (text) {
-        state.asrProvider = "manual";
-        this.emitCall(call.id, { type: "transcript", turnId: state.turnId, text, provider: "manual", model: "" });
+        state.asrProvider = input.asrProvider || "manual";
+        state.asrModel = input.asrModel || "";
+        this.emitCall(call.id, { type: "transcript", turnId: state.turnId, text, provider: state.asrProvider, model: state.asrModel });
       } else {
         throw new HttpError(400, "VALIDATION_ERROR", "没有音频或文本输入");
       }
@@ -1209,7 +1224,10 @@ export class RealtimeService extends Service {
       if (state.call.scope === "chat") this.chat.abortRun(state.call.target_id);
       else this.groups.abortGroup(state.call.target_id);
     } catch { /* ignore */ }
-    if (emitEvent) this.emitCall(callId, { type: "interrupted", turnId: state.turnId });
+    if (emitEvent) {
+      this.cancelSpeech(state);
+      this.emitCall(callId, { type: "interrupted", turnId: state.turnId });
+    }
     await Promise.race([state.donePromise, new Promise<void>((resolveWait) => { const t = setTimeout(resolveWait, 10000); t.unref?.(); })]);
   }
 

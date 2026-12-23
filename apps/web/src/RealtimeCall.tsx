@@ -194,6 +194,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const wsRef = useRef<WebSocket | null>(null);
   const wsOpenRef = useRef(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const outputGainRef = useRef<GainNode | null>(null);
+  const noiseFloorRef = useRef(0);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
@@ -280,6 +282,19 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
   }, []);
 
+  const setOutputDuck = useCallback((duck: boolean) => {
+    const gain = outputGainRef.current;
+    const ctx = audioCtxRef.current;
+    if (!gain || !ctx) return;
+    try {
+      const t = ctx.currentTime;
+      gain.gain.cancelScheduledValues(t);
+      gain.gain.setTargetAtTime(duck ? 0.15 : 1, t, 0.04);
+    } catch {
+      gain.gain.value = duck ? 0.15 : 1;
+    }
+  }, []);
+
   const drainPlayback = useCallback(async () => {
     if (playbackRunningRef.current) return;
     playbackRunningRef.current = true;
@@ -301,10 +316,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         if (epoch !== playbackEpochRef.current || speakMutedRef.current || ignoredTurnsRef.current.has(item.turnId)) continue;
         const src = ctx.createBufferSource();
         src.buffer = buffer;
-        src.connect(ctx.destination);
+        src.connect(outputGainRef.current || ctx.destination);
         if (recordingDestRef.current) {
           try { src.connect(recordingDestRef.current); } catch { /* ignore */ }
         }
+        setOutputDuck(false);
         playingSourceRef.current = src;
         playingTurnRef.current = item.turnId;
         audioPlayingRef.current = true;
@@ -325,7 +341,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         if (!endedRef.current && !activeTurnRef.current && stageRef.current === "speaking") setStageBoth("idle");
       }
     }
-  }, [setStageBoth]);
+  }, [setOutputDuck, setStageBoth]);
 
   const enqueueAudio = useCallback((turnId: string, mime: string, base64: string) => {
     if (!base64 || speakMutedRef.current || ignoredTurnsRef.current.has(turnId)) return;
@@ -523,8 +539,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     utteranceSamplesRef.current = preRollChunksRef.current.slice();
     listeningRef.current = true;
     setListening(true);
-    if (activeTurnRef.current || audioPlayingRef.current) void interruptCurrent();
-  }, [interruptCurrent]);
+    if (activeTurnRef.current || audioPlayingRef.current) setOutputDuck(true);
+  }, [setOutputDuck]);
 
   const dispatchEvent = useCallback((ev: any) => {
     if (!ev || typeof ev !== "object") return;
@@ -617,10 +633,20 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
     if (type === "audio_cancel") {
       cancelTurnAudio(String(ev.turnId || ""));
+      setOutputDuck(false);
       return;
     }
-    if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "interrupted" || type === "vision") return;
-  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, setStageBoth, stopPlayback, stopRecSegment, updateTurn]);
+    if (type === "noise_ignored") {
+      setOutputDuck(false);
+      if (!activeTurnRef.current) setStageBoth("idle");
+      return;
+    }
+    if (type === "interrupted") {
+      setOutputDuck(false);
+      return;
+    }
+    if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "vision") return;
+  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn]);
 
   const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
     const reader = res.body?.getReader();
@@ -746,6 +772,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     try { captureSinkRef.current?.disconnect(); } catch { /* ignore */ }
     captureNodeRef.current = null;
     captureSinkRef.current = null;
+    try { outputGainRef.current?.disconnect(); } catch { /* ignore */ }
+    outputGainRef.current = null;
+    noiseFloorRef.current = 0;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
     try { wsRef.current?.close(); } catch { /* ignore */ }
     wsRef.current = null; wsOpenRef.current = false;
@@ -814,9 +843,14 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     await ctx.resume().catch(() => {});
     const source = ctx.createMediaStreamSource(micStreamRef.current);
     micSourceRef.current = source;
+    const outputGain = ctx.createGain();
+    outputGain.gain.value = 1;
+    outputGain.connect(ctx.destination);
+    outputGainRef.current = outputGain;
+    noiseFloorRef.current = 0;
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
-    analyser.smoothingTimeConstant = 0.4;
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.35;
     analyserRef.current = analyser;
     source.connect(analyser);
     const dest = ctx.createMediaStreamDestination();
@@ -858,32 +892,65 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
 
   const startVad = useCallback(() => {
     if (vadTimerRef.current) window.clearInterval(vadTimerRef.current);
+    let timeData: any = null;
+    let freqData: any = null;
     vadTimerRef.current = window.setInterval(() => {
       if (endedRef.current) return;
       const analyser = analyserRef.current;
       if (!analyser || !micStreamRef.current) return;
-      const data = new Float32Array(analyser.fftSize);
-      analyser.getFloatTimeDomainData(data);
+      if (!timeData || timeData.length !== analyser.fftSize) timeData = new Float32Array(analyser.fftSize);
+      if (!freqData || freqData.length !== analyser.frequencyBinCount) freqData = new Float32Array(analyser.frequencyBinCount);
+      analyser.getFloatTimeDomainData(timeData);
+      analyser.getFloatFrequencyData(freqData);
       let sum = 0;
-      for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
-      const rms = Math.sqrt(sum / data.length);
+      for (let i = 0; i < timeData.length; i++) sum += timeData[i] * timeData[i];
+      const rms = Math.sqrt(sum / timeData.length);
       const now = Date.now();
       if (now - lastLevelUiRef.current > 120) {
         lastLevelUiRef.current = now;
         setAudioLevel((cur) => Math.abs(cur - rms) > 0.02 ? Math.min(1, rms * 6) : cur);
       }
       if (mutedRef.current) return;
+
+      // Spectral voice check: human speech concentrates in 100-4000Hz and is less flat than broadband noise.
+      const sr = audioCtxRef.current?.sampleRate || captureSampleRateRef.current || 48000;
+      const fftSize = analyser.fftSize;
+      let totalPower = 0;
+      let voicePower = 0;
+      let logSum = 0;
+      let voiceBins = 0;
+      for (let i = 1; i < freqData.length; i++) {
+        const freq = (i * sr) / fftSize;
+        const p = Math.pow(10, Math.max(-100, freqData[i]) / 10);
+        totalPower += p;
+        if (freq >= 100 && freq <= 4000) {
+          voicePower += p;
+          logSum += Math.log(p + 1e-12);
+          voiceBins++;
+        }
+      }
+      const voiceRatio = totalPower > 0 ? voicePower / totalPower : 0;
+      const arithmetic = voiceBins ? voicePower / voiceBins : 0;
+      const flatness = arithmetic > 0 ? Math.exp(logSum / Math.max(1, voiceBins)) / arithmetic : 1;
       const playing = audioPlayingRef.current || stageRef.current === "speaking";
-      const threshold = playing ? 0.075 : 0.025;
-      const isSpeech = rms > threshold;
-      if (isSpeech) {
+      const baseThreshold = Math.max(0.018, noiseFloorRef.current * 2.2);
+      const startThreshold = baseThreshold * (playing ? 1.6 : 1);
+      const voiceShape = voiceRatio >= 0.35 && flatness <= 0.72;
+      const candidate = rms > startThreshold && voiceShape;
+      if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        if (speechFramesRef.current >= 2 && !utteranceActiveRef.current) startUtterance();
+        if (speechFramesRef.current >= 4 && !utteranceActiveRef.current) startUtterance();
       } else {
         speechFramesRef.current = 0;
-        const silenceMs = cameraOnRef.current ? 900 : 550;
-        if (utteranceActiveRef.current && now - lastSpeechRef.current > silenceMs) finishUtterance();
+        if (utteranceActiveRef.current) {
+          const audible = rms > Math.max(0.012, noiseFloorRef.current * 1.4) * (playing ? 1.4 : 1);
+          if (audible) lastSpeechRef.current = now;
+          const silenceMs = cameraOnRef.current ? 900 : 550;
+          if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
+        } else if (!utteranceActiveRef.current) {
+          noiseFloorRef.current = noiseFloorRef.current * 0.96 + rms * 0.04;
+        }
       }
       if (utteranceActiveRef.current && now - utteranceStartRef.current > 30000) finishUtterance();
     }, 80);

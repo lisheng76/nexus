@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.7 — 2026-12-23
+- 增强实时通话人声检测：基于频谱能量分布（100–4000Hz 人声频段占比 + 谱平坦度）与自适应背景噪声底、持续帧判定，过滤风扇/敲击/环境杂音等非人声
+- 只有服务端 ASR 确认识别到有效人声后才打断当前回复并开始新一轮；未识别人声时自动忽略并恢复播报音量，不会因杂音中断
+- 检测到说话时暂时压低 Agent 播报音量（ducking）而非立即中止，确认人声后立即取消旧语音并回复
 
 ### v1.7.6 — 2026-12-23
 - 移除聊天/群聊顶部“实时语音视频 · Agent · 进入通话”信息栏，界面更简洁

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.7 — 2026-12-23
+- Improved realtime human-voice detection: spectral voice-band ratio (100–4000Hz), spectral flatness, adaptive background noise floor and sustained-frame confirmation reject noise such as fans, taps and ambient sounds
+- Only a server-side ASR-confirmed meaningful transcript interrupts the current reply and starts a new turn; unrecognized noise is ignored and playback volume is restored
+- Speech detection ducks Agent playback volume instead of aborting immediately, then cancels the previous audio and replies once real speech is recognized
 
 ### v1.7.6 — 2026-12-23
 - Removed the top "Realtime Voice & Video · Agent · Enter Call" info bar from direct and group chats
