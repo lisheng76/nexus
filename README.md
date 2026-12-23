@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.9 — 2026-12-23
+- 提升人声识别后的回复速度：本地 ASR 模型在网关启动、模型下载完成及切换识别引擎时后台预热，避免首次调用冷启动等待
+- 本地识别默认优先使用已下载的 SenseVoice（否则 Faster Whisper）；缩短语音模式静音判定（约 0.4 秒）和起音确认帧数，人声结束更快发送识别
+- 实时通话 TTS 并行合成并发数提升到 3 路，多句回复首段/整体语音更快播放
 
 ### v1.7.8 — 2026-12-23
 - 修复选择 SenseVoice 时仍使用 faster-whisper 模型目录导致本地引擎退出的问题：本地 ASR 模型按当前引擎校验/过滤，模型不匹配时自动回退到该引擎默认模型；本地 ASR 模型未下载时自动开始下载并提示；补充 `kaldi-native-fbank` 依赖并让 SenseVoice 显式使用 CPU 运行

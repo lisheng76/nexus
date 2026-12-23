@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.9] - 2026-12-23
+
+### Changed
+- Local ASR workers are pre-warmed in the background at gateway startup, after model download completion and when saving ASR preferences, eliminating cold-start delays (SenseVoice first load can take tens of seconds otherwise).
+- Local ASR preference defaults to downloaded SenseVoice when available, else Faster Whisper; voice-mode silence threshold reduced to ~400ms (650ms with camera) and VAD onset requires 3 frames instead of 4 for faster utterance submission.
+- Realtime TTS concurrency increased to 3 parallel synthesis jobs with ordered playback.
+
 ## [1.7.8] - 2026-12-23
 
 ### Fixed
@@ -412,6 +419,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.9]: https://github.com/lisheng76/nexus/releases/tag/v1.7.9
 [1.7.8]: https://github.com/lisheng76/nexus/releases/tag/v1.7.8
 [1.7.7]: https://github.com/lisheng76/nexus/releases/tag/v1.7.7
 [1.7.6]: https://github.com/lisheng76/nexus/releases/tag/v1.7.6

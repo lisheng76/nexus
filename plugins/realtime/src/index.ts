@@ -1050,7 +1050,7 @@ export class RealtimeService extends Service {
   }
 
   private pumpTts(state: TurnState): void {
-    while (state.ttsActive < 2 && state.ttsQueue.length && !state.aborted) {
+    while (state.ttsActive < 3 && state.ttsQueue.length && !state.aborted) {
       const job = state.ttsQueue.shift()!;
       const epoch = state.ttsEpoch;
       state.ttsActive++;

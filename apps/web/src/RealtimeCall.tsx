@@ -922,13 +922,13 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        if (speechFramesRef.current >= 4 && !utteranceActiveRef.current) startUtterance();
+        if (speechFramesRef.current >= 3 && !utteranceActiveRef.current) startUtterance();
       } else {
         speechFramesRef.current = 0;
         if (utteranceActiveRef.current) {
           const audible = rms > Math.max(0.012, noiseFloorRef.current * 1.4) * (playing ? 1.4 : 1);
           if (audible) lastSpeechRef.current = now;
-          const silenceMs = cameraOnRef.current ? 900 : 550;
+          const silenceMs = cameraOnRef.current ? 650 : 400;
           if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
         } else if (!utteranceActiveRef.current) {
           noiseFloorRef.current = noiseFloorRef.current * 0.96 + rms * 0.04;

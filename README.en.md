@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.9 — 2026-12-23
+- Faster replies after speech recognition: local ASR models are warmed up in the background on gateway startup, model download completion and engine switching to avoid cold-start latency
+- Local ASR defaults to downloaded SenseVoice when available (otherwise Faster Whisper); voice-mode silence detection shortened to ~0.4s and onset confirmation frames reduced for quicker utterance submission
+- Realtime TTS parallel synthesis concurrency raised to 3 for faster first/multi-sentence playback
 
 ### v1.7.8 — 2026-12-23
 - Fixed selecting SenseVoice still using the faster-whisper model directory and crashing the local worker: local ASR models are now validated/filtered by engine (auto-fallback to that engine's default), and missing local ASR models auto-start downloading with a clear message

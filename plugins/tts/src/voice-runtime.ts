@@ -263,11 +263,24 @@ export class VoiceRuntime {
       if (job.status === "error") return;
       if (code === 0) {
         job.status = "done"; job.message = "下载完成"; job.finishedAt = new Date().toISOString();
+        // Warm the newly downloaded local engine in the background so the first voice turn is fast.
+        try { void this.ensureWorker(def.engine, dest).catch(() => {}); } catch { /* ignore */ }
       } else {
         job.status = "error"; job.message = "下载失败"; job.detail = (job.detail || errBuf).slice(-1000); job.finishedAt = new Date().toISOString();
       }
     });
     return job;
+  }
+
+  /** Start loading a downloaded local model in the background without throwing. */
+  warmup(engine: string, modelId: string): void {
+    try {
+      const id = modelId || this.defaultModelId(engine);
+      if (!id) return;
+      const dir = this.modelDir(id);
+      if (!existsSync(dir)) return;
+      void this.ensureWorker(engine, dir).catch(() => {});
+    } catch { /* ignore warmup errors */ }
   }
 
   deleteModel(id: string): void {

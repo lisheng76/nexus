@@ -248,6 +248,7 @@ export class TtsService extends Service {
         try { this.runtime.dispose(); } catch { /* ignore */ }
       });
     } catch { /* ignore */ }
+    setTimeout(() => { this.prewarmLocalAsr(); }, 1500).unref?.();
     const http = ctx.http as HttpServer;
     http.get("/api/v1/voice/config", async (rc) => {
       const user = await this.requireUser(rc);
@@ -619,6 +620,22 @@ export class TtsService extends Service {
     return next;
   }
 
+  private prewarmLocalAsr(): void {
+    try {
+      const row = this.db.get<any>("SELECT user_id FROM user_preferences WHERE key = 'voiceLocalAsrProvider' ORDER BY updated_at DESC LIMIT 1");
+      if (row?.user_id) {
+        const resolved = this.resolveSttProvider(String(row.user_id));
+        if (resolved.provider === "faster-whisper" || resolved.provider === "sensevoice") {
+          this.runtime.warmup(resolved.provider, resolved.model);
+          return;
+        }
+      }
+      const models = this.runtime.listModels();
+      const preferred = models.find((m) => m.id === "sensevoice-small" && m.downloaded) || models.find((m) => m.id === "faster-whisper-small" && m.downloaded);
+      if (preferred) this.runtime.warmup(preferred.engine, preferred.id);
+    } catch { /* ignore prewarm errors */ }
+  }
+
   getUserVoicePrefs(userId: string): {
     ttsProvider: string; ttsVoice: string; sttProvider: string;
     localAsrProvider: string; localAsrModel: string; localTtsModel: string;
@@ -630,11 +647,15 @@ export class TtsService extends Service {
       const v = this.getRawPref(userId, key);
       return typeof v === "string" ? v : fallback;
     };
+    const preferSenseVoice = (() => {
+      try { return this.runtime.listModels().some((m) => m.id === "sensevoice-small" && m.downloaded); } catch { return false; }
+    })();
+    const defaultLocalAsr = preferSenseVoice ? "sensevoice" : "faster-whisper";
     return {
       ttsProvider: legacy.ttsProvider || "auto",
       ttsVoice: legacy.ttsVoice || "",
       sttProvider: strVal("voiceSttProvider", "auto") || "auto",
-      localAsrProvider: strVal("voiceLocalAsrProvider", "faster-whisper") || "faster-whisper",
+      localAsrProvider: strVal("voiceLocalAsrProvider", defaultLocalAsr) || defaultLocalAsr,
       localAsrModel: strVal("voiceLocalAsrModel", "") || "",
       localTtsModel: strVal("voiceLocalTtsModel", "") || "",
       recordingEnabled: typeof boolVal === "boolean" ? boolVal : false,
@@ -667,6 +688,14 @@ export class TtsService extends Service {
     if (isRecord(patch.ttsApi)) { data.tts = this.updateUserApiConfig(data.tts, patch.ttsApi); changed = true; }
     if (isRecord(patch.sttApi)) { data.stt = this.updateUserApiConfig(data.stt, patch.sttApi); changed = true; }
     if (changed) this.saveUserVoiceData(userId, data);
+    if (patch.sttProvider !== undefined || patch.localAsrProvider !== undefined || patch.localAsrModel !== undefined) {
+      try {
+        const resolved = this.resolveSttProvider(userId);
+        if (resolved.provider === "faster-whisper" || resolved.provider === "sensevoice") {
+          this.runtime.warmup(resolved.provider, resolved.model);
+        }
+      } catch { /* ignore warmup errors */ }
+    }
   }
 
   private publicUserVoiceConfig(userId: string) {
