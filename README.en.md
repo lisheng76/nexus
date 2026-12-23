@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.10-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.11-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.11 — 2026-12-23
+- Fixed TTS preview and speech-recognition test on servers (Windows/Linux):
+  - Edge TTS probes whether the configured proxy is actually listening and falls back to direct connections; resolves the CLI from PATH, the managed venv or `python -m edge_tts`, with retries and direct fallback
+  - Removed the hardcoded Windows proxy default (`127.0.0.1:7897`) on non-Windows hosts; model downloads also skip unreachable proxies automatically
+  - Local voice runtime now auto-creates the Python venv and installs requirements on first model download / local transcription / synthesis (picks a base Python with existing heavy deps and includes `edge-tts` in requirements)
+  - Hidden downloader temp folders (`._____temp`) are no longer misreported as downloaded models; undownloaded models show true status and can be downloaded again
+  - Settings shows runtime readiness and Python path; TTS preview shows busy state and clean error messages, STT test errors are clearer
 
 ### v1.7.10 — 2026-12-23
 - edge-tts now retries automatically with backoff and fallback voices, reducing intermittent `IncompleteAudio`/connection-closed (code 1006) TTS failures

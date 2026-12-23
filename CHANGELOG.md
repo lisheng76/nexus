@@ -2,6 +2,14 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.11] - 2026-12-23
+
+### Fixed
+- Edge TTS now ignores unreachable configured proxies (direct fallback), resolves the executable from the managed venv or `python -m edge_tts` when missing from PATH, and retries direct if a proxied attempt fails; non-Windows hosts no longer default to a Windows-only local proxy.
+- Model downloads skip unreachable proxies, auto-provision the managed Python venv before downloading, and hidden temp folders (`._____temp`) no longer count as a downloaded model.
+- Local voice runtime auto-installs requirements on first download/transcription/synthesis (selecting a base Python that already ships torch/modelscope when available) and includes `edge-tts` in requirements.
+- Settings UI displays runtime readiness/Python path; TTS preview shows busy state and parsed error messages; STT test shows clearer runtime/model errors.
+
 ## [1.7.10] - 2026-12-23
 
 ### Fixed
@@ -426,6 +434,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.11]: https://github.com/lisheng76/nexus/releases/tag/v1.7.11
 [1.7.10]: https://github.com/lisheng76/nexus/releases/tag/v1.7.10
 [1.7.9]: https://github.com/lisheng76/nexus/releases/tag/v1.7.9
 [1.7.8]: https://github.com/lisheng76/nexus/releases/tag/v1.7.8

@@ -18,8 +18,7 @@ import {
   type HttpServer,
   type RouteContext,
 } from "@nexus/core";
-import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
-import { VoiceRuntime, VOICE_MODELS, type VoiceRuntimeConfig } from "./voice-runtime";
+import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";import { VoiceRuntime, VOICE_MODELS, type VoiceRuntimeConfig } from "./voice-runtime";
 
 interface AuthLike {
   requireUser(rc: RouteContext): Promise<UserPublic>;
@@ -83,9 +82,16 @@ export interface RealtimeVoiceConfig {
   allowUserCustomApis: boolean;
 }
 
+function defaultTtsProxy(): string {
+  const env = process.env.NEXUS_TTS_PROXY;
+  if (env !== undefined) return env.trim();
+  // The local Clash proxy is a Windows-dev convenience only; other hosts should go direct by default.
+  return process.platform === "win32" ? "http://127.0.0.1:7897" : "";
+}
+
 const DEFAULT_CONFIG: TtsConfig = {
   defaultProvider: "edge-tts",
-  edgeTts: { command: "edge-tts", proxy: process.env.NEXUS_TTS_PROXY || "http://127.0.0.1:7897", defaultVoice: "zh-CN-XiaoxiaoNeural" },
+  edgeTts: { command: "edge-tts", proxy: defaultTtsProxy(), defaultVoice: "zh-CN-XiaoxiaoNeural" },
   openai: { enabled: false, baseUrl: "", apiKeyEncrypted: "", model: "tts-1", voice: "alloy" },
 };
 
@@ -97,7 +103,7 @@ function defaultVoiceConfig(dataDir: string): VoiceGlobalConfig {
   return {
     stt: { ...defaultVoiceApi(), model: "whisper-1", language: "zh" },
     realtime: { maxCallMinutes: 30, idleMinutes: 3, recordingPolicy: "user", allowUserCustomApis: true },
-    models: { dir: join(dataDir, "voice-models"), proxy: process.env.NEXUS_TTS_PROXY || "", pythonPath: "", cosyvoiceRepoDir: process.env.NEXUS_COSYVOICE_DIR || "" },
+    models: { dir: join(dataDir, "voice-models"), proxy: process.env.NEXUS_TTS_PROXY !== undefined ? (process.env.NEXUS_TTS_PROXY || "") : defaultTtsProxy(), pythonPath: "", cosyvoiceRepoDir: process.env.NEXUS_COSYVOICE_DIR || "" },
   };
 }
 
@@ -783,6 +789,7 @@ export class TtsService extends Service {
       personal: this.publicUserVoiceConfig(user.id),
       models: this.runtime.listModels(),
       installJob: this.runtime.getInstallJob(),
+      runtime: this.runtime.runtimeInfo(),
       effective: {
         tts: this.resolveTtsChoice(user.id),
         stt: this.resolveSttProvider(user.id),
@@ -932,7 +939,17 @@ export class TtsService extends Service {
 
   private async synthesizeEdge(speechText: string, voice: string): Promise<Buffer> {
     const cfg = this.getConfig();
-    const command = resolveCommand(cfg.edgeTts.command);
+    let command = resolveCommand(cfg.edgeTts.command) || this.runtime.localBinary("edge-tts");
+    if (!command) {
+      try { await this.runtime.ensureRuntimeReady(); } catch { /* ignore and report below */ }
+      command = resolveCommand(cfg.edgeTts.command) || this.runtime.localBinary("edge-tts");
+    }
+    let prefixArgs: string[] = [];
+    if (!command) {
+      const py = this.runtime.pythonExecutable();
+      if (py && existsSync(py)) { command = py; prefixArgs = ["-m", "edge_tts"]; }
+      else if (py) { command = py; prefixArgs = ["-m", "edge_tts"]; }
+    }
     if (!command) throw new HttpError(500, "TTS_UNAVAILABLE", `edge-tts command not found: ${cfg.edgeTts.command}`);
     const normalized = speechText
       .replace(/℃/g, "摄氏度")
@@ -942,15 +959,22 @@ export class TtsService extends Service {
       .trim();
     const fallbackVoice = /[\u3400-\u9fff]/.test(normalized) ? "zh-CN-XiaoxiaoNeural" : "en-US-AriaNeural";
     const stripped = normalized.replace(/[^\p{L}\p{N}\s，。！？、；：,.!?;:]/gu, "").replace(/\s+/g, " ").trim();
-    const attempts: Array<{ voice: string; text: string }> = [{ voice: voice || cfg.edgeTts.defaultVoice, text: normalized }];
-    if ((voice || cfg.edgeTts.defaultVoice) !== fallbackVoice) attempts.push({ voice: fallbackVoice, text: normalized });
-    if (stripped && stripped !== normalized) attempts.push({ voice: fallbackVoice, text: stripped });
+    const variants: Array<{ voice: string; text: string }> = [{ voice: voice || cfg.edgeTts.defaultVoice, text: normalized }];
+    if ((voice || cfg.edgeTts.defaultVoice) !== fallbackVoice) variants.push({ voice: fallbackVoice, text: normalized });
+    if (stripped && stripped !== normalized) variants.push({ voice: fallbackVoice, text: stripped });
+    // Skip a configured proxy that is not listening on this host (e.g. a dev-machine proxy inherited via env on a server).
+    const configuredProxy = (cfg.edgeTts.proxy || "").trim();
+    const proxyUsable = configuredProxy ? await this.runtime.proxyReachable(configuredProxy) : false;
+    const primaryProxy = proxyUsable ? configuredProxy : "";
     // Edge's service occasionally drops the websocket mid-stream (close 1006 / IncompleteAudio);
-    // retry the same and fallback voices a couple of times before reporting failure.
-    for (const a of [...attempts]) attempts.push({ ...a });
+    // retry the same/fallback voices twice, then retry directly if a proxy was configured.
+    const planned: Array<{ voice: string; text: string; proxy: string }> = [];
+    for (const v of variants) planned.push({ ...v, proxy: primaryProxy });
+    for (const v of variants) planned.push({ ...v, proxy: primaryProxy });
+    if (primaryProxy) for (const v of variants) planned.push({ ...v, proxy: "" });
     let lastErr: Error | null = null;
     let attemptNo = 0;
-    for (const attempt of attempts) {
+    for (const attempt of planned) {
       if (!/[\p{L}\p{N}]/u.test(attempt.text)) continue;
       if (attemptNo > 0) await new Promise((r) => setTimeout(r, Math.min(1000, 180 * attemptNo)));
       attemptNo++;
@@ -958,8 +982,8 @@ export class TtsService extends Service {
       const outFile = join(tmpdir(), `nexus-tts-${newId("mp3")}.mp3`);
       writeFileSync(textFile, attempt.text, "utf8");
       try {
-        const args = ["--file", textFile, "--voice", attempt.voice, "--write-media", outFile, "--no-progress"];
-        if (cfg.edgeTts.proxy) args.push("--proxy", cfg.edgeTts.proxy);
+        const args = [...prefixArgs, "--file", textFile, "--voice", attempt.voice, "--write-media", outFile, "--no-progress"];
+        if (attempt.proxy) args.push("--proxy", attempt.proxy);
         await new Promise<void>((resolveRun, rejectRun) => {
           const isCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
           const proc = isCmd
@@ -967,7 +991,7 @@ export class TtsService extends Service {
             : spawn(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
           let stderr = "";
           proc.stderr?.on("data", (d) => { stderr += d.toString("utf8"); if (stderr.length > 8000) stderr = stderr.slice(-8000); });
-          const timer = setTimeout(() => { try { proc.kill(); } catch { /* ignore */ } rejectRun(new HttpError(504, "TTS_TIMEOUT", "TTS synthesis timed out")); }, 60000);
+          const timer = setTimeout(() => { try { proc.kill(); } catch { /* ignore */ } rejectRun(new HttpError(504, "TTS_TIMEOUT", "TTS synthesis timed out")); }, 30000);
           proc.once("error", (err) => { clearTimeout(timer); rejectRun(new HttpError(500, "TTS_FAILED", err.message)); });
           proc.once("close", (code) => {
             clearTimeout(timer);

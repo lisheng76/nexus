@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.10-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.11-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,14 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.11 — 2026-12-23
+- 彻底修复服务器（Windows/Linux）试听 TTS 与语音识别测试不可用的问题：
+  - Edge TTS 自动探测代理是否可用，代理未监听时自动改走直连；本地命令缺失时自动使用虚拟环境或 Python 模块执行，并在失败后回退直连重试
+  - 修复默认 TTS/模型下载代理在非 Windows 环境硬编码 `127.0.0.1:7897` 的问题；模型下载同样自动跳过不可用代理
+  - 本地语音 Python 运行环境自动创建与依赖安装（自动选择已带 torch 等重型依赖的 Python 基底，并将 `edge-tts` 纳入 requirements），首次下载本地模型/首次本地识别/合成时自动完成，不再需要手动装环境
+  - 下载器不再把 `._____temp` 等隐藏临时目录误判为模型已下载；未下载模型会显示真实状态并可直接重新下载
+  - 设置页显示本地运行环境状态与 Python 路径；试听 TTS 增加合成中状态与清晰错误信息，语音识别测试错误提示更明确
 
 ### v1.7.10 — 2026-12-23
 - edge-tts 增加自动重试与备用音色重试（间隔退避），减少偶发 `IncompleteAudio`/连接被中断（close code 1006）导致的语音合成失败

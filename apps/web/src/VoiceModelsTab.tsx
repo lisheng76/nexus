@@ -24,6 +24,7 @@ type VoiceConfig = {
   };
   models: VoiceModel[];
   installJob: { status: string; message?: string; detail?: string; step?: string };
+  runtime?: { python: string; venv: string; depsReady: boolean; installJob?: { status: string; message?: string; detail?: string; step?: string } };
   effective: { tts: { provider: string; voice: string }; stt: { provider: string; model: string } };
 };
 
@@ -64,6 +65,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
   const [msg, setMsg] = useState("");
   const [testText, setTestText] = useState("你好，这是 Nexus 语音模型测试。");
   const [testAudioUrl, setTestAudioUrl] = useState("");
+  const [ttsBusy, setTtsBusy] = useState(false);
   const [asrPhase, setAsrPhase] = useState<"idle" | "recording" | "uploading">("idle");
   const [asrElapsed, setAsrElapsed] = useState(0);
   const [asrResult, setAsrResult] = useState("");
@@ -243,7 +245,8 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
   }
 
   async function playTestAudio() {
-    setErr("");
+    if (ttsBusy) return;
+    setErr(""); setMsg(""); setTtsBusy(true);
     try {
       const provider = personal?.ttsProvider || "auto";
       const voice = personal?.ttsVoice || "";
@@ -254,12 +257,21 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
       });
       if (!res.ok) {
         const txt = await res.text().catch(() => "");
-        throw new Error(`语音合成失败 (HTTP ${res.status}): ${txt.slice(0, 200)}`);
+        let friendly = txt.slice(0, 300);
+        try {
+          const j = JSON.parse(txt);
+          friendly = j?.error?.message || j?.message || friendly;
+          if (j?.error?.code) friendly = `${friendly} (${j.error.code})`;
+        } catch { /* keep raw text */ }
+        throw new Error(`语音合成失败 (HTTP ${res.status}): ${friendly}`);
       }
       const blob = await res.blob();
+      if (!blob.size) throw new Error("语音合成返回空音频，请检查 TTS 配置");
       if (testAudioUrl) URL.revokeObjectURL(testAudioUrl);
       setTestAudioUrl(URL.createObjectURL(blob));
+      setMsg("试听音频已生成");
     } catch (e) { setErr(errMessage(e)); }
+    finally { setTtsBusy(false); }
   }
 
   function sttTestQuery(): string {
@@ -282,8 +294,13 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || data.ok === false) {
-        const extra = data.code === "VOICE_MODEL_DOWNLOADING" ? "（模型已开始后台下载，完成后可再次测试）" : "";
-        throw new Error(`${data.error || data?.error?.message || `HTTP ${r.status}`}${extra}`);
+        const code = data.code || data?.error?.code || "";
+        const extra = code === "VOICE_MODEL_DOWNLOADING"
+          ? "（模型已开始后台下载，完成后可再次测试）"
+          : code === "VOICE_RUNTIME_UNAVAILABLE"
+            ? "（请在“本地语音模型”中查看运行环境安装状态）"
+            : "";
+        throw new Error(`${data.error?.message || data.error || data?.error?.message || `HTTP ${r.status}`}${extra}`);
       }
       setAsrResult(String(data.text || ""));
       setAsrMeta(`${data.provider || personal?.sttProvider || "auto"} / ${data.model || "-"} · ${Date.now() - startedAt}ms${label ? ` · ${label}` : ""}`);
@@ -436,7 +453,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
           <label>模型<input value={personal.sttApi.model} onChange={(e) => setPersonal({ ...personal, sttApi: { ...personal.sttApi, model: e.target.value } })} placeholder="whisper-1" /></label>
           <label>识别语言<input value={personal.sttApi.language} onChange={(e) => setPersonal({ ...personal, sttApi: { ...personal.sttApi, language: e.target.value } })} placeholder="zh" /></label>
           <div className="form-actions">
-            <button type="button" onClick={() => void playTestAudio()}>试听 TTS</button>
+            <button type="button" onClick={() => void playTestAudio()} disabled={ttsBusy}>{ttsBusy ? "正在合成试听…" : "试听 TTS"}</button>
             <button className="primary" type="submit" disabled={busyPersonal}>{busyPersonal ? "保存中…" : "保存个人设置"}</button>
           </div>
         </form>
@@ -473,7 +490,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
               <input ref={asrFileRef} type="file" accept="audio/*" hidden onChange={(e) => { const f = e.target.files?.[0] || null; e.target.value = ""; void onSttFile(f); }} />
             </label>
             {asrPhase === "recording" && <span className="muted small">● 录音中 {asrElapsed}s（最多 10 秒，说完点击“停止并识别”）</span>}
-            {asrPhase === "uploading" && <span className="muted small">正在识别，请稍候…</span>}
+            {asrPhase === "uploading" && <span className="muted small">正在识别，请稍候…（首次使用本地模型会自动准备运行环境）</span>}
           </div>
           {asrResult && <div className="banner ok">识别结果{asrMeta ? `（${asrMeta}）` : ""}：{asrResult}</div>}
           {asrErr && <div className="banner error">{asrErr}<button className="small-btn" type="button" onClick={() => setAsrErr("")}>关闭</button></div>}
@@ -483,7 +500,13 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
 
       <section className="card">
         <h3>本地语音模型</h3>
-        <p className="muted small">下载目录：<code>{cfg.global.models.dir}</code>。首次使用本地引擎需先安装 Python 依赖；下载不自动切换默认方案，需在上方选择或在通话中切换。</p>
+        <p className="muted small">下载目录：<code>{cfg.global.models.dir}</code>。本地运行环境会在首次下载/使用本地模型时自动创建并安装依赖；下载不自动切换默认方案，需在上方选择或在通话中切换。</p>
+        {cfg.runtime && (
+          <p className="muted small" style={{ marginTop: 0 }}>
+            本地运行环境：{cfg.runtime.depsReady ? "已就绪" : cfg.installJob?.status === "running" ? `正在安装（${cfg.installJob.message || cfg.installJob.step || "..."}）` : "未安装（首次使用本地模型时自动安装）"}
+            {" · "}Python：<code>{cfg.runtime.python}</code>
+          </p>
+        )}
         {!cfg.isAdmin && <p className="muted small">模型安装与下载由超级管理员管理。</p>}
         <div className="voice-models-grid">
           {cfg.models.map((m) => (
@@ -514,7 +537,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
                 {cfg.installJob?.status === "running" ? cfg.installJob.message || "安装中…" : cfg.installJob?.status === "done" ? "依赖已安装" : cfg.installJob?.status === "error" ? `安装失败：${String(cfg.installJob.detail || "").slice(0, 200)}` : "未安装或未检测"}
               </span>
             </div>
-            <p className="muted small">依赖通过独立 Python 虚拟环境安装，首次安装会下载 pip 包；本机未安装时仅使用 HTTP API 或默认 Edge TTS。CosyVoice 在 CPU 上可能慢于实时。</p>
+            <p className="muted small">依赖通过独立 Python 虚拟环境安装（Windows/Linux 通用，优先复用已有 Python 的重型依赖）；首次下载/识别/合成本地模型时会自动安装，也可在此手动触发。CosyVoice 在 CPU 上可能慢于实时。</p>
           </div>
         )}
       </section>

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -251,11 +252,16 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.equal(slowAgent.status, 201, JSON.stringify(slowAgent.data));
 
   // Voice config catalog exists; personal settings expose STT/TTS APIs.
+  // Hidden downloader temp folders must not be reported as a downloaded model.
+  mkdirSync(join(dataDir, "voice-models", "faster-whisper-small", "._____temp"), { recursive: true });
+  writeFileSync(join(dataDir, "voice-models", "faster-whisper-small", "._____temp", "partial.bin"), "partial");
   const voiceCfg = await admin.api("GET", "/api/v1/voice/config");
   assert.equal(voiceCfg.status, 200, JSON.stringify(voiceCfg.data));
   assert.ok(voiceCfg.data.models.some((m) => m.id === "faster-whisper-small"));
   assert.ok(voiceCfg.data.models.some((m) => m.id === "sensevoice-small"));
   assert.ok(voiceCfg.data.models.some((m) => m.id === "cosyvoice2-0.5b"));
+  assert.equal(voiceCfg.data.models.find((m) => m.id === "faster-whisper-small").downloaded, false);
+  assert.equal(typeof voiceCfg.data.runtime?.depsReady, "boolean");
   assert.equal(voiceCfg.data.effective.tts.provider, "edge-tts");
   // Selecting SenseVoice with an old faster-whisper model id must resolve to the SenseVoice model.
   await admin.api("PUT", "/api/v1/voice/preferences", { sttProvider: "sensevoice", localAsrProvider: "sensevoice", localAsrModel: "faster-whisper-small" });

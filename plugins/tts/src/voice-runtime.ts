@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,7 +127,8 @@ function dirSize(dir: string): number {
     let entries: any[] = [];
     try { entries = readdirSync(abs, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
-      if (ent.name === ".nexus-download") continue;
+      // Ignore hidden downloader temp folders (._____temp / .nexus-download) so partial downloads never count.
+      if (String(ent.name).startsWith(".")) continue;
       const p = join(abs, ent.name);
       try {
         if (ent.isDirectory()) walk(p, depth + 1);
@@ -135,6 +138,54 @@ function dirSize(dir: string): number {
   };
   walk(dir, 0);
   return total;
+}
+
+/** A model only counts as downloaded when real (non-hidden) model files exist. */
+function hasModelFiles(dir: string): boolean {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (String(ent.name).startsWith(".")) continue;
+      const p = join(dir, ent.name);
+      try {
+        if (ent.isDirectory()) {
+          if (hasModelFiles(p)) return true;
+        } else if (ent.isFile() && statSync(p).size > 0) {
+          return true;
+        }
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+/** Quick TCP probe used to skip configured proxies that are not running on this machine (e.g. a proxy from another OS). */
+export async function isProxyReachable(proxy: string, timeoutMs = 600): Promise<boolean> {
+  const raw = String(proxy || "").trim();
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.replace(/^\[|\]$/g, "");
+    const port = Number(u.port || (u.protocol === "https:" ? 443 : u.protocol === "socks5:" ? 1080 : 80));
+    if (!host || !port) return false;
+    return await new Promise<boolean>((resolveProbe) => {
+      let done = false;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { sock.destroy(); } catch { /* ignore */ }
+        resolveProbe(ok);
+      };
+      const sock = net.connect({ host, port });
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      sock.once("connect", () => finish(true));
+      sock.once("error", () => finish(false));
+      sock.once("timeout", () => finish(false));
+    });
+  } catch {
+    return false;
+  }
 }
 
 function pythonCandidates(config: VoiceRuntimeConfig): string[] {
@@ -153,6 +204,7 @@ export class VoiceRuntime {
   private workers = new Map<string, WorkerEntry>();
   private downloadJobs = new Map<string, JobState>();
   private installJob: JobState = { status: "idle" };
+  private installPromise: Promise<void> | null = null;
   private getConfig: () => VoiceRuntimeConfig;
 
   constructor(dataDir: string, getConfig: () => VoiceRuntimeConfig) {
@@ -177,6 +229,51 @@ export class VoiceRuntime {
     return existsSync(this.venvPython) ? this.venvPython : this.systemPython;
   }
 
+  private requirementsPath(): string {
+    return join(this.scriptDir, "requirements.txt");
+  }
+
+  private depsMarkerPath(): string {
+    let digest = "0";
+    try { digest = createHash("sha256").update(readFileSync(this.requirementsPath())).digest("hex").slice(0, 12); } catch { /* ignore */ }
+    return join(this.envDir, `.nexus-deps-${digest}`);
+  }
+
+  /** Whether the managed venv exists and matches the current requirements file. */
+  depsReady(): boolean {
+    return existsSync(this.venvPython) && existsSync(this.depsMarkerPath());
+  }
+
+  /** Path to an executable installed inside the managed venv (edge-tts etc.), if present. */
+  localBinary(name: string): string | null {
+    const p = process.platform === "win32" ? join(this.envDir, "Scripts", `${name}.exe`) : join(this.envDir, "bin", name);
+    try { return existsSync(p) && statSync(p).isFile() ? p : null; } catch { return null; }
+  }
+
+  /** Python executable currently used for local engines (venv if present, otherwise system Python). */
+  pythonExecutable(): string {
+    return this.runtimePython;
+  }
+
+  async proxyReachable(proxy: string): Promise<boolean> {
+    return await isProxyReachable(proxy);
+  }
+
+  runtimeInfo(): { python: string; venv: string; depsReady: boolean; installJob: JobState } {
+    return { python: this.runtimePython, venv: this.venvPython, depsReady: this.depsReady(), installJob: this.installJob };
+  }
+
+  /** Ensure the managed Python env and requirements are installed; auto-installs on first use. */
+  async ensureRuntimeReady(): Promise<void> {
+    if (this.depsReady()) return;
+    if (!this.installPromise) this.startInstallDeps();
+    if (this.installPromise) await this.installPromise;
+    if (!this.depsReady()) {
+      const detail = this.installJob.detail || this.installJob.message || "本地语音运行环境安装失败";
+      throw new HttpError(503, "VOICE_RUNTIME_UNAVAILABLE", `本地语音运行环境不可用：${detail}`);
+    }
+  }
+
   private modelDef(id: string): VoiceModelDef {
     const def = VOICE_MODELS.find((m) => m.id === id);
     if (!def) throw new HttpError(404, "VOICE_MODEL_NOT_FOUND", `Voice model not found: ${id}`);
@@ -198,8 +295,7 @@ export class VoiceRuntime {
   listModels(): VoiceModelStatus[] {
     return VOICE_MODELS.map((def) => {
       const dir = this.modelDir(def.id);
-      let downloaded = false;
-      try { downloaded = existsSync(dir) && readdirSync(dir).length > 0; } catch { downloaded = false; }
+      const downloaded = existsSync(dir) && hasModelFiles(dir);
       return {
         ...def,
         dir,
@@ -216,59 +312,68 @@ export class VoiceRuntime {
     if (existing?.status === "running") return existing;
     const dest = this.modelDir(id);
     const cfg = this.getConfig();
-    const job: JobState = { status: "running", modelId: id, startedAt: new Date().toISOString(), message: "准备下载", step: "modelscope" };
+    const job: JobState = { status: "running", modelId: id, startedAt: new Date().toISOString(), message: "正在准备本地语音运行环境", step: "runtime" };
     this.downloadJobs.set(id, job);
-    const script = join(this.scriptDir, "voice_model_manager.py");
-    const args = [
-      script,
-      "download",
-      "--primary-repo", def.modelscopeRepo,
-      "--fallback-repo", def.huggingfaceRepo,
-      "--dest", dest,
-      "--proxy", cfg.proxy || "",
-    ];
-    let child: ChildProcessWithoutNullStreams;
-    try {
-      mkdirSync(resolve(dest, ".."), { recursive: true });
-      child = spawn(this.runtimePython, args, { env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" }, windowsHide: true });
-    } catch (e) {
-      job.status = "error";
-      job.message = "无法启动下载进程";
-      job.detail = String((e as Error)?.message || e);
-      job.finishedAt = new Date().toISOString();
-      return job;
-    }
-    let outBuf = "";
-    let errBuf = "";
-    child.stdout.on("data", (d) => {
-      outBuf += d.toString("utf8");
-      let idx;
-      while ((idx = outBuf.indexOf("\n")) >= 0) {
-        const line = outBuf.slice(0, idx).trim();
-        outBuf = outBuf.slice(idx + 1);
-        if (!line) continue;
-        try {
-          const ev = JSON.parse(line);
-          if (ev.event === "start") { job.step = String(ev.provider || ""); job.message = `正在从 ${ev.provider} 下载 ${ev.repo || ""}`; }
-          else if (ev.event === "provider_failed") { job.detail = String(ev.error || ""); job.message = "主下载源失败，尝试备用下载源"; }
-          else if (ev.event === "done") { job.message = "下载完成"; job.detail = String(ev.path || ""); }
-        } catch { /* non-json progress line */ }
+    void (async () => {
+      let outBuf = "";
+      let errBuf = "";
+      let child: ChildProcessWithoutNullStreams;
+      try {
+        mkdirSync(resolve(dest, ".."), { recursive: true });
+        // Downloader needs modelscope/huggingface_hub, so provision the managed venv first.
+        await this.ensureRuntimeReady();
+        if (job.status === "error") return;
+        const proxy = cfg.proxy && await this.proxyReachable(cfg.proxy) ? cfg.proxy : "";
+        if (cfg.proxy && !proxy) job.message = "代理不可用，正在直连下载";
+        else job.message = "准备下载";
+        job.step = "modelscope";
+        const script = join(this.scriptDir, "voice_model_manager.py");
+        const args = [
+          script,
+          "download",
+          "--primary-repo", def.modelscopeRepo,
+          "--fallback-repo", def.huggingfaceRepo,
+          "--dest", dest,
+          "--proxy", proxy,
+        ];
+        child = spawn(this.runtimePython, args, { env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" }, windowsHide: true });
+      } catch (e) {
+        job.status = "error";
+        job.message = "无法启动下载进程";
+        job.detail = String((e as Error)?.message || e);
+        job.finishedAt = new Date().toISOString();
+        return;
       }
-    });
-    child.stderr.on("data", (d) => { errBuf += d.toString("utf8"); if (errBuf.length > 8000) errBuf = errBuf.slice(-8000); });
-    child.on("error", (err) => {
-      job.status = "error"; job.message = "下载失败"; job.detail = err.message; job.finishedAt = new Date().toISOString();
-    });
-    child.on("close", (code) => {
-      if (job.status === "error") return;
-      if (code === 0) {
-        job.status = "done"; job.message = "下载完成"; job.finishedAt = new Date().toISOString();
-        // Warm the newly downloaded local engine in the background so the first voice turn is fast.
-        try { void this.ensureWorker(def.engine, dest).catch(() => {}); } catch { /* ignore */ }
-      } else {
-        job.status = "error"; job.message = "下载失败"; job.detail = (job.detail || errBuf).slice(-1000); job.finishedAt = new Date().toISOString();
-      }
-    });
+      child.stdout.on("data", (d) => {
+        outBuf += d.toString("utf8");
+        let idx;
+        while ((idx = outBuf.indexOf("\n")) >= 0) {
+          const line = outBuf.slice(0, idx).trim();
+          outBuf = outBuf.slice(idx + 1);
+          if (!line) continue;
+          try {
+            const ev = JSON.parse(line);
+            if (ev.event === "start") { job.step = String(ev.provider || ""); job.message = `正在从 ${ev.provider} 下载 ${ev.repo || ""}`; }
+            else if (ev.event === "provider_failed") { job.detail = String(ev.error || ""); job.message = "主下载源失败，尝试备用下载源"; }
+            else if (ev.event === "done") { job.message = "下载完成"; job.detail = String(ev.path || ""); }
+          } catch { /* non-json progress line */ }
+        }
+      });
+      child.stderr.on("data", (d) => { errBuf += d.toString("utf8"); if (errBuf.length > 8000) errBuf = errBuf.slice(-8000); });
+      child.on("error", (err) => {
+        job.status = "error"; job.message = "下载失败"; job.detail = err.message; job.finishedAt = new Date().toISOString();
+      });
+      child.on("close", (code) => {
+        if (job.status === "error") return;
+        if (code === 0) {
+          job.status = "done"; job.message = "下载完成"; job.finishedAt = new Date().toISOString();
+          // Warm the newly downloaded local engine in the background so the first voice turn is fast.
+          try { void this.ensureWorker(def.engine, dest).catch(() => {}); } catch { /* ignore */ }
+        } else {
+          job.status = "error"; job.message = "下载失败"; job.detail = (job.detail || errBuf).slice(-1000); job.finishedAt = new Date().toISOString();
+        }
+      });
+    })();
     return job;
   }
 
@@ -278,7 +383,7 @@ export class VoiceRuntime {
       const id = modelId || this.defaultModelId(engine);
       if (!id) return;
       const dir = this.modelDir(id);
-      if (!existsSync(dir)) return;
+      if (!hasModelFiles(dir)) return;
       void this.ensureWorker(engine, dir).catch(() => {});
     } catch { /* ignore warmup errors */ }
   }
@@ -296,36 +401,69 @@ export class VoiceRuntime {
   }
 
   startInstallDeps(): JobState {
-    if (this.installJob.status === "running") return this.installJob;
+    if (this.installPromise) return this.installJob;
     const job: JobState = { status: "running", step: "venv", message: "正在创建 Python 虚拟环境", startedAt: new Date().toISOString() };
     this.installJob = job;
-    const script = join(this.scriptDir, "requirements.txt");
-    const runCmd = (cmd: string, args: string[], step: string, label: string) => new Promise<{ code: number; out: string }>((resolveRun) => {
+    const script = this.requirementsPath();
+    const runCmd = (cmd: string, args: string[], step: string, label: string, timeoutMs = 600000) => new Promise<{ code: number; out: string }>((resolveRun) => {
       job.step = step; job.message = label;
       let out = "";
+      let settled = false;
       let child: ChildProcessWithoutNullStreams;
+      const done = (code: number, extra = "") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (extra) out += extra;
+        resolveRun({ code, out });
+      };
+      const timer = setTimeout(() => {
+        try { child?.kill(); } catch { /* ignore */ }
+        done(-1, `\n命令超时（${label}）`);
+      }, timeoutMs);
+      timer.unref?.();
       try {
         child = spawn(cmd, args, { env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" }, windowsHide: true });
       } catch (e) {
-        resolveRun({ code: -1, out: String((e as Error)?.message || e) });
+        done(-1, String((e as Error)?.message || e));
         return;
       }
       child.stdout.on("data", (d) => { out += d.toString("utf8"); if (out.length > 12000) out = out.slice(-12000); });
       child.stderr.on("data", (d) => { out += d.toString("utf8"); if (out.length > 12000) out = out.slice(-12000); });
-      child.on("error", (e) => resolveRun({ code: -1, out: out + "\n" + e.message }));
-      child.on("close", (code) => resolveRun({ code: code ?? -1, out }));
+      child.on("error", (e) => done(-1, "\n" + e.message));
+      child.on("close", (code) => done(code ?? -1));
     });
-    void (async () => {
+    const probeScore = async (py: string): Promise<number> => {
+      const r = await runCmd(py, ["-c", "import importlib.util as u; print(sum(bool(u.find_spec(m)) for m in ['torch','torchaudio','modelscope','funasr','faster_whisper','edge_tts','kaldi_native_fbank']))"], "probe", "检测 Python 环境", 15000);
+      if (r.code !== 0) return -1;
+      const n = parseInt((r.out.match(/\d+/) || ["0"])[0], 10);
+      return Number.isFinite(n) ? n : 0;
+    };
+    this.installPromise = (async () => {
       try {
         if (!existsSync(this.venvPython)) {
-          const r = await runCmd(this.systemPython, ["-m", "venv", "--system-site-packages", this.envDir], "venv", "正在创建 Python 虚拟环境");
+          // Pick the base Python that already ships heavy/frequent packages (conda pythons often already have torch/modelscope).
+          let base = this.systemPython;
+          let best = -1;
+          for (const candidate of pythonCandidates(this.getConfig())) {
+            const score = await probeScore(candidate);
+            if (score > best) { best = score; base = candidate; }
+            if (score >= 4) break;
+          }
+          const r = await runCmd(base, ["-m", "venv", "--system-site-packages", this.envDir], "venv", "正在创建 Python 虚拟环境", 180000);
           if (r.code !== 0) throw new Error(r.out.slice(-1200));
         }
-        const pip = await runCmd(this.runtimePython, ["-m", "pip", "install", "--disable-pip-version-check", "-r", script], "pip", "正在安装语音识别/合成依赖");
+        const pipArgs = ["-m", "pip", "install", "--disable-pip-version-check", "--retries", "2", "--timeout", "60"];
+        if (process.env.NEXUS_PIP_INDEX_URL) pipArgs.push("-i", process.env.NEXUS_PIP_INDEX_URL);
+        pipArgs.push("-r", script);
+        const pip = await runCmd(this.runtimePython, pipArgs, "pip", "正在安装语音识别/合成依赖", 900000);
         if (pip.code !== 0) throw new Error(pip.out.slice(-1600));
+        writeFileSync(this.depsMarkerPath(), new Date().toISOString());
         job.status = "done"; job.message = "依赖安装完成"; job.finishedAt = new Date().toISOString();
       } catch (e) {
         job.status = "error"; job.message = "依赖安装失败"; job.detail = String((e as Error)?.message || e).slice(-1600); job.finishedAt = new Date().toISOString();
+      } finally {
+        this.installPromise = null;
       }
     })();
     return job;
@@ -338,6 +476,7 @@ export class VoiceRuntime {
       await existing.ready.catch(() => {});
       if (existing.alive) return existing;
     }
+    await this.ensureRuntimeReady();
     const script = join(this.scriptDir, "voice_worker.py");
     const child = spawn(this.runtimePython, [script, "serve", "--engine", engine, "--model", modelDir], {
       env: {
