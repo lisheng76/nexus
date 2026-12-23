@@ -7,6 +7,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 ### Changed
 - Local ASR workers are pre-warmed in the background at gateway startup, after model download completion and when saving ASR preferences, eliminating cold-start delays (SenseVoice first load can take tens of seconds otherwise).
 - Local ASR preference defaults to downloaded SenseVoice when available, else Faster Whisper; voice-mode silence threshold reduced to ~400ms (650ms with camera) and VAD onset requires 3 frames instead of 4 for faster utterance submission.
+- During an active reply, high-confidence human-voice onset sends an early `barge` signal over WebSocket (or HTTP fallback) so old TTS playback is cancelled and the old Agent run aborted during user speech, before ASR finishes; silence threshold during replies drops to ~300ms and pre-roll is 0.35s.
 - Realtime TTS concurrency increased to 3 parallel synthesis jobs with ordered playback.
 
 ## [1.7.8] - 2026-12-23

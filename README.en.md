@@ -328,6 +328,7 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 ### v1.7.9 — 2026-12-23
 - Faster replies after speech recognition: local ASR models are warmed up in the background on gateway startup, model download completion and engine switching to avoid cold-start latency
 - Local ASR defaults to downloaded SenseVoice when available (otherwise Faster Whisper); voice-mode silence detection shortened to ~0.4s and onset confirmation frames reduced for quicker utterance submission
+- During an active reply, high-confidence human voice triggers an early barge signal to stop old playback and abort the old Agent run; silence detection during replies is shortened to ~0.3s for faster new responses
 - Realtime TTS parallel synthesis concurrency raised to 3 for faster first/multi-sentence playback
 
 ### v1.7.8 — 2026-12-23

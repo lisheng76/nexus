@@ -377,6 +377,13 @@ export class RealtimeService extends Service {
       rc.sendJson(200, { ok: true });
     });
 
+    http.post("/api/v1/realtime/calls/:id/barge", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireOwnedCall(rc.params.id, user.id, true);
+      await this.interruptActiveTurn(call.id, true);
+      rc.sendJson(200, { ok: true });
+    });
+
     http.post("/api/v1/realtime/calls/:id/end", async (rc) => {
       const user = await this.auth.requireUser(rc);
       const call = this.requireOwnedCall(rc.params.id, user.id);
@@ -758,7 +765,7 @@ export class RealtimeService extends Service {
         }
         this.latestFrames.delete(callId);
         await this.handleLook(callId, user, prompt, frame);
-      } else if (type === "interrupt") {
+      } else if (type === "interrupt" || type === "barge") {
         await this.interruptActiveTurn(callId, true);
       } else if (type === "set_voice") {
         const choice = this.tts.resolveTtsChoice(user.id, typeof msg.provider === "string" ? msg.provider : "", typeof msg.voice === "string" ? msg.voice : "");

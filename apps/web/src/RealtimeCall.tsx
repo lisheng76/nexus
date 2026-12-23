@@ -209,6 +209,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const utteranceMimeRef = useRef("");
   const utteranceActiveRef = useRef(false);
   const utteranceStartRef = useRef(0);
+  const bargeSentRef = useRef(false);
   const captureNodeRef = useRef<ScriptProcessorNode | null>(null);
   const captureSinkRef = useRef<GainNode | null>(null);
   const captureSampleRateRef = useRef(48000);
@@ -528,12 +529,23 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     void sendUtterance(blob);
   }, [sendUtterance]);
 
+  const sendBarge = useCallback(async () => {
+    const cid = callRef.current?.id;
+    if (!cid) return;
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "barge" })); return; } catch { /* fall through */ }
+    }
+    try { await api(`/api/v1/realtime/calls/${cid}/barge`, { method: "POST" }); } catch { /* ignore */ }
+  }, []);
+
   const startUtterance = useCallback(() => {
     if (endedRef.current || mutedRef.current || utteranceActiveRef.current) return;
     if (!micStreamRef.current || !analyserRef.current) return;
     const mic = micStreamRef.current;
     if (!mic.getAudioTracks().some((t) => t.readyState === "live")) return;
     utteranceActiveRef.current = true;
+    bargeSentRef.current = false;
     utteranceStartRef.current = Date.now();
     lastSpeechRef.current = Date.now();
     utteranceSamplesRef.current = preRollChunksRef.current.slice();
@@ -851,7 +863,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       copy.set(input);
       preRollChunksRef.current.push(copy);
       preRollSamplesRef.current += copy.length;
-      const maxPre = Math.floor((ctx.sampleRate || 48000) * 0.5);
+      const maxPre = Math.floor((ctx.sampleRate || 48000) * 0.35);
       while (preRollSamplesRef.current > maxPre && preRollChunksRef.current.length) {
         const first = preRollChunksRef.current[0];
         const excess = preRollSamplesRef.current - maxPre;
@@ -923,12 +935,18 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         speechFramesRef.current++;
         lastSpeechRef.current = now;
         if (speechFramesRef.current >= 3 && !utteranceActiveRef.current) startUtterance();
+        const strongVoice = rms > startThreshold && voiceRatio >= 0.45 && flatness <= 0.6;
+        if (speechFramesRef.current >= 4 && utteranceActiveRef.current && !bargeSentRef.current && strongVoice && (activeTurnRef.current || audioPlayingRef.current)) {
+          bargeSentRef.current = true;
+          void sendBarge();
+        }
       } else {
         speechFramesRef.current = 0;
         if (utteranceActiveRef.current) {
           const audible = rms > Math.max(0.012, noiseFloorRef.current * 1.4) * (playing ? 1.4 : 1);
           if (audible) lastSpeechRef.current = now;
-          const silenceMs = cameraOnRef.current ? 650 : 400;
+          const replying = !!activeTurnRef.current || audioPlayingRef.current;
+          const silenceMs = replying ? 300 : (cameraOnRef.current ? 650 : 400);
           if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
         } else if (!utteranceActiveRef.current) {
           noiseFloorRef.current = noiseFloorRef.current * 0.96 + rms * 0.04;
@@ -936,7 +954,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       }
       if (utteranceActiveRef.current && now - utteranceStartRef.current > 30000) finishUtterance();
     }, 80);
-  }, [finishUtterance, startUtterance]);
+  }, [finishUtterance, sendBarge, startUtterance]);
 
   const init = useCallback(async () => {
     setError("");
