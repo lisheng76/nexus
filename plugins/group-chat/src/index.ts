@@ -601,6 +601,7 @@ export class GroupChatService extends Service {
       if (!groupRow) return;
       const owner = this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
       if (!owner) throw new Error("Group owner not found");
+      await this.files.withWorkspaceLock(String(groupRow.owner_user_id), async () => {
       const members = this.db.all<any>("SELECT * FROM group_members WHERE group_id = ? ORDER BY order_index ASC, added_at ASC", group.id).map(rowToMember);
       const trigger = this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", triggerMessageId);
       const promptTrigger = trigger ? blocksText(parseBlocks(trigger.content_json)) : "";
@@ -729,6 +730,7 @@ export class GroupChatService extends Service {
       }
       await this.syncGroupGeneratedFiles(groupRow, group.id, runId, beforeFiles);
       this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
+      }, controller.signal);
     } catch (err) {
       this.emitGroupEvent(group.id, "error", { groupId: group.id, error: String((err as Error)?.message || err) });
       this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });

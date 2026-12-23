@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.6.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -152,7 +152,7 @@ packages/
 plugins/            内置 Cordis 插件（20 个目录）
 examples/
   plugins/hello-nexus/  第三方插件示例
-tests/              phase0–phase10 集成测试（11 个测试文件）
+tests/              集成测试
 scripts/            Windows 启动守护脚本示例
 ```
 
@@ -310,7 +310,7 @@ export default {
 ```bash
 pnpm typecheck     # 全 workspace TypeScript 检查
 pnpm build         # 前端 Vite 构建 + 网关检查
-pnpm test          # 11 个集成测试文件（phase0–phase10）
+pnpm test          # 运行全部集成测试
 ```
 
 测试使用临时数据目录与本地 mock 服务，覆盖：网关/认证/RBAC/插件、单聊流式/附件/适配器/隔离、好友/群聊/渠道/供应商/TTS/回滚/steer、第三方插件安装与持久化、LLM 默认模型与远程 Agent、群聊文件同步、工作区上下文/媒体文件块/会话与群聊分叉/群模式切换、切换智能体时的上下文承接、普通用户个人智能体设置隔离、共用的智能体管理接口与普通用户本地/远程 Agent 创建及单聊群聊使用。
@@ -325,6 +325,11 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.6.9 — 2026-12-23
+- 修复同时运行的会话（单聊/群聊）生成图片或文件时互相串到对方回复的问题：同一用户共享工作区的 Agent 执行、生成文件检测、快照与回滚现在按工作区串行执行；远程 Agent 调用按目标设备串行，避免远程工作区交叉污染
+- 清理开发阶段标识：移除界面与 API 中的 Phase 1/2/3、阶段列、`phase` 字段及 `NEXUS_PHASE`，将 `SettingsPhase2.tsx` 重命名为 `SettingsSections.tsx`
+- 新增 `phase23` 并发隔离集成测试
 
 ### v1.6.8 — 2026-12-23
 - 超级管理员“用户与权限”可管理所有接入 Nexus 设备的用户：用户列表左侧第一列新增“设备名称”，支持跨设备创建用户、修改角色/状态、删除及分配 Agent 权限
@@ -502,10 +507,10 @@ pnpm test          # 11 个集成测试文件（phase0–phase10）
 - 新增集成测试 `phase7`，共 8 个测试文件全部通过
 
 ### v1.0.0 — 2026-12-21
-- Phase 0：Cordis 网关、SQLite WAL、认证/RBAC、设置、审计、插件管理、OpenAPI、基础 Web UI
-- Phase 1：单聊 SSE、附件、工作区文件与快照、Agent 适配器
-- Phase 2：好友、群聊、渠道 Webhook、TTS、LLM 供应商、steer/队列、非破坏式回滚
-- Phase 3：第三方 Cordis 插件安装/启停/卸载与运行时路由生命周期
+- Cordis 网关、SQLite WAL、认证/RBAC、设置、审计、插件管理、OpenAPI、基础 Web UI
+- 单聊 SSE、附件、工作区文件与快照、Agent 适配器
+- 好友、群聊、渠道 Webhook、TTS、LLM 供应商、steer/队列、非破坏式回滚
+- 第三方 Cordis 插件安装/启停/卸载与运行时路由生命周期
 
 ## 当前限制
 

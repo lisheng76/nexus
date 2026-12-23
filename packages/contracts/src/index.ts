@@ -78,7 +78,6 @@ export interface PluginManifest {
   version: string;
   description: string;
   kind: "core" | "builtin" | "external";
-  phase: number;
   requires: string[];
   enabled: boolean;
   configurable: boolean;
@@ -108,5 +107,4 @@ export interface HealthResponse {
   name: "nexus";
   version: string;
   time: string;
-  phase: number;
 }

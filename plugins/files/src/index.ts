@@ -184,6 +184,43 @@ export class FilesService extends Service {
     return await ((this.ctx as any).auth as AuthLike).requireUser(rc);
   }
 
+  private workspaceLocks = new Map<string, Promise<void>>();
+
+  /**
+   * Serialize operations that mutate or diff a user's shared workspace. All chat sessions and
+   * group chats for the same user share one workspace directory, so overlapping runs would
+   * otherwise attribute each other's generated files and race on snapshots.
+   */
+  withWorkspaceLock<T>(userId: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const key = String(userId || "");
+    const prev = this.workspaceLocks.get(key) || Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const tail = prev.catch(() => {}).then(() => gate);
+    this.workspaceLocks.set(key, tail);
+    tail.then(() => {
+      if (this.workspaceLocks.get(key) === tail) this.workspaceLocks.delete(key);
+    });
+    const waitTurn = () => new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) { reject(new Error("Aborted")); return; }
+      const onAbort = () => { signal?.removeEventListener("abort", onAbort); reject(new Error("Aborted")); };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      prev.catch(() => {}).then(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      });
+    });
+    return (async () => {
+      try {
+        await waitTurn();
+        if (signal?.aborted) throw new Error("Aborted");
+        return await fn();
+      } finally {
+        release();
+      }
+    })();
+  }
+
   workspaceRoot(userId: string): string {
     return this.db.workspaceDir(userId);
   }

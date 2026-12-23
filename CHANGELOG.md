@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.6.9] - 2026-12-23
+
+### Fixed
+- Concurrent sessions sharing a user's workspace no longer cross-attribute generated images/files. `FilesService.withWorkspaceLock` serializes chat runs, group runs, and chat/group rollback/restore per user workspace; `FederationService` serializes remote agent runs per target device so the shared remote federation workspace is not contaminated by overlapping runs.
+- Added `phase23` integration test covering overlapping chat sessions and overlapping group/chat runs.
+
+### Changed
+- Removed development-stage identifiers from the product: sidebar/login/header Phase labels, plugin list stage column, plugin manifest/health/meta `phase` fields, `NEXUS_PHASE`, and `SettingsPhase2` file name (now `SettingsSections.tsx`).
+
 ## [1.6.8] - 2026-12-23
 
 ### Added
@@ -312,11 +321,12 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 ## [1.0.0] - 2026-12-21
 
 ### Added
-- Phase 0: Cordis gateway, SQLite WAL storage, auth/users (Argon2id, cookie sessions, API tokens), RBAC & per-user agent grants, settings, audit log, plugin manager, OpenAPI, base web UI
-- Phase 1: direct chat sessions/SSE streaming/attachments, per-user workspace files with snapshots, agent adapter runtime (`echo`, `prime-agent`, `dsh`, `opencode`, `gemini`, `claude`, `workbuddy`, `codex`, `openai`, `generic`)
-- Phase 2: friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
-- Phase 3: third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
+- Cordis gateway, SQLite WAL storage, auth/users (Argon2id, cookie sessions, API tokens), RBAC & per-user agent grants, settings, audit log, plugin manager, OpenAPI, base web UI
+- Direct chat sessions/SSE streaming/attachments, per-user workspace files with snapshots, agent adapter runtime (`echo`, `prime-agent`, `dsh`, `opencode`, `gemini`, `claude`, `workbuddy`, `codex`, `openai`, `generic`)
+- Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
+- Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.6.9]: https://github.com/lisheng76/nexus/releases/tag/v1.6.9
 [1.6.8]: https://github.com/lisheng76/nexus/releases/tag/v1.6.8
 [1.6.7]: https://github.com/lisheng76/nexus/releases/tag/v1.6.7
 [1.6.6]: https://github.com/lisheng76/nexus/releases/tag/v1.6.6

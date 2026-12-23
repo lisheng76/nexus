@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.6.8-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.6.9-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -152,7 +152,7 @@ packages/
 plugins/            Built-in Cordis plugins (20 directories)
 examples/
   plugins/hello-nexus/  Example third-party plugin
-tests/              Phase 0–10 integration tests (11 test files)
+tests/              integration tests
 scripts/            Windows service launcher/guard example
 ```
 
@@ -309,7 +309,7 @@ export default {
 ```bash
 pnpm typecheck     # TypeScript checks across the workspace
 pnpm build         # Vite frontend build + gateway check
-pnpm test          # 11 integration test files (phase 0–10)
+pnpm test          # run all integration tests
 ```
 
 Tests use temporary data directories and local mocks. Coverage includes: gateway/auth/RBAC/plugins, streaming chat/attachments/adapters/isolation, friends/group chat/channels/providers/TTS/rollback/steer, third-party plugin install and persistence, provider default models and remote agents, group generated-file sync, workspace context/media file blocks, session/group fork, group mode switching, agent switching that carries conversation context, per-user agent settings isolation, and shared agent management with user-created local/remote agents in direct and group chat.
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.6.9 — 2026-12-23
+- Fixed concurrent chat/group sessions leaking generated images/files into each other's replies: agent runs, generated-file scans, snapshots and rollbacks for a shared user workspace are now serialized; remote agent calls are serialized per target device to avoid remote workspace cross-contamination
+- Removed development-stage labels: Phase 1/2/3 UI labels, plugin stage column, API `phase` fields and `NEXUS_PHASE`; renamed `SettingsPhase2.tsx` to `SettingsSections.tsx`
+- Added `phase23` integration test for concurrent workspace isolation
 
 ### v1.6.8 — 2026-12-23
 - Superadmin user management now covers users across all connected Nexus devices: the user list has a new first column "Device Name" and supports creating users, changing role/status, deleting, and assigning agent permissions on remote devices
@@ -500,10 +505,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - Added `phase7` integration tests; all 8 test files pass
 
 ### v1.0.0 — 2026-12-21
-- Phase 0: Cordis gateway, SQLite WAL, auth/RBAC, settings, audit, plugin manager, OpenAPI, base web UI
-- Phase 1: direct chat SSE, attachments, workspace files and snapshots, agent adapters
-- Phase 2: friends, group chat, channel webhooks, TTS, LLM providers, steer/queue, non-destructive rollback
-- Phase 3: third-party Cordis plugin install/enable/uninstall with runtime route lifecycle
+- Cordis gateway, SQLite WAL, auth/RBAC, settings, audit, plugin manager, OpenAPI, base web UI
+- Direct chat SSE, attachments, workspace files and snapshots, agent adapters
+- Friends, group chat, channel webhooks, TTS, LLM providers, steer/queue, non-destructive rollback
+- Third-party Cordis plugin install/enable/uninstall with runtime route lifecycle
 
 ## Known Limitations
 

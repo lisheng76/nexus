@@ -60,24 +60,26 @@ export class RollbackService extends Service {
         targetSnapshotId = nextAssistant?.snapshot_id || null;
       }
       const files = this.files;
-      const before = await files.createSnapshot(user.id, `before rollback ${rc.params.messageId}`);
-      const hiddenRows = this.db.all<any>("SELECT id FROM chat_messages WHERE session_id = ? AND active = 1 AND rowid >= ? ORDER BY rowid ASC", rc.params.id, target._rid);
-      const hiddenIds = hiddenRows.map((r) => String(r.id));
-      this.db.transaction(() => {
-        for (const id of hiddenIds) this.db.run("UPDATE chat_messages SET active = 0 WHERE id = ?", id);
-      });
-      const restored = targetSnapshotId ? await files.restoreSnapshot(user.id, String(targetSnapshotId)) : null;
-      const id = newId("rbk");
-      const now = nowIso();
-      this.db.run(
-        "INSERT INTO rollback_points (id, scope, session_id, user_id, target_message_id, before_snapshot_id, target_snapshot_id, hidden_message_ids_json, created_at) VALUES (?, 'chat', ?, ?, ?, ?, ?, ?, ?)",
-        id, rc.params.id, user.id, rc.params.messageId, before.id, targetSnapshotId || "", JSON.stringify(hiddenIds), now,
-      );
-      this.audit?.log(user, "chat.rollback", "chat_message", rc.params.messageId, { rollbackId: id, hidden: hiddenIds.length });
-      rc.sendJson(201, {
-        rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", id)),
-        hiddenMessageIds: hiddenIds,
-        restored,
+      await files.withWorkspaceLock(user.id, async () => {
+        const before = await files.createSnapshot(user.id, `before rollback ${rc.params.messageId}`);
+        const hiddenRows = this.db.all<any>("SELECT id FROM chat_messages WHERE session_id = ? AND active = 1 AND rowid >= ? ORDER BY rowid ASC", rc.params.id, target._rid);
+        const hiddenIds = hiddenRows.map((r) => String(r.id));
+        this.db.transaction(() => {
+          for (const id of hiddenIds) this.db.run("UPDATE chat_messages SET active = 0 WHERE id = ?", id);
+        });
+        const restored = targetSnapshotId ? await files.restoreSnapshot(user.id, String(targetSnapshotId)) : null;
+        const id = newId("rbk");
+        const now = nowIso();
+        this.db.run(
+          "INSERT INTO rollback_points (id, scope, session_id, user_id, target_message_id, before_snapshot_id, target_snapshot_id, hidden_message_ids_json, created_at) VALUES (?, 'chat', ?, ?, ?, ?, ?, ?, ?)",
+          id, rc.params.id, user.id, rc.params.messageId, before.id, targetSnapshotId || "", JSON.stringify(hiddenIds), now,
+        );
+        this.audit?.log(user, "chat.rollback", "chat_message", rc.params.messageId, { rollbackId: id, hidden: hiddenIds.length });
+        rc.sendJson(201, {
+          rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", id)),
+          hiddenMessageIds: hiddenIds,
+          restored,
+        });
       });
     });
 
@@ -87,15 +89,17 @@ export class RollbackService extends Service {
       const rb = this.db.get<any>("SELECT * FROM rollback_points WHERE id = ? AND scope = 'chat' AND session_id = ? AND user_id = ?", rc.params.rollbackId, rc.params.id, user.id);
       if (!rb) throw new HttpError(404, "ROLLBACK_NOT_FOUND", "Rollback point not found");
       if (rb.reverted_at) throw new HttpError(409, "ALREADY_RESTORED", "Rollback point already restored");
-      const restored = await this.files.restoreSnapshot(user.id, String(rb.before_snapshot_id));
-      let hidden: string[] = [];
-      try { hidden = JSON.parse(rb.hidden_message_ids_json || "[]"); } catch { hidden = []; }
-      this.db.transaction(() => {
-        for (const id of hidden) this.db.run("UPDATE chat_messages SET active = 1 WHERE id = ? AND session_id = ?", id, rc.params.id);
-        this.db.run("UPDATE rollback_points SET reverted_at = ? WHERE id = ?", nowIso(), rb.id);
+      await this.files.withWorkspaceLock(user.id, async () => {
+        const restored = await this.files.restoreSnapshot(user.id, String(rb.before_snapshot_id));
+        let hidden: string[] = [];
+        try { hidden = JSON.parse(rb.hidden_message_ids_json || "[]"); } catch { hidden = []; }
+        this.db.transaction(() => {
+          for (const id of hidden) this.db.run("UPDATE chat_messages SET active = 1 WHERE id = ? AND session_id = ?", id, rc.params.id);
+          this.db.run("UPDATE rollback_points SET reverted_at = ? WHERE id = ?", nowIso(), rb.id);
+        });
+        this.audit?.log(user, "chat.rollback.restore", "chat_message", rb.target_message_id, { rollbackId: rb.id });
+        rc.sendJson(200, { rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", rb.id)), restored });
       });
-      this.audit?.log(user, "chat.rollback.restore", "chat_message", rb.target_message_id, { rollbackId: rb.id });
-      rc.sendJson(200, { rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", rb.id)), restored });
     });
 
     http.get("/api/v1/groups/:id/rollbacks", async (rc) => {
@@ -121,20 +125,22 @@ export class RollbackService extends Service {
         targetSnapshotId = nextAgent?.snapshot_id || null;
       }
       const ownerId = String(group.owner_user_id);
-      const before = await this.files.createSnapshot(ownerId, `before group rollback ${rc.params.messageId}`);
-      const hiddenRows = this.db.all<any>("SELECT id FROM group_messages WHERE group_id = ? AND active = 1 AND rowid >= ? ORDER BY rowid ASC", rc.params.id, target._rid);
-      const hiddenIds = hiddenRows.map((r) => String(r.id));
-      this.db.transaction(() => {
-        for (const id of hiddenIds) this.db.run("UPDATE group_messages SET active = 0 WHERE id = ?", id);
+      await this.files.withWorkspaceLock(ownerId, async () => {
+        const before = await this.files.createSnapshot(ownerId, `before group rollback ${rc.params.messageId}`);
+        const hiddenRows = this.db.all<any>("SELECT id FROM group_messages WHERE group_id = ? AND active = 1 AND rowid >= ? ORDER BY rowid ASC", rc.params.id, target._rid);
+        const hiddenIds = hiddenRows.map((r) => String(r.id));
+        this.db.transaction(() => {
+          for (const id of hiddenIds) this.db.run("UPDATE group_messages SET active = 0 WHERE id = ?", id);
+        });
+        const restored = targetSnapshotId ? await this.files.restoreSnapshot(ownerId, String(targetSnapshotId)) : null;
+        const id = newId("rbk");
+        this.db.run(
+          "INSERT INTO rollback_points (id, scope, session_id, user_id, target_message_id, before_snapshot_id, target_snapshot_id, hidden_message_ids_json, created_at) VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?)",
+          id, rc.params.id, user.id, rc.params.messageId, before.id, targetSnapshotId || "", JSON.stringify(hiddenIds), nowIso(),
+        );
+        this.audit?.log(user, "group.rollback", "group_message", rc.params.messageId, { rollbackId: id, hidden: hiddenIds.length });
+        rc.sendJson(201, { rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", id)), hiddenMessageIds: hiddenIds, restored });
       });
-      const restored = targetSnapshotId ? await this.files.restoreSnapshot(ownerId, String(targetSnapshotId)) : null;
-      const id = newId("rbk");
-      this.db.run(
-        "INSERT INTO rollback_points (id, scope, session_id, user_id, target_message_id, before_snapshot_id, target_snapshot_id, hidden_message_ids_json, created_at) VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?)",
-        id, rc.params.id, user.id, rc.params.messageId, before.id, targetSnapshotId || "", JSON.stringify(hiddenIds), nowIso(),
-      );
-      this.audit?.log(user, "group.rollback", "group_message", rc.params.messageId, { rollbackId: id, hidden: hiddenIds.length });
-      rc.sendJson(201, { rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", id)), hiddenMessageIds: hiddenIds, restored });
     });
 
     http.post("/api/v1/groups/:id/rollbacks/:rollbackId/restore", async (rc) => {
@@ -144,15 +150,17 @@ export class RollbackService extends Service {
       if (!rb) throw new HttpError(404, "ROLLBACK_NOT_FOUND", "Rollback point not found");
       if (rb.reverted_at) throw new HttpError(409, "ALREADY_RESTORED", "Rollback point already restored");
       const ownerId = String(group.owner_user_id);
-      const restored = await this.files.restoreSnapshot(ownerId, String(rb.before_snapshot_id));
-      let hidden: string[] = [];
-      try { hidden = JSON.parse(rb.hidden_message_ids_json || "[]"); } catch { hidden = []; }
-      this.db.transaction(() => {
-        for (const id of hidden) this.db.run("UPDATE group_messages SET active = 1 WHERE id = ? AND group_id = ?", id, rc.params.id);
-        this.db.run("UPDATE rollback_points SET reverted_at = ? WHERE id = ?", nowIso(), rb.id);
+      await this.files.withWorkspaceLock(ownerId, async () => {
+        const restored = await this.files.restoreSnapshot(ownerId, String(rb.before_snapshot_id));
+        let hidden: string[] = [];
+        try { hidden = JSON.parse(rb.hidden_message_ids_json || "[]"); } catch { hidden = []; }
+        this.db.transaction(() => {
+          for (const id of hidden) this.db.run("UPDATE group_messages SET active = 1 WHERE id = ? AND group_id = ?", id, rc.params.id);
+          this.db.run("UPDATE rollback_points SET reverted_at = ? WHERE id = ?", nowIso(), rb.id);
+        });
+        this.audit?.log(user, "group.rollback.restore", "group_message", rb.target_message_id, { rollbackId: rb.id });
+        rc.sendJson(200, { rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", rb.id)), restored });
       });
-      this.audit?.log(user, "group.rollback.restore", "group_message", rb.target_message_id, { rollbackId: rb.id });
-      rc.sendJson(200, { rollback: rowToRollback(this.db.get<any>("SELECT * FROM rollback_points WHERE id = ?", rb.id)), restored });
     });
   }
 

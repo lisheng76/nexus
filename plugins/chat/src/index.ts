@@ -782,7 +782,6 @@ export class ChatService extends Service {
       if (!this.rbac.canUseAgent(user, agentId)) throw new Error("Agent is not authorized for this user");
       const userMsg = this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", userMessageId);
       const blocks = parseBlocks(userMsg?.content_json);
-      const prompt = await this.buildPrompt(user.id, blocks);
       const history = this.buildHistory(sessionId, userMessageId);
       const stateRow = this.db.get<any>("SELECT native_session_id FROM chat_agent_state WHERE session_id = ? AND agent_id = ?", sessionId, agentId);
       const nativeSessionId = stateRow?.native_session_id ?? null;
@@ -795,14 +794,6 @@ export class ChatService extends Service {
       this.emitEvent(sessionId, runId, "run_start", { runId, sessionId, userMessageId, assistantMessageId: assistantId, agentId });
 
       let snapshotId: string | null = null;
-      try {
-        const snap = await this.files.createSnapshot(user.id, `before ${assistantId}`);
-        snapshotId = snap.id;
-        this.db.run("UPDATE chat_messages SET snapshot_id = ? WHERE id = ?", snapshotId, assistantId);
-      } catch {
-        /* snapshot failure should not block chat */
-      }
-
       let thinking = "";
       let text = "";
       const tools = new Map<string, { id: string; name: string; args: unknown; output?: string; isError?: boolean }>();
@@ -831,49 +822,66 @@ export class ChatService extends Service {
         }
       };
 
-      let beforeRunFiles: Map<string, string> | null = null;
-      try {
-        beforeRunFiles = new Map((await this.files.scanWorkspaceFiles(user.id)).map((f) => [f.path, f.hash]));
-      } catch { /* optional generated-file detection */ }
-
       const senderBlocks = parseBlocks(
         this.db.get<any>("SELECT content_json FROM chat_messages WHERE id = ?", userMessageId)?.content_json,
       );
       const syncFiles = senderBlocks
         .filter((b): b is Extract<ContentBlock, { type: "file" }> => b.type === "file" && typeof b.path === "string" && !!b.path)
         .map((b) => b.path);
-      const result = await this.agents.run(agent, {
-        prompt,
-        cwd: this.files.workspaceRoot(user.id),
-        userId: user.id,
-        nativeSessionId,
-        history,
-        syncFiles,
-        signal: controller.signal,
-        onEvent,
-      });
 
-      if (result.nativeSessionId) {
-        this.db.run(
-          "INSERT INTO chat_agent_state (session_id, agent_id, native_session_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(session_id, agent_id) DO UPDATE SET native_session_id = excluded.native_session_id, updated_at = excluded.updated_at",
-          sessionId, agentId, result.nativeSessionId, nowIso(),
-        );
-      }
+      const runInWorkspace = async () => {
+        try {
+          const snap = await this.files.createSnapshot(user.id, `before ${assistantId}`);
+          snapshotId = snap.id;
+          this.db.run("UPDATE chat_messages SET snapshot_id = ? WHERE id = ?", snapshotId, assistantId);
+        } catch {
+          /* snapshot failure should not block chat */
+        }
+
+        let beforeRunFiles: Map<string, string> | null = null;
+        try {
+          beforeRunFiles = new Map((await this.files.scanWorkspaceFiles(user.id)).map((f) => [f.path, f.hash]));
+        } catch { /* optional generated-file detection */ }
+
+        const prompt = await this.buildPrompt(user.id, blocks);
+        const result = await this.agents.run(agent, {
+          prompt,
+          cwd: this.files.workspaceRoot(user.id),
+          userId: user.id,
+          nativeSessionId,
+          history,
+          syncFiles,
+          signal: controller.signal,
+          onEvent,
+        });
+
+        if (result.nativeSessionId) {
+          this.db.run(
+            "INSERT INTO chat_agent_state (session_id, agent_id, native_session_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(session_id, agent_id) DO UPDATE SET native_session_id = excluded.native_session_id, updated_at = excluded.updated_at",
+            sessionId, agentId, result.nativeSessionId, nowIso(),
+          );
+        }
+        const generated: ContentBlock[] = [];
+        if (beforeRunFiles) {
+          try {
+            const afterRunFiles = await this.files.scanWorkspaceFiles(user.id);
+            for (const f of afterRunFiles) {
+              if (beforeRunFiles.get(f.path) === f.hash) continue;
+              try {
+                const info = await this.files.workspaceFileInfo(user.id, f.path);
+                generated.push({ type: "file", id: `ws:${info.path}`, name: info.name, mime: info.mime, size: info.size, path: info.path });
+              } catch { /* file vanished */ }
+            }
+          } catch { /* ignore generated file detection errors */ }
+        }
+        return { result, generated };
+      };
+
+      const { result, generated } = await this.files.withWorkspaceLock(user.id, runInWorkspace, controller.signal);
       const content: ContentBlock[] = [];
       if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });
       if (result.text) content.push({ type: "text", text: result.text });
-      if (beforeRunFiles) {
-        try {
-          const afterRunFiles = await this.files.scanWorkspaceFiles(user.id);
-          for (const f of afterRunFiles) {
-            if (beforeRunFiles.get(f.path) === f.hash) continue;
-            try {
-              const info = await this.files.workspaceFileInfo(user.id, f.path);
-              content.push({ type: "file", id: `ws:${info.path}`, name: info.name, mime: info.mime, size: info.size, path: info.path });
-            } catch { /* file vanished */ }
-          }
-        } catch { /* ignore generated file detection errors */ }
-      }
+      content.push(...generated);
       for (const t of tools.values()) content.push({ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError });
       const status = result.stopReason === "stop" ? "done" : result.stopReason === "aborted" ? "aborted" : "error";
       const error = result.stopReason === "error" ? result.error || "智能体执行失败" : null;

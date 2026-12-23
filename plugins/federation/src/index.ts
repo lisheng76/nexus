@@ -1410,23 +1410,61 @@ export class FederationService extends Service {
     }
   }
 
+  private remoteRunLocks = new Map<string, Promise<void>>();
+  private withRemoteRunLock<T>(key: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const prev = this.remoteRunLocks.get(key) || Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const tail = prev.catch(() => {}).then(() => gate);
+    this.remoteRunLocks.set(key, tail);
+    tail.then(() => { if (this.remoteRunLocks.get(key) === tail) this.remoteRunLocks.delete(key); });
+    const waitTurn = () => new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) { reject(new Error("Aborted")); return; }
+      const onAbort = () => { signal?.removeEventListener("abort", onAbort); reject(new Error("Aborted")); };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      prev.catch(() => {}).then(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      });
+    });
+    return (async () => {
+      try {
+        await waitTurn();
+        if (signal?.aborted) throw new Error("Aborted");
+        return await fn();
+      } finally {
+        release();
+      }
+    })();
+  }
+
   async runRemoteAgentById(deviceId: string, remoteAgentId: string, input: AgentRunInput, customInstruction = ""): Promise<AgentRunResult> {
     const dev = this.getDevice(deviceId);
     if (!dev) return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: `设备不存在：${deviceId}` };
     const runInput: AgentRunInput = customInstruction
       ? { ...input, prompt: `${input.prompt}\n\n[用户自定义指令]\n${customInstruction}` }
       : input;
+    const run = async (): Promise<AgentRunResult> => {
+      try {
+        const before = await this.syncWorkspaceToRemote(dev, runInput.cwd, runInput.syncFiles);
+        const result = await this.callPeerRun(dev, remoteAgentId, {
+          prompt: runInput.prompt,
+          nativeSessionId: runInput.nativeSessionId ?? null,
+          history: runInput.history || [],
+        }, runInput.onEvent, runInput.signal);
+        try { await this.pullWorkspaceFromRemote(dev, runInput.cwd, before); } catch { /* file pull failure should not hide answer */ }
+        return result;
+      } catch (e) {
+        return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: String((e as Error)?.message || e) };
+      }
+    };
     try {
-      const before = await this.syncWorkspaceToRemote(dev, runInput.cwd, runInput.syncFiles);
-      const result = await this.callPeerRun(dev, remoteAgentId, {
-        prompt: runInput.prompt,
-        nativeSessionId: runInput.nativeSessionId ?? null,
-        history: runInput.history || [],
-      }, runInput.onEvent, runInput.signal);
-      try { await this.pullWorkspaceFromRemote(dev, runInput.cwd, before); } catch { /* file pull failure should not hide answer */ }
-      return result;
+      return await this.withRemoteRunLock(dev.id, run, input.signal);
     } catch (e) {
-      return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: String((e as Error)?.message || e) };
+      return {
+        nativeSessionId: input.nativeSessionId || null, text: "", thinking: "",
+        stopReason: input.signal?.aborted ? "aborted" : "error", error: String((e as Error)?.message || e),
+      };
     }
   }
 

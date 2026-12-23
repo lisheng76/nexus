@@ -139,13 +139,13 @@ export class PluginManagerService extends Service {
   list(): PluginManifest[] {
     const overrides = this.enabledOverrides();
     const builtins = this.catalog.map((c) => ({
-      id: c.id, name: c.name, version: c.version, description: c.description, kind: c.kind, phase: c.phase, requires: c.requires,
+      id: c.id, name: c.name, version: c.version, description: c.description, kind: c.kind, requires: c.requires,
       enabled: overrides.has(c.id) ? !!overrides.get(c.id) : c.enabled,
       configurable: c.configurable,
     }));
     const externals = this.db.all<any>("SELECT * FROM external_plugins ORDER BY created_at ASC").map((r) => ({
       id: String(r.id), name: String(r.name), version: String(r.version || "0.0.0"), description: String(r.description || ""),
-      kind: "external" as const, phase: 3, requires: [] as string[],
+      kind: "external" as const, requires: [] as string[],
       enabled: overrides.has(String(r.id)) ? !!overrides.get(String(r.id)) : true,
       configurable: true,
     }));

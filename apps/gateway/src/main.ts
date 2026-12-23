@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Context } from "@deepseek-ai/cordis";
 import Loader from "@deepseek-ai/cordis-plugin-loader";
 import type { HealthResponse } from "@nexus/contracts";
-import { HttpServer, NEXUS_PHASE, NEXUS_VERSION, errorBody } from "@nexus/core";
+import { HttpServer, NEXUS_VERSION, errorBody } from "@nexus/core";
 import type { CatalogEntry } from "@nexus/plugin-manager";
 import { registerSystemRoutes } from "./system";
 
@@ -22,26 +22,26 @@ const ADMIN_PASSWORD = process.env.NEXUS_ADMIN_PASSWORD || "";
 if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
 
 export const CATALOG: CatalogEntry[] = [
-  { id: "storage-sqlite", name: "SQLite Storage", version: "0.1.0", description: "SQLite (WAL) storage, schema migrations and data access", kind: "core", phase: 0, requires: [], enabled: true, configurable: false, module: "@nexus/plugin-storage-sqlite", core: true },
-  { id: "auth-users", name: "Authentication & Users", version: "0.1.0", description: "Local accounts, Argon2id passwords, sessions, API tokens and registration", kind: "core", phase: 0, requires: ["storage-sqlite"], enabled: true, configurable: false, module: "@nexus/plugin-auth-users", core: true },
-  { id: "settings", name: "Settings", version: "0.1.0", description: "System settings and per-user preferences", kind: "builtin", phase: 0, requires: ["storage-sqlite", "auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-settings", core: false },
-  { id: "audit", name: "Audit Log", version: "0.1.0", description: "Administrative audit trail", kind: "builtin", phase: 0, requires: ["storage-sqlite", "auth-users"], enabled: true, configurable: false, module: "@nexus/plugin-audit", core: false },
-  { id: "rbac", name: "RBAC & Agent Grants", version: "0.1.0", description: "Roles, per-user agent grants and effective agent access", kind: "core", phase: 0, requires: ["storage-sqlite", "auth-users"], enabled: true, configurable: false, module: "@nexus/plugin-rbac", core: true },
-  { id: "agents", name: "Agent Registry", version: "0.1.0", description: "Local and remote agent definitions and administration", kind: "builtin", phase: 0, requires: ["storage-sqlite", "rbac"], enabled: true, configurable: true, module: "@nexus/plugin-agents", core: false },
-  { id: "plugin-manager", name: "Plugin Manager", version: "0.1.0", description: "Built-in plugin catalog, enable/disable and configuration", kind: "core", phase: 0, requires: ["storage-sqlite", "auth-users", "loader"], enabled: true, configurable: false, module: "@nexus/plugin-manager", core: true },
-  { id: "chat", name: "Chat", version: "0.1.0", description: "Chat sessions, messages, streaming and steering", kind: "builtin", phase: 1, requires: ["auth-users", "rbac", "agents"], enabled: true, configurable: true, module: "@nexus/plugin-chat", core: false },
-  { id: "files", name: "Files & Workspaces", version: "0.1.0", description: "Per-user workspaces, uploads, previews and file versions", kind: "builtin", phase: 1, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-files", core: false },
-  { id: "group-chat", name: "Group Chat", version: "0.1.0", description: "Multi-agent and multi-user group conversations", kind: "builtin", phase: 2, requires: ["chat", "friends"], enabled: true, configurable: true, module: "@nexus/plugin-group-chat", core: false },
-  { id: "friends", name: "Friends", version: "0.1.0", description: "Friend requests, invite links and contact identities", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-friends", core: false },
-  { id: "channels", name: "Channels", version: "0.1.0", description: "WeChat / QQ / WeCom webhook channel adapters", kind: "builtin", phase: 2, requires: ["group-chat"], enabled: true, configurable: true, module: "@nexus/plugin-channels", core: false },
-  { id: "tts", name: "Voice & TTS", version: "0.1.0", description: "Speech synthesis providers and playback cache", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-tts", core: false },
-  { id: "rollback", name: "Rollback & Snapshots", version: "0.1.0", description: "Non-destructive conversation and workspace rollback", kind: "builtin", phase: 2, requires: ["chat", "files"], enabled: true, configurable: true, module: "@nexus/plugin-rollback", core: false },
-  { id: "memory", name: "Memory", version: "0.1.0", description: "System/user memory resources", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-memory", core: false },
-  { id: "mcp", name: "MCP", version: "0.1.0", description: "Model Context Protocol server management", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-mcp", core: false },
-  { id: "skills", name: "Skills", version: "0.1.0", description: "System/user skills registry", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-skills", core: false },
-  { id: "tools", name: "Tools", version: "0.1.0", description: "System/user tool registry", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-tools", core: false },
-  { id: "providers", name: "LLM Providers", version: "0.1.0", description: "LLM provider and API key management", kind: "builtin", phase: 2, requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-providers", core: false },
-  { id: "federation", name: "Device Federation", version: "0.1.0", description: "Cross-device relay, P2P discovery, remote agents, file sync and remote friends", kind: "builtin", phase: 3, requires: ["storage-sqlite", "auth-users", "agents", "files", "friends"], enabled: true, configurable: true, module: "@nexus/plugin-federation", core: false },
+  { id: "storage-sqlite", name: "SQLite Storage", version: "0.1.0", description: "SQLite (WAL) storage, schema migrations and data access", kind: "core", requires: [], enabled: true, configurable: false, module: "@nexus/plugin-storage-sqlite", core: true },
+  { id: "auth-users", name: "Authentication & Users", version: "0.1.0", description: "Local accounts, Argon2id passwords, sessions, API tokens and registration", kind: "core", requires: ["storage-sqlite"], enabled: true, configurable: false, module: "@nexus/plugin-auth-users", core: true },
+  { id: "settings", name: "Settings", version: "0.1.0", description: "System settings and per-user preferences", kind: "builtin", requires: ["storage-sqlite", "auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-settings", core: false },
+  { id: "audit", name: "Audit Log", version: "0.1.0", description: "Administrative audit trail", kind: "builtin", requires: ["storage-sqlite", "auth-users"], enabled: true, configurable: false, module: "@nexus/plugin-audit", core: false },
+  { id: "rbac", name: "RBAC & Agent Grants", version: "0.1.0", description: "Roles, per-user agent grants and effective agent access", kind: "core", requires: ["storage-sqlite", "auth-users"], enabled: true, configurable: false, module: "@nexus/plugin-rbac", core: true },
+  { id: "agents", name: "Agent Registry", version: "0.1.0", description: "Local and remote agent definitions and administration", kind: "builtin", requires: ["storage-sqlite", "rbac"], enabled: true, configurable: true, module: "@nexus/plugin-agents", core: false },
+  { id: "plugin-manager", name: "Plugin Manager", version: "0.1.0", description: "Built-in plugin catalog, enable/disable and configuration", kind: "core", requires: ["storage-sqlite", "auth-users", "loader"], enabled: true, configurable: false, module: "@nexus/plugin-manager", core: true },
+  { id: "chat", name: "Chat", version: "0.1.0", description: "Chat sessions, messages, streaming and steering", kind: "builtin", requires: ["auth-users", "rbac", "agents"], enabled: true, configurable: true, module: "@nexus/plugin-chat", core: false },
+  { id: "files", name: "Files & Workspaces", version: "0.1.0", description: "Per-user workspaces, uploads, previews and file versions", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-files", core: false },
+  { id: "group-chat", name: "Group Chat", version: "0.1.0", description: "Multi-agent and multi-user group conversations", kind: "builtin", requires: ["chat", "friends"], enabled: true, configurable: true, module: "@nexus/plugin-group-chat", core: false },
+  { id: "friends", name: "Friends", version: "0.1.0", description: "Friend requests, invite links and contact identities", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-friends", core: false },
+  { id: "channels", name: "Channels", version: "0.1.0", description: "WeChat / QQ / WeCom webhook channel adapters", kind: "builtin", requires: ["group-chat"], enabled: true, configurable: true, module: "@nexus/plugin-channels", core: false },
+  { id: "tts", name: "Voice & TTS", version: "0.1.0", description: "Speech synthesis providers and playback cache", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-tts", core: false },
+  { id: "rollback", name: "Rollback & Snapshots", version: "0.1.0", description: "Non-destructive conversation and workspace rollback", kind: "builtin", requires: ["chat", "files"], enabled: true, configurable: true, module: "@nexus/plugin-rollback", core: false },
+  { id: "memory", name: "Memory", version: "0.1.0", description: "System/user memory resources", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-memory", core: false },
+  { id: "mcp", name: "MCP", version: "0.1.0", description: "Model Context Protocol server management", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-mcp", core: false },
+  { id: "skills", name: "Skills", version: "0.1.0", description: "System/user skills registry", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-skills", core: false },
+  { id: "tools", name: "Tools", version: "0.1.0", description: "System/user tool registry", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-tools", core: false },
+  { id: "providers", name: "LLM Providers", version: "0.1.0", description: "LLM provider and API key management", kind: "builtin", requires: ["auth-users"], enabled: true, configurable: true, module: "@nexus/plugin-providers", core: false },
+  { id: "federation", name: "Device Federation", version: "0.1.0", description: "Cross-device relay, P2P discovery, remote agents, file sync and remote friends", kind: "builtin", requires: ["storage-sqlite", "auth-users", "agents", "files", "friends"], enabled: true, configurable: true, module: "@nexus/plugin-federation", core: false },
 ];
 
 const PLACEHOLDER_IDS = ["files", "chat", "group-chat", "friends", "channels", "tts", "rollback", "memory", "mcp", "skills", "tools"];
@@ -55,7 +55,7 @@ function openApiDocument(port: number): Record<string, unknown> {
     info: {
       title: "Nexus API",
       version: NEXUS_VERSION,
-      description: "Nexus gateway API (Phase 0). Authentication: HttpOnly session cookie or personal API token (Bearer nx_...).",
+      description: "Nexus gateway API. Authentication: HttpOnly session cookie or personal API token (Bearer nx_...).",
     },
     servers: [{ url: `http://localhost:${port}` }],
     components: {
@@ -115,14 +115,14 @@ async function main(): Promise<void> {
   const http = root.http;
 
   http.get("/api/v1/health", (rc) => {
-    const body: HealthResponse = { ok: true, name: "nexus", version: NEXUS_VERSION, time: new Date().toISOString(), phase: NEXUS_PHASE };
+    const body: HealthResponse = { ok: true, name: "nexus", version: NEXUS_VERSION, time: new Date().toISOString() };
     rc.sendJson(200, body);
   });
   http.get("/api/v1/openapi.json", (rc) => {
     rc.sendJson(200, openApiDocument(PORT));
   });
   http.get("/api/v1/meta", (rc) => {
-    rc.sendJson(200, { name: "nexus", version: NEXUS_VERSION, phase: NEXUS_PHASE, docs: "/api/v1/openapi.json" });
+    rc.sendJson(200, { name: "nexus", version: NEXUS_VERSION, docs: "/api/v1/openapi.json" });
   });
 
   await root.plugin(Loader, { baseUrl: import.meta.url });

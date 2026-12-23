@@ -3,7 +3,7 @@ import { ApiError, api } from "./api";
 import ChatView from "./ChatView";
 import FilesView from "./FilesView";
 import GroupView from "./GroupView";
-import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsPhase2";
+import { ChannelsTab, FriendsTab, ProvidersTab, TtsAdminTab } from "./SettingsSections";
 import AgentsTab from "./AgentsTab";
 import SystemUpdatePanel from "./SystemUpdatePanel";
 import FederationTab from "./FederationTab";
@@ -48,7 +48,6 @@ type Plugin = {
   version: string;
   description: string;
   kind: string;
-  phase: number;
   requires: string[];
   enabled: boolean;
   configurable: boolean;
@@ -143,7 +142,7 @@ function LoginPage({ setup, siteName, onAuthed }: { setup: SetupInfo; siteName?:
           {notice && <div className="banner ok">{notice}</div>}
           <button className="primary" type="submit" disabled={busy}>{busy ? "请稍候…" : mode === "login" ? "登录" : "注册"}</button>
         </form>
-        <p className="muted small">Phase 3 · Cordis Gateway · SQLite WAL</p>
+        <p className="muted small">Cordis Gateway · SQLite WAL</p>
       </div>
     </div>
   );
@@ -531,12 +530,12 @@ function PluginsTab() {
       <section className="card">
         <h3>插件列表（{plugins.length}）</h3>
         <table className="table">
-          <thead><tr><th>插件</th><th>ID</th><th>类型</th><th>阶段</th><th>依赖</th><th>启用</th><th></th></tr></thead>
+          <thead><tr><th>插件</th><th>ID</th><th>类型</th><th>依赖</th><th>启用</th><th></th></tr></thead>
           <tbody>
             {plugins.map((p) => (
               <tr key={p.id}>
                 <td><b>{p.name}</b><div className="muted small">{p.description}</div></td>
-                <td><code>{p.id}</code></td><td>{p.kind}</td><td>{p.kind === "external" ? "第三方" : `Phase ${p.phase}`}</td><td className="muted small">{p.requires.join(", ") || "-"}</td>
+                <td><code>{p.id}</code></td><td>{p.kind}</td><td className="muted small">{p.requires.join(", ") || "-"}</td>
                 <td><input type="checkbox" checked={p.enabled} onChange={() => toggle(p)} /></td>
                 <td>{p.kind === "external" && <button className="danger small-btn" type="button" onClick={() => uninstall(p)}>卸载</button>}</td>
               </tr>
@@ -755,7 +754,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand-row small">
           <div className="logo">N</div>
-          <div><b>{title}</b><div className="muted small">Cordis Gateway · Phase 3</div></div>
+          <div><b>{title}</b><div className="muted small">Cordis Gateway</div></div>
         </div>
         <div className="topbar-actions">
           <button className={`topbar-settings${view === "settings" ? " active" : ""}`} type="button" onClick={() => setView("settings")}>设置</button>
@@ -766,17 +765,16 @@ export default function App() {
       <div className="body">
         <aside className="sidebar">
           {[
-            { id: "chat", label: "聊天", icon: "💬", phase: "Phase 1" },
-            { id: "files", label: "文件", icon: "📁", phase: "Phase 1" },
-            { id: "group", label: "群聊", icon: "👥", phase: "Phase 2" },
-            { id: "settings", label: "设置", icon: "⚙️", phase: "Phase 3" },
+            { id: "chat", label: "聊天", icon: "💬" },
+            { id: "files", label: "文件", icon: "📁" },
+            { id: "group", label: "群聊", icon: "👥" },
+            { id: "settings", label: "设置", icon: "⚙️" },
           ].map((item) => (
             <button key={item.id} type="button" className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}>
               <span className="nav-label">
                 <span className={`nav-icon${(item.id === "chat" && runningActivity.chat) || (item.id === "group" && runningActivity.group) ? " nav-icon-running" : ""}`} aria-hidden="true">{item.icon}</span>
                 <span>{item.label}</span>
               </span>
-              <span className="muted small">{item.phase}</span>
             </button>
           ))}
         </aside>
