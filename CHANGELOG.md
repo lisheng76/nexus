@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.24] - 2026-12-24
+
+### Fixed
+- Remote agents stuck on "等待智能体响应": default agents now use reachable provider/model; local agents switched off slow free model; generic LLM agent provider configured.
+- Reply speed: earlier TTS clause splitting, 4-way TTS concurrency, shorter silence thresholds.
+
 ## [1.7.23] - 2026-12-24
 
 ### Fixed
@@ -503,6 +509,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.24]: https://github.com/lisheng76/nexus/releases/tag/v1.7.24
 [1.7.23]: https://github.com/lisheng76/nexus/releases/tag/v1.7.23
 [1.7.22]: https://github.com/lisheng76/nexus/releases/tag/v1.7.22
 [1.7.21]: https://github.com/lisheng76/nexus/releases/tag/v1.7.21

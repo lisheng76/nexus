@@ -172,14 +172,15 @@ function findSpeakSplit(buf: string): number {
     const ch = buf[i];
     if (i + 1 >= 2 && /[。！？!?；;\n]/.test(ch)) return i;
   }
+  // Split shorter clauses earlier so TTS can start speaking while the agent is still generating.
   for (let i = 0; i < buf.length; i++) {
-    if (i + 1 >= 4 && /[，,、]/.test(buf[i])) return i;
+    if (i + 1 >= 3 && /[，,、]/.test(buf[i])) return i;
   }
-  if (buf.length >= 48) {
-    for (let i = Math.min(buf.length - 1, 140); i >= 20; i--) {
+  if (buf.length >= 24) {
+    for (let i = Math.min(buf.length - 1, 72); i >= 10; i--) {
       if (/[，,、\s]/.test(buf[i])) return i;
     }
-    return Math.min(buf.length - 1, 80);
+    return Math.min(buf.length - 1, 36);
   }
   return -1;
 }
@@ -1126,7 +1127,7 @@ export class RealtimeService extends Service {
   }
 
   private pumpTts(state: TurnState): void {
-    while (state.ttsActive < 3 && state.ttsQueue.length && !state.aborted) {
+    while (state.ttsActive < 4 && state.ttsQueue.length && !state.aborted) {
       const job = state.ttsQueue.shift()!;
       const epoch = state.ttsEpoch;
       state.ttsActive++;

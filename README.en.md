@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.23-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.24-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.24 — 2026-12-24
+- Fixed 8th server agents stuck waiting: switched default remote agents to reachable `mymagpie_easytier` gateway (`http://10.144.144.144:3425/v1`) with `auto/deepseek-v4.1-flash`; switched local agents from slow/timing-out `auto/deepseek-v4.1-flash-free` to `auto/deepseek-v4.1-flash` and configured the generic LLM agent provider
+- Maximum reply speed tuning:
+  - Earlier TTS clause splitting (3-char comma/、 clauses, buffer threshold 48→24) and 4-way parallel TTS synthesis
+  - Shorter silence thresholds: 240ms replying, 280ms voice mode, 400ms camera mode
+  - Fixed remote 502/fetch failed caused by unreachable 82.157.11.229:3425
 
 ### v1.7.23 — 2026-12-24
 - Release microphone immediately on hangup: synchronously stop mic tracks/disconnect audio source before cleanup/network calls; cleanup also disconnects mic/recording nodes and closes AudioContext

@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.23-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.24-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.24 — 2026-12-24
+- 修复 8 号服务器智能体一直等待响应的问题：将 8 号服务器默认智能体切换到服务器可访问的 `mymagpie_easytier` 网关（`http://10.144.144.144:3425/v1`）及 `auto/deepseek-v4.1-flash` 模型；本机默认智能体从容易超时的 `auto/deepseek-v4.1-flash-free` 切换为 `auto/deepseek-v4.1-flash`，并补齐“通用大模型”默认供应商
+- 最大程度优化回复速度：
+  - 回复语音分句更早：逗号/顿号 3 字即可切分，缓冲阈值从 48 字降到 24 字，TTS 并行合成提升到 4 路
+  - 语音结束静音判定缩短：回复中 240ms、语音模式 280ms、视频模式 400ms
+  - 修复 8 号服务器无法访问 82.157.11.229:3425 导致的 502/fetch failed 与一直等待响应
 
 ### v1.7.23 — 2026-12-24
 - 挂断立即释放麦克风：挂断时先同步停止麦克风音轨并断开音频源，再执行清理与网络请求；清理流程补充断开麦克风/录音节点并关闭 AudioContext，避免挂断后麦克风仍被占用

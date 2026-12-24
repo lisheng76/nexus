@@ -1252,7 +1252,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           const audible = rms > Math.max(0.0038, uf * 1.15 + 0.001) * (playing ? 1.15 : 1);
           if (audible) lastSpeechRef.current = now;
           const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
-          const silenceMs = replyingNow ? 300 : (cameraOnRef.current ? 500 : 320);
+          const silenceMs = replyingNow ? 240 : (cameraOnRef.current ? 400 : 280);
           if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
         } else if (!utteranceActiveRef.current && !replying && !echoRecent) {
           if (rms < noiseFloorRef.current) noiseFloorRef.current = noiseFloorRef.current * 0.8 + rms * 0.2;
