@@ -629,7 +629,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
   }, [sendBarge, setOutputDuck, stopPlayback]);
 
-  /** Short rising two-tone cue when human voice is recognized and the agent starts working. */
+  /** Short "ding" cue when human voice is recognized and the agent starts working. */
   const playWorkCue = useCallback(() => {
     const ctx = audioCtxRef.current;
     if (!ctx) return;
@@ -638,16 +638,15 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const now = ctx.currentTime;
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.0001, now);
-      master.gain.exponentialRampToValueAtTime(0.14, now + 0.015);
-      master.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+      master.gain.exponentialRampToValueAtTime(0.16, now + 0.008);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
       master.connect(ctx.destination);
       const osc = ctx.createOscillator();
       osc.type = "sine";
-      osc.frequency.setValueAtTime(880, now);
-      osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.11);
+      osc.frequency.setValueAtTime(1046.5, now);
       osc.connect(master);
       osc.start(now);
-      osc.stop(now + 0.22);
+      osc.stop(now + 0.14);
       osc.onended = () => {
         try { osc.disconnect(); } catch { /* ignore */ }
         try { master.disconnect(); } catch { /* ignore */ }

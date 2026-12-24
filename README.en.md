@@ -326,8 +326,8 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 ## Release History
 
 ### v1.7.22 — 2026-12-24
-- Play a short two-tone rising cue (~0.2s) when human voice is recognized and the agent starts working, confirming the call pipeline is working
-- Synthesized locally with Web Audio (no network/audio asset dependency), played once on each new `turn_start`
+- Play a short "ding" cue (~0.13s, C6) when human voice is recognized and the agent starts working, then immediately speak the reply to confirm the call pipeline is working
+- Synthesized locally with Web Audio (no network/audio asset dependency), played once on each new `turn_start` without blocking TTS synthesis/playback
 
 ### v1.7.21 — 2026-12-24
 - Better mobile screen-lock/background call handling:

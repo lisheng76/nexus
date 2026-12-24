@@ -5,7 +5,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 ## [1.7.22] - 2026-12-24
 
 ### Added
-- Short rising two-tone Web Audio cue when a new turn starts (human voice recognized, agent begins working) as a call-health signal.
+- Short "ding" Web Audio cue (~0.13s, C6) when a new turn starts (human voice recognized, agent begins working), non-blocking so TTS reply starts immediately.
 
 ## [1.7.21] - 2026-12-24
 
