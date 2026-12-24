@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.28] - 2026-12-24
+
+### Changed
+- Consecutive voice inputs: utterance seq tracking (latest wins, stale ASR dropped), immediate interrupt on newer utterance arrival, AbortSignal cancellation of in-flight TTS (edge-tts child/HTTP).
+
 ## [1.7.27] - 2026-12-24
 
 ### Changed
@@ -524,6 +529,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.28]: https://github.com/lisheng76/nexus/releases/tag/v1.7.28
 [1.7.27]: https://github.com/lisheng76/nexus/releases/tag/v1.7.27
 [1.7.26]: https://github.com/lisheng76/nexus/releases/tag/v1.7.26
 [1.7.25]: https://github.com/lisheng76/nexus/releases/tag/v1.7.25

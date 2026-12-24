@@ -125,6 +125,18 @@ function normalizeTranscriptionBase(baseUrl: string): string {
   return String(baseUrl || "").trim().replace(/\/+$/, "").replace(/\/audio\/transcriptions$/i, "");
 }
 
+function abortError(): HttpError {
+  return new HttpError(499, "ABORTED", "语音合成已取消");
+}
+
+function timeoutOrAbort(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeout;
+  const anyFn = (AbortSignal as any).any;
+  if (typeof anyFn === "function") return anyFn.call(AbortSignal, [timeout, signal]);
+  return signal;
+}
+
 async function readRawBody(req: any, limit = 12 * 1024 * 1024): Promise<Buffer> {
   return await new Promise<Buffer>((resolveBody, rejectBody) => {
     const chunks: Buffer[] = [];
@@ -863,7 +875,8 @@ export class TtsService extends Service {
     throw new HttpError(400, "STT_PROVIDER_UNKNOWN", `未知语音转写方案：${resolved.provider}`);
   }
 
-  async synthesize(userId: string, text: string, providerRaw: string, voiceRaw: string): Promise<{ buffer: Buffer; mime: string; file: string }> {
+  async synthesize(userId: string, text: string, providerRaw: string, voiceRaw: string, signal?: AbortSignal): Promise<{ buffer: Buffer; mime: string; file: string }> {
+    if (signal?.aborted) throw abortError();
     const speechText = sanitizeSpeechText(text);
     if (!speechText) throw new HttpError(400, "EMPTY_SPEECH", "没有可朗读的文本");
     if (!/[\p{L}\p{N}]/u.test(speechText)) throw new HttpError(400, "EMPTY_SPEECH", "没有可朗读的文本");
@@ -905,7 +918,7 @@ export class TtsService extends Service {
         method: "POST",
         headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify({ model: api.model || "tts-1", input: speechText, voice: voice || api.voice || "alloy", response_format: "mp3" }),
-        signal: AbortSignal.timeout(api.timeoutMs || 60000),
+        signal: timeoutOrAbort(api.timeoutMs || 60000, signal),
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => "");
@@ -930,7 +943,7 @@ export class TtsService extends Service {
         method: "POST",
         headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify({ model: cfg.openai.model, input: speechText, voice, response_format: "mp3" }),
-        signal: AbortSignal.timeout(60000),
+        signal: timeoutOrAbort(60000, signal),
       });
       if (!res.ok) {
         const errText = await res.text().catch(() => "");
@@ -940,13 +953,15 @@ export class TtsService extends Service {
       mime = (res.headers.get("content-type") || "audio/mpeg").split(";")[0] || "audio/mpeg";
     } else {
       try {
-        buffer = await this.synthesizeEdge(speechText, voice || cfg.edgeTts.defaultVoice);
+        buffer = await this.synthesizeEdge(speechText, voice || cfg.edgeTts.defaultVoice, signal);
       } catch (edgeErr) {
+        if (signal?.aborted) throw abortError();
         // Some servers cannot reliably reach speech.platform.bing.com (connections reset). Fall back to a
         // lightweight HTTPS TTS endpoint that works from mainland networks so replies are still voiced.
         try {
-          buffer = await this.synthesizeBaiduFallback(speechText);
+          buffer = await this.synthesizeBaiduFallback(speechText, signal);
         } catch (fallbackErr) {
+          if (signal?.aborted) throw abortError();
           throw new HttpError(
             502,
             "TTS_FAILED",
@@ -959,7 +974,8 @@ export class TtsService extends Service {
     return { buffer, mime, file: actualCacheFile };
   }
 
-  private async synthesizeEdge(speechText: string, voice: string): Promise<Buffer> {
+  private async synthesizeEdge(speechText: string, voice: string, signal?: AbortSignal): Promise<Buffer> {
+    if (signal?.aborted) throw abortError();
     const cfg = this.getConfig();
     let command = resolveCommand(cfg.edgeTts.command) || this.runtime.localBinary("edge-tts");
     if (!command) {
@@ -996,8 +1012,10 @@ export class TtsService extends Service {
     let lastErr: Error | null = null;
     let attemptNo = 0;
     for (const attempt of planned) {
+      if (signal?.aborted) throw abortError();
       if (!/[\p{L}\p{N}]/u.test(attempt.text)) continue;
       if (attemptNo > 0) await new Promise((r) => setTimeout(r, Math.min(1500, 250 * attemptNo)));
+      if (signal?.aborted) throw abortError();
       attemptNo++;
       const textFile = join(tmpdir(), `nexus-tts-${newId("txt")}.txt`);
       const outFile = join(tmpdir(), `nexus-tts-${newId("mp3")}.mp3`);
@@ -1011,20 +1029,34 @@ export class TtsService extends Service {
             ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${command}" ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}`], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], windowsVerbatimArguments: true })
             : spawn(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
           let stderr = "";
+          let killedByAbort = false;
+          const onAbort = () => {
+            killedByAbort = true;
+            try { proc.kill(); } catch { /* ignore */ }
+          };
+          if (signal) {
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, { once: true });
+          }
+          const cleanupAbort = () => { try { signal?.removeEventListener("abort", onAbort); } catch { /* ignore */ } };
           proc.stderr?.on("data", (d) => { stderr += d.toString("utf8"); if (stderr.length > 8000) stderr = stderr.slice(-8000); });
           const timer = setTimeout(() => { try { proc.kill(); } catch { /* ignore */ } rejectRun(new HttpError(504, "TTS_TIMEOUT", "TTS synthesis timed out")); }, 30000);
-          proc.once("error", (err) => { clearTimeout(timer); rejectRun(new HttpError(500, "TTS_FAILED", err.message)); });
+          proc.once("error", (err) => { clearTimeout(timer); cleanupAbort(); rejectRun(new HttpError(500, "TTS_FAILED", err.message)); });
           proc.once("close", (code) => {
             clearTimeout(timer);
-            if (code === 0) resolveRun();
+            cleanupAbort();
+            if (killedByAbort || signal?.aborted) rejectRun(abortError());
+            else if (code === 0) resolveRun();
             else rejectRun(new HttpError(502, "TTS_FAILED", `edge-tts exited ${code}: ${stderr.trim().slice(-500)}`));
           });
         });
+        if (signal?.aborted) throw abortError();
         if (!existsSync(outFile)) throw new HttpError(502, "TTS_FAILED", "edge-tts produced no output");
         const buf = readFileSync(outFile);
         if (!buf.length) throw new HttpError(502, "TTS_FAILED", "edge-tts produced empty audio");
         return buf;
       } catch (e) {
+        if (signal?.aborted) throw abortError();
         lastErr = e instanceof Error ? e : new Error(String(e));
       } finally {
         try { rmSync(textFile, { force: true }); } catch { /* ignore */ }
@@ -1035,7 +1067,8 @@ export class TtsService extends Service {
   }
 
   /** Fallback TTS when Edge TTS cannot connect: Baidu Translate TTS returns MP3 over plain HTTPS. */
-  private async synthesizeBaiduFallback(speechText: string): Promise<Buffer> {
+  private async synthesizeBaiduFallback(speechText: string, signal?: AbortSignal): Promise<Buffer> {
+    if (signal?.aborted) throw abortError();
     const clean = String(speechText || "").replace(/\s+/g, " ").trim();
     if (!clean) throw new HttpError(400, "EMPTY_SPEECH", "没有可朗读的文本");
     const chunks: string[] = [];
@@ -1054,13 +1087,14 @@ export class TtsService extends Service {
     const lan = /[\u3400-\u9fff]/.test(clean) ? "zh" : "en";
     const parts: Buffer[] = [];
     for (const text of chunks) {
+      if (signal?.aborted) throw abortError();
       const url = `https://fanyi.baidu.com/gettts?lan=${lan}&text=${encodeURIComponent(text)}&spd=5&source=web`;
       const res = await fetch(url, {
         headers: {
           "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36",
           referer: "https://fanyi.baidu.com/",
         },
-        signal: AbortSignal.timeout(20000),
+        signal: timeoutOrAbort(20000, signal),
       });
       const buf = Buffer.from(await res.arrayBuffer());
       const ct = String(res.headers.get("content-type") || "").toLowerCase();
@@ -1074,15 +1108,16 @@ export class TtsService extends Service {
   }
 
   /** Realtime-friendly TTS: tries the selected provider, then falls back to Edge TTS on failure. */
-  async synthesizeReliable(userId: string, text: string, providerRaw: string, voiceRaw: string): Promise<{ buffer: Buffer; mime: string; file: string }> {
+  async synthesizeReliable(userId: string, text: string, providerRaw: string, voiceRaw: string, signal?: AbortSignal): Promise<{ buffer: Buffer; mime: string; file: string }> {
     try {
-      return await this.synthesize(userId, text, providerRaw, voiceRaw);
+      return await this.synthesize(userId, text, providerRaw, voiceRaw, signal);
     } catch (e) {
+      if (signal?.aborted) throw abortError();
       const choice = this.resolveTtsChoice(userId, providerRaw, voiceRaw);
       if (choice.provider === "edge-tts") throw e;
       const cfg = this.getConfig();
       try {
-        return await this.synthesize(userId, text, "edge-tts", cfg.edgeTts.defaultVoice);
+        return await this.synthesize(userId, text, "edge-tts", cfg.edgeTts.defaultVoice, signal);
       } catch {
         throw e;
       }

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.27-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.28-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.28 — 2026-12-24
+- Faster replies for consecutive voice inputs in a call:
+  - Client attaches incrementing `seq` to each utterance; server processes only the latest input and drops stale ASR results so older inputs never overwrite newer replies
+  - Newer utterance immediately aborts the current reply/turn without waiting for old ASR or old response to finish
+  - In-flight TTS for aborted turns is cancelled via AbortSignal (kills edge-tts child / aborts HTTP requests), freeing resources for the newest reply
+  - Combined with latest-input priority, 4-way parallel TTS and early clause splitting, consecutive inputs always get the fastest reply to the newest content
 
 ### v1.7.27 — 2026-12-24
 - Call transcript now renders with the same RichText pipeline as chat (Markdown, code blocks/highlight/copy, tables, lists, links, math, Mermaid) for both user and assistant bubbles; streaming empty replies show "等待智能体响应…"

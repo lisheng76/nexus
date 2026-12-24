@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.27-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.28-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.28 — 2026-12-24
+- 优化语音通话连续多条输入时的回复速度：
+  - 前端为每次语音输入附加递增序号（`seq`），服务端只处理最新输入，丢弃过期输入的识别结果，避免旧输入抢答/覆盖新回复
+  - 新语音输入到达时服务端立即中止当前回复与旧轮次，不再等待旧识别或旧回复结束
+  - 旧轮次在途的 TTS 合成通过 AbortSignal 立即取消（终止 edge-tts 子进程/中断 HTTP 请求），避免旧语音合成占用资源拖慢新回复
+  - 结合最新输入优先 + 4 路并行 TTS + 早分句，连续输入时始终尽快回复最新内容
 
 ### v1.7.27 — 2026-12-24
 - 通话界面文字内容改用与聊天界面相同的 RichText 渲染（Markdown、代码块/高亮/复制、表格、列表、链接、数学公式、Mermaid 图表等），用户与智能体气泡保持一致样式；流式回复无内容时显示“等待智能体响应…”

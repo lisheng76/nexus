@@ -220,6 +220,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const bargeProbeRef = useRef<{ startedAt: number; baseRms: number; baseOut: number; dropFrames: number; voiceFrames: number } | null>(null);
   const utteranceFloorRef = useRef(0.0015);
   const voiceSensitivityRef = useRef(50);
+  const utteranceSeqRef = useRef(0);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
@@ -535,7 +536,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
   }, [stopPlayback]);
 
-  const sendUtterance = useCallback(async (blob: Blob) => {
+  const sendUtterance = useCallback(async (blob: Blob, seq = 0) => {
     const c = callRef.current;
     if (!c || endedRef.current) return;
     setError("");
@@ -545,7 +546,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         if (frame && cameraOnRef.current) ws.send(JSON.stringify({ type: "frame", mime: "image/jpeg", data: frame.base64 }));
-        ws.send(JSON.stringify({ type: "utterance", audio: await blobToBase64(blob), mime }));
+        ws.send(JSON.stringify({ type: "utterance", audio: await blobToBase64(blob), mime, seq }));
         return;
       } catch { /* fall back to HTTP */ }
     }
@@ -557,7 +558,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           body: frame.blob,
         });
       }
-      const res = await fetch(`/api/v1/realtime/calls/${c.id}/utterance`, {
+      const res = await fetch(`/api/v1/realtime/calls/${c.id}/utterance${seq > 0 ? `?seq=${seq}` : ""}`, {
         method: "POST", credentials: "same-origin",
         headers: { "content-type": mime, "x-audio-mime": mime },
         body: blob,
@@ -589,7 +590,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     for (const c of chunks) { merged.set(c, offset); offset += c.length; }
     const wavSamples = resampleTo16k(merged, captureSampleRateRef.current || 48000);
     const blob = encodeWavPcm16(wavSamples, 16000);
-    void sendUtterance(blob);
+    const seq = ++utteranceSeqRef.current;
+    void sendUtterance(blob, seq);
   }, [sendUtterance]);
 
   const sendBarge = useCallback(async () => {
@@ -965,6 +967,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     lastOutputAtRef.current = 0;
     bargeProbeRef.current = null;
     utteranceFloorRef.current = 0.0015;
+    utteranceSeqRef.current = 0;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
     if (wsPingTimerRef.current) { window.clearInterval(wsPingTimerRef.current); wsPingTimerRef.current = null; }
     if (wsReconnectTimerRef.current) { window.clearTimeout(wsReconnectTimerRef.current); wsReconnectTimerRef.current = null; }

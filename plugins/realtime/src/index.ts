@@ -86,6 +86,7 @@ interface TurnState {
   ttsEmitSeq: number;
   ttsIdleWaiters: Array<() => void>;
   ttsEpoch: number;
+  ttsAbort: AbortController;
   ttsSeq: number;
   toolSafeSpeech: boolean;
   toolSeen: boolean;
@@ -189,6 +190,7 @@ export class RealtimeService extends Service {
   static inject = ["db", "http", "auth", "rbac", "agents", "files", "tts", "chat", "groups", "audit"] as string[];
   private activeTurns = new Map<string, TurnState>();
   private abortedRuns = new Map<string, Set<string>>();
+  private latestUtteranceSeq = new Map<string, number>();
   private conns = new Map<string, Set<LoggedConn>>();
   private httpSinks = new Map<string, Set<(event: Record<string, unknown>) => void>>();
   private latestFrames = new Map<string, FrameData>();
@@ -430,8 +432,9 @@ export class RealtimeService extends Service {
       this.addSink(call.id, sink);
       const hb = setInterval(() => sink({ type: "heartbeat" }), 15000);
       hb.unref?.();
+      const utteranceSeq = Number(rc.query.get("seq") || 0) || 0;
       try {
-        await this.handleUtterance(call.id, user, audio, mime, frame);
+        await this.handleUtterance(call.id, user, audio, mime, frame, utteranceSeq);
       } catch (e) {
         sink({ type: "error", message: String((e as Error)?.message || e), code: (e as any)?.code || "REALTIME_ERROR" });
       } finally {
@@ -756,7 +759,8 @@ export class RealtimeService extends Service {
         const frame = this.latestFrames.get(callId) || null;
         this.latestFrames.delete(callId);
         const mime = typeof msg.mime === "string" ? msg.mime : "audio/webm";
-        await this.handleUtterance(callId, user, Buffer.from(raw, "base64"), mime, frame);
+        const utteranceSeq = Number(msg.seq || 0) || 0;
+        await this.handleUtterance(callId, user, Buffer.from(raw, "base64"), mime, frame, utteranceSeq);
       } else if (type === "look") {
         const prompt = typeof msg.prompt === "string" && msg.prompt.trim() ? msg.prompt.trim().slice(0, 2000) : "请查看当前画面，简要描述你看到的内容";
         let frame: FrameData | null = null;
@@ -837,12 +841,20 @@ export class RealtimeService extends Service {
     return start > 0 ? paragraphs.slice(start).join("\n\n").trim() : t;
   }
 
-  private async handleUtterance(callId: string, user: UserPublic, audio: Buffer, mime: string, frame: FrameData | null): Promise<void> {
+  private async handleUtterance(callId: string, user: UserPublic, audio: Buffer, mime: string, frame: FrameData | null, utteranceSeq = 0): Promise<void> {
     const call = this.getCallRow(callId);
     if (!call || call.status !== "active") throw new HttpError(409, "CALL_ENDED", "通话已结束");
     if (call.user_id !== user.id) throw new HttpError(404, "CALL_NOT_FOUND", "Call not found");
+    if (utteranceSeq > 0) {
+      const prev = this.latestUtteranceSeq.get(callId) || 0;
+      if (utteranceSeq < prev) return; // stale utterance, a newer one already arrived
+      this.latestUtteranceSeq.set(callId, utteranceSeq);
+      // A newer utterance supersedes any current reply immediately so the newest input gets answered fastest.
+      void this.interruptActiveTurn(callId, true);
+    }
     this.emitCall(callId, { type: "status", stage: "recognizing" });
     const result = await this.tts.transcribe(user.id, audio, mime);
+    if (utteranceSeq > 0 && (this.latestUtteranceSeq.get(callId) || 0) > utteranceSeq) return;
     const text = String(result.text || "").trim();
     if (!this.meaningfulSpeech(text)) {
       this.emitCall(callId, { type: "noise_ignored", message: "未识别到有效人声" });
@@ -892,6 +904,7 @@ export class RealtimeService extends Service {
       ttsEmitSeq: 1,
       ttsIdleWaiters: [],
       ttsEpoch: 0,
+      ttsAbort: new AbortController(),
       ttsSeq: 0,
       toolSafeSpeech: this.isToolAgent(call.agent_id),
       toolSeen: false,
@@ -1136,7 +1149,7 @@ export class RealtimeService extends Service {
           if (state.aborted || epoch !== state.ttsEpoch) return;
           const call = this.getCallRow(state.call.id);
           if (!call || call.status !== "active") return;
-          const audio = await this.tts.synthesizeReliable(state.user.id, job.text, call.voice_provider, call.voice_id);
+          const audio = await this.tts.synthesizeReliable(state.user.id, job.text, call.voice_provider, call.voice_id, state.ttsAbort.signal);
           if (state.aborted || epoch !== state.ttsEpoch) return;
           state.ttsBuffered.set(job.seq, { mime: audio.mime, buffer: audio.buffer });
           this.flushTts(state);
@@ -1163,6 +1176,8 @@ export class RealtimeService extends Service {
   }
 
   private cancelSpeech(state: TurnState): void {
+    try { state.ttsAbort.abort(); } catch { /* ignore */ }
+    state.ttsAbort = new AbortController();
     state.ttsEpoch++;
     state.ttsQueue = [];
     state.ttsBuffered.clear();
@@ -1327,6 +1342,7 @@ export class RealtimeService extends Service {
     const now = nowIso();
     this.db.run("UPDATE realtime_calls SET status = 'ended', ended_at = ?, end_reason = ?, updated_at = ? WHERE id = ?", now, reason, now, call.id);
     this.abortedRuns.delete(call.id);
+    this.latestUtteranceSeq.delete(call.id);
     const updated = this.getCallRow(call.id);
     this.latestFrames.delete(call.id);
     this.audit?.log({ id: call.user_id, username: "" }, "realtime.call.end", "realtime_call", call.id, { reason });
@@ -1373,6 +1389,7 @@ export class RealtimeService extends Service {
     this.httpSinks.clear();
     this.latestFrames.clear();
     this.abortedRuns.clear();
+    this.latestUtteranceSeq.clear();
   }
 }
 
