@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.25-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.26-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.26 — 2026-12-24
+- 语音设置页新增“人声识别灵敏度”滑块（0-100，默认 50 为当前默认灵敏度）：
+  - 数值越高越灵敏（降低起音阈值、放宽周期性/频谱门限、减少确认帧数），越容易打断
+  - 数值越低越抗环境噪声误触发（提高阈值、收紧门限、增加确认帧数）
+  - 按用户个人偏好保存（`voiceSensitivity`），通话开始时读取并应用；默认 50 与原有行为完全一致
 
 ### v1.7.25 — 2026-12-24
 - 修复 8 号服务器无外网/DNS 不可用时 Edge TTS 与备用 TTS 全部失败的问题：

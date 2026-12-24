@@ -262,6 +262,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.ok(voiceCfg.data.models.some((m) => m.id === "cosyvoice2-0.5b"));
   assert.equal(voiceCfg.data.models.find((m) => m.id === "faster-whisper-small").downloaded, false);
   assert.equal(typeof voiceCfg.data.runtime?.depsReady, "boolean");
+  assert.equal(voiceCfg.data.personal.prefs.voiceSensitivity, 50);
   assert.equal(voiceCfg.data.effective.tts.provider, "edge-tts");
   // Selecting SenseVoice with an old faster-whisper model id must resolve to the SenseVoice model.
   await admin.api("PUT", "/api/v1/voice/preferences", { sttProvider: "sensevoice", localAsrProvider: "sensevoice", localAsrModel: "faster-whisper-small" });
@@ -281,11 +282,13 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
     ttsProvider: "personal-tts",
     ttsVoice: "alloy",
     sttProvider: "personal-stt",
+    voiceSensitivity: 80,
     realtimeRecordingEnabled: true,
     ttsApi: { enabled: true, baseUrl: mockBase, model: "tts-1", voice: "alloy", apiKey: "sk-tts" },
     sttApi: { enabled: true, baseUrl: mockBase, model: "whisper-1", language: "zh", apiKey: "sk-stt" },
   });
   assert.equal(pref.status, 200, JSON.stringify(pref.data));
+  assert.equal(pref.data.personal.prefs.voiceSensitivity, 80);
   assert.equal(pref.data.effective.tts.provider, "personal-tts");
   assert.equal(pref.data.effective.stt.provider, "personal-stt");
 

@@ -17,7 +17,7 @@ type VoiceConfig = {
   personal: {
     prefs: {
       ttsProvider: string; ttsVoice: string; sttProvider: string; localAsrProvider: string; localAsrModel: string; localTtsModel: string;
-      recordingEnabled: boolean; micId: string; cameraId: string;
+      recordingEnabled: boolean; micId: string; cameraId: string; voiceSensitivity?: number;
     };
     ttsApi: VoiceApi;
     sttApi: VoiceApi;
@@ -83,7 +83,10 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
     try {
       const data = await api<VoiceConfig>("/api/v1/voice/config");
       setCfg(data);
-      const prefs = { ...data.personal.prefs };
+      const prefs = {
+        ...data.personal.prefs,
+        voiceSensitivity: typeof data.personal.prefs.voiceSensitivity === "number" ? data.personal.prefs.voiceSensitivity : 50,
+      };
       const engineModels = data.models.filter((m) => m.kind === "asr" && m.engine === (prefs.localAsrProvider || "faster-whisper"));
       if (!engineModels.some((m) => m.id === prefs.localAsrModel)) {
         prefs.localAsrModel = engineModels.find((m) => m.downloaded)?.id || engineModels[0]?.id || "";
@@ -169,6 +172,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
           realtimeRecordingEnabled: personal.recordingEnabled,
           realtimeMicId: personal.micId,
           realtimeCameraId: personal.cameraId,
+          voiceSensitivity: Number(personal.voiceSensitivity ?? 50),
           ttsApi,
           sttApi,
         }),
@@ -413,6 +417,20 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
               <option value="">引擎默认</option>
               {cfg.models.filter((m) => m.kind === "asr" && m.engine === personal.localAsrProvider).map((m) => <option key={m.id} value={m.id}>{m.name}{m.downloaded ? "" : "（未下载）"}</option>)}
             </select>
+          </label>
+          <label className="full-span">
+            人声识别灵敏度：{Number(personal.voiceSensitivity ?? 50)}（默认 50）
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Number(personal.voiceSensitivity ?? 50)}
+              onChange={(e) => setPersonal({ ...personal, voiceSensitivity: Number(e.target.value) })}
+            />
+            <span className="muted small">
+              {Number(personal.voiceSensitivity ?? 50) <= 25 ? "偏低（更抗环境噪声）" : Number(personal.voiceSensitivity ?? 50) >= 75 ? "偏高（更灵敏，更容易打断）" : "标准（当前默认灵敏度）"} · 越高越灵敏，越低越不容易被杂音误触发
+            </span>
           </label>
           <label>本地 TTS 模型
             <select value={personal.localTtsModel} onChange={(e) => setPersonal({ ...personal, localTtsModel: e.target.value })}>

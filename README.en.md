@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.25-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.26-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,12 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.26 — 2026-12-24
+- Added a per-user "Voice recognition sensitivity" slider (0-100, default 50 = current default behavior) in Voice settings:
+  - Higher values lower onset thresholds, relax periodicity/spectral gates and reduce confirmation frames for easier barge-in
+  - Lower values raise thresholds, tighten gates and require more confirmation frames to resist ambient noise
+  - Persisted as `voiceSensitivity` per user and applied when a call starts; default 50 preserves previous behavior exactly
 
 ### v1.7.25 — 2026-12-24
 - Fixed Edge TTS + fallback TTS failing on server 8 without internet/DNS:

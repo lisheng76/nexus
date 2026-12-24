@@ -218,6 +218,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const lastOutputAtRef = useRef(0);
   const bargeProbeRef = useRef<{ startedAt: number; baseRms: number; baseOut: number; dropFrames: number; voiceFrames: number } | null>(null);
   const utteranceFloorRef = useRef(0.0015);
+  const voiceSensitivityRef = useRef(50);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recordingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
@@ -992,6 +993,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       throw new Error("当前浏览器不支持麦克风/摄像头 API");
     }
     const audioDevice = typeof prefs?.micId === "string" ? prefs.micId : "";
+    const rawSensitivity = Number(prefs?.voiceSensitivity);
+    voiceSensitivityRef.current = Number.isFinite(rawSensitivity) ? Math.max(0, Math.min(100, rawSensitivity)) : 50;
     const baseAudio: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     if (audioDevice) baseAudio.deviceId = { exact: audioDevice };
     // Calls start in voice mode: the camera is only requested after the user clicks "开启摄像头".
@@ -1139,7 +1142,22 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           }
         }
       }
-      const periodicVoice = harmonicity >= 0.15;
+      // Voice sensitivity 0-100 (default 50 = current default behavior).
+      const sensitivity = voiceSensitivityRef.current;
+      const sens = (sensitivity - 50) / 50; // -1..1
+      const thresholdScale = 1 - sens * 0.35;
+      const minReplyThreshold = Math.max(0.002, 0.004 * thresholdScale);
+      const minIdleThreshold = Math.max(0.0035, 0.007 * thresholdScale);
+      const periodicityThreshold = Math.max(0.08, 0.15 - sens * 0.05);
+      const replyVoiceRatioMin = Math.max(0.08, 0.14 - sens * 0.05);
+      const replyFlatnessMax = Math.min(0.98, 0.95 + sens * 0.03);
+      const idleVoiceRatioMin = Math.max(0.18, 0.28 - sens * 0.06);
+      const idleFlatnessMax = Math.min(0.9, 0.8 + sens * 0.05);
+      const probeVoiceFramesNeeded = sensitivity >= 80 ? 1 : (sensitivity <= 20 ? 3 : 2);
+      const replyNormalFrames = sensitivity >= 75 ? 1 : (sensitivity <= 25 ? 3 : 2);
+      const idleNormalFrames = sensitivity >= 75 ? 2 : (sensitivity <= 25 ? 4 : 3);
+      const strongRmsFactor = 1.25 - sens * 0.15;
+      const periodicVoice = harmonicity >= periodicityThreshold;
       const playing = audioPlayingRef.current || stageRef.current === "speaking";
       const replying = !!activeTurnRef.current || audioPlayingRef.current || playing;
       // Measure the assistant's own output so echo leaking into the microphone (common on phones) can be
@@ -1173,8 +1191,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       const calibrating = replying && !echoCalibratedRef.current && outRms > 0.006;
       const nf = noiseFloorRef.current;
       const baseThreshold = replying
-        ? Math.max(0.004, nf * 1.15 + 0.001)
-        : Math.max(0.007, nf * 1.7 + 0.0025);
+        ? Math.max(minReplyThreshold, nf * 1.15 + 0.001 * thresholdScale)
+        : Math.max(minIdleThreshold, nf * 1.7 + 0.0025 * thresholdScale);
       const echoRecent = replying || (now - lastOutputAtRef.current < 700);
       const rawEchoGate = echoFactorRef.current * maxOut * 1.4 + 0.004;
       const echoGate = echoRecent && echoCalibratedRef.current
@@ -1182,8 +1200,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         : 0;
       const effectiveThreshold = Math.max(baseThreshold, echoGate);
       const voiceShape = echoRecent
-        ? (voiceRatio >= 0.14 && flatness <= 0.95)
-        : (voiceRatio >= 0.28 && flatness <= 0.8);
+        ? (voiceRatio >= replyVoiceRatioMin && flatness <= replyFlatnessMax)
+        : (voiceRatio >= idleVoiceRatioMin && flatness <= idleFlatnessMax);
 
       // Echo probe: while assistant audio is playing and echo risk is high (mobile, or calibrated echo
       // present), duck playback briefly and check whether the sound persists. Echo disappears when the
@@ -1192,7 +1210,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (probe) {
         speechFramesRef.current = 0;
         const elapsed = now - probe.startedAt;
-        if (rms > baseThreshold * 0.85 && voiceShape && harmonicity >= 0.13) probe.voiceFrames++;
+        if (rms > baseThreshold * 0.85 && voiceShape && harmonicity >= Math.max(0.07, periodicityThreshold - 0.02)) probe.voiceFrames++;
         if (rms < baseThreshold * 0.8) probe.dropFrames++;
         else probe.dropFrames = 0;
         const learnEcho = () => {
@@ -1209,7 +1227,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           setOutputGainLevel(1, false);
         } else if (elapsed >= 300) {
           // Human voice must show periodic voiced frames; persistent aperiodic ambient noise is rejected.
-          const human = probe.voiceFrames >= 2 && rms > baseThreshold * 0.85 && voiceShape && rms > probe.baseRms * 0.05;
+          const human = probe.voiceFrames >= probeVoiceFramesNeeded && rms > baseThreshold * 0.85 && voiceShape && rms > probe.baseRms * 0.05;
           bargeProbeRef.current = null;
           if (human) {
             startUtterance();
@@ -1231,8 +1249,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        const strongVoice = periodicVoice && harmonicity >= 0.25 && rms > effectiveThreshold * 1.25 && voiceRatio >= 0.22 && flatness <= 0.9;
-        const needed = replying ? (strongVoice ? 1 : 2) : (echoRecent ? 5 : 3);
+        const strongVoice = periodicVoice && harmonicity >= Math.max(0.15, periodicityThreshold + 0.10) && rms > effectiveThreshold * strongRmsFactor && voiceRatio >= Math.max(0.12, 0.22 - sens * 0.05) && flatness <= Math.min(0.95, 0.9 + sens * 0.03);
+        const needed = replying ? (strongVoice ? 1 : replyNormalFrames) : (echoRecent ? idleNormalFrames + 2 : idleNormalFrames);
         if (speechFramesRef.current >= needed && !utteranceActiveRef.current) {
           const audioEchoActive = (replying || echoRecent) && (audioPlayingRef.current || outRms > 0.003 || maxOut > 0.01);
           const needProbe = audioEchoActive && (MOBILE_CLIENT || echoFactorRef.current > 0.04);
@@ -1249,7 +1267,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         if (utteranceActiveRef.current) {
           // Use a stable noise floor captured at utterance start so ambient noise never cuts speech early.
           const uf = utteranceFloorRef.current;
-          const audible = rms > Math.max(0.0038, uf * 1.15 + 0.001) * (playing ? 1.15 : 1);
+          const audible = rms > Math.max(Math.max(0.0025, 0.0038 * thresholdScale), uf * 1.15 + 0.001 * thresholdScale) * (playing ? 1.15 : 1);
           if (audible) lastSpeechRef.current = now;
           const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
           const silenceMs = replyingNow ? 240 : (cameraOnRef.current ? 400 : 280);

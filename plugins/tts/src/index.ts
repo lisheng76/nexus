@@ -645,7 +645,7 @@ export class TtsService extends Service {
   getUserVoicePrefs(userId: string): {
     ttsProvider: string; ttsVoice: string; sttProvider: string;
     localAsrProvider: string; localAsrModel: string; localTtsModel: string;
-    recordingEnabled: boolean; micId: string; cameraId: string;
+    recordingEnabled: boolean; micId: string; cameraId: string; voiceSensitivity: number;
   } {
     const legacy = this.getUserPreferences(userId);
     const boolVal = this.getRawPref(userId, "realtimeRecordingEnabled");
@@ -667,7 +667,14 @@ export class TtsService extends Service {
       recordingEnabled: typeof boolVal === "boolean" ? boolVal : false,
       micId: strVal("realtimeMicId", ""),
       cameraId: strVal("realtimeCameraId", ""),
+      voiceSensitivity: this.normalizeVoiceSensitivity(this.getRawPref(userId, "voiceSensitivity")),
     };
+  }
+
+  private normalizeVoiceSensitivity(value: unknown): number {
+    const n = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(n)) return 50;
+    return Math.max(0, Math.min(100, Math.round(n)));
   }
 
   updateUserVoicePreferences(userId: string, patch: Record<string, unknown>): void {
@@ -689,6 +696,7 @@ export class TtsService extends Service {
     if (patch.realtimeRecordingEnabled !== undefined) this.setRawPref(userId, "realtimeRecordingEnabled", !!patch.realtimeRecordingEnabled);
     if (patch.realtimeMicId !== undefined) this.setRawPref(userId, "realtimeMicId", typeof patch.realtimeMicId === "string" ? patch.realtimeMicId.trim().slice(0, 200) : "");
     if (patch.realtimeCameraId !== undefined) this.setRawPref(userId, "realtimeCameraId", typeof patch.realtimeCameraId === "string" ? patch.realtimeCameraId.trim().slice(0, 200) : "");
+    if (patch.voiceSensitivity !== undefined) this.setRawPref(userId, "voiceSensitivity", this.normalizeVoiceSensitivity(patch.voiceSensitivity));
     const data = this.getUserVoiceData(userId);
     let changed = false;
     if (isRecord(patch.ttsApi)) { data.tts = this.updateUserApiConfig(data.tts, patch.ttsApi); changed = true; }
