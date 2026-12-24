@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
+import RichText from "./RichText";
 
 type CallInfo = {
   id: string;
@@ -1696,11 +1697,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         <div className="call-transcript" ref={transcriptRef}>
           {turns.map((t) => (
             <div key={t.id} className="call-turn">
-              {t.userText && <div className="call-bubble user"><span className="call-who">你</span><div>{t.userText}</div></div>}
+              {t.userText && <div className="call-bubble user"><span className="call-who">你</span><RichText text={t.userText} /></div>}
               {(t.assistantText || t.status === "streaming") && (
                 <div className="call-bubble ai">
                   <span className="call-who">{displayAgent}</span>
-                  <div className="call-ai-text">{t.assistantText || (t.status === "streaming" ? "…" : "")}</div>
+                  {t.assistantText ? <RichText text={t.assistantText} /> : <div className="muted">等待智能体响应…</div>}
                   {t.status === "aborted" && <div className="muted small">已打断</div>}
                   {t.status === "error" && <div className="chat-error">{t.error || "回复失败"}</div>}
                 </div>

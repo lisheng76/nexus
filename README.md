@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.26-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.27-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.27 — 2026-12-24
+- 通话界面文字内容改用与聊天界面相同的 RichText 渲染（Markdown、代码块/高亮/复制、表格、列表、链接、数学公式、Mermaid 图表等），用户与智能体气泡保持一致样式；流式回复无内容时显示“等待智能体响应…”
 
 ### v1.7.26 — 2026-12-24
 - 语音设置页新增“人声识别灵敏度”滑块（0-100，默认 50 为当前默认灵敏度）：

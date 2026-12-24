@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.26-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.27-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,9 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.27 — 2026-12-24
+- Call transcript now renders with the same RichText pipeline as chat (Markdown, code blocks/highlight/copy, tables, lists, links, math, Mermaid) for both user and assistant bubbles; streaming empty replies show "等待智能体响应…"
 
 ### v1.7.26 — 2026-12-24
 - Added a per-user "Voice recognition sensitivity" slider (0-100, default 50 = current default behavior) in Voice settings:
