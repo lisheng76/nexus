@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.21-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.22-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.22 — 2026-12-24
+- 识别到人声且智能体开始工作时播放一段短暂的双音提示音（约 0.2 秒的上行提示音），用于确认通话链路正在正常工作
+- 提示音由浏览器 Web Audio 实时合成，不依赖网络或额外音频资源；每次新轮次开始（`turn_start`）响一次
 
 ### v1.7.21 — 2026-12-24
 - 改善手机熄屏/切后台后的通话可用性：

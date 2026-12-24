@@ -629,6 +629,32 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
   }, [sendBarge, setOutputDuck, stopPlayback]);
 
+  /** Short rising two-tone cue when human voice is recognized and the agent starts working. */
+  const playWorkCue = useCallback(() => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    try {
+      if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.exponentialRampToValueAtTime(0.14, now + 0.015);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+      master.connect(ctx.destination);
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.11);
+      osc.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.22);
+      osc.onended = () => {
+        try { osc.disconnect(); } catch { /* ignore */ }
+        try { master.disconnect(); } catch { /* ignore */ }
+      };
+    } catch { /* audio cue is best-effort */ }
+  }, []);
+
   const dispatchEvent = useCallback((ev: any) => {
     if (!ev || typeof ev !== "object") return;
     const type = String(ev.type || "");
@@ -668,6 +694,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       ignoredTurnsRef.current.delete(id);
       setTurns((cur) => cur.some((t) => t.id === id) ? cur : [...cur, { id, seq: Number(ev.seq || cur.length + 1), userText: "", assistantText: "", status: "streaming" }]);
       setStageBoth("thinking");
+      playWorkCue();
       return;
     }
     if (type === "status") {
@@ -737,7 +764,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       return;
     }
     if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "vision") return;
-  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn]);
+  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn]);
 
   const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
     const reader = res.body?.getReader();
