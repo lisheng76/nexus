@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.22-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.23-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.23 — 2026-12-24
+- Release microphone immediately on hangup: synchronously stop mic tracks/disconnect audio source before cleanup/network calls; cleanup also disconnects mic/recording nodes and closes AudioContext
+- More sensitive and reliable barge-in:
+  - Lower periodicity threshold (0.22→0.15), relaxed reply-time spectral gate (0.14/0.95), strong voice triggers on 1 frame
+  - Lower reply-time threshold, capped echo gate and bounded echo-factor learning so transient noise/echo probes can't raise the threshold permanently
+  - Speech onset counter decays per frame instead of resetting immediately; probe confirmation shortened to 300ms with relaxed level-ratio requirement
+  - Echo calibration shortened to 6 frames (~300ms); noise floor capped and decays faster when quiet
 
 ### v1.7.22 — 2026-12-24
 - Play a short "ding" cue (~0.13s, C6) when human voice is recognized and the agent starts working, then immediately speak the reply to confirm the call pipeline is working

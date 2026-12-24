@@ -940,7 +940,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     stopPlayback();
     try { videoTrackRef.current?.stop(); } catch { /* ignore */ }
     videoTrackRef.current = null;
-    try { micStreamRef.current?.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+    try { micSourceRef.current?.disconnect(); } catch { /* ignore */ }
+    micSourceRef.current = null;
+    try { recordingDestRef.current?.disconnect(); } catch { /* ignore */ }
+    recordingDestRef.current = null;
+    try { micStreamRef.current?.getTracks().forEach((t) => { t.enabled = false; t.stop(); }); } catch { /* ignore */ }
     micStreamRef.current = null;
     try { captureNodeRef.current?.disconnect(); } catch { /* ignore */ }
     try { captureSinkRef.current?.disconnect(); } catch { /* ignore */ }
@@ -1135,7 +1139,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           }
         }
       }
-      const periodicVoice = harmonicity >= 0.22;
+      const periodicVoice = harmonicity >= 0.15;
       const playing = audioPlayingRef.current || stageRef.current === "speaking";
       const replying = !!activeTurnRef.current || audioPlayingRef.current || playing;
       // Measure the assistant's own output so echo leaking into the microphone (common on phones) can be
@@ -1160,25 +1164,26 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       } else {
         wasReplyingRef.current = true;
         if (!echoCalibratedRef.current && outRms > 0.006 && !utteranceActiveRef.current) {
-          const ratio = Math.min(1.2, rms / Math.max(0.001, maxOut));
+          const ratio = Math.min(0.9, rms / Math.max(0.001, maxOut));
           echoFactorRef.current = Math.max(echoFactorRef.current, ratio);
           echoCalibFramesRef.current++;
-          if (echoCalibFramesRef.current >= 12) echoCalibratedRef.current = true;
+          if (echoCalibFramesRef.current >= 6) echoCalibratedRef.current = true;
         }
       }
       const calibrating = replying && !echoCalibratedRef.current && outRms > 0.006;
       const nf = noiseFloorRef.current;
       const baseThreshold = replying
-        ? Math.max(0.0045, nf * 1.35 + 0.0015)
+        ? Math.max(0.004, nf * 1.15 + 0.001)
         : Math.max(0.007, nf * 1.7 + 0.0025);
       const echoRecent = replying || (now - lastOutputAtRef.current < 700);
+      const rawEchoGate = echoFactorRef.current * maxOut * 1.4 + 0.004;
       const echoGate = echoRecent && echoCalibratedRef.current
-        ? echoFactorRef.current * maxOut * 1.4 + 0.004
+        ? Math.min(Math.max(0.03, baseThreshold * 1.6), rawEchoGate)
         : 0;
       const effectiveThreshold = Math.max(baseThreshold, echoGate);
       const voiceShape = echoRecent
-        ? (voiceRatio >= 0.22 && flatness <= 0.86)
-        : (voiceRatio >= 0.3 && flatness <= 0.78);
+        ? (voiceRatio >= 0.14 && flatness <= 0.95)
+        : (voiceRatio >= 0.28 && flatness <= 0.8);
 
       // Echo probe: while assistant audio is playing and echo risk is high (mobile, or calibrated echo
       // present), duck playback briefly and check whether the sound persists. Echo disappears when the
@@ -1187,32 +1192,37 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (probe) {
         speechFramesRef.current = 0;
         const elapsed = now - probe.startedAt;
-        if (rms > baseThreshold * 0.9 && voiceShape && harmonicity >= 0.2) probe.voiceFrames++;
+        if (rms > baseThreshold * 0.85 && voiceShape && harmonicity >= 0.13) probe.voiceFrames++;
         if (rms < baseThreshold * 0.8) probe.dropFrames++;
         else probe.dropFrames = 0;
+        const learnEcho = () => {
+          if (probe.baseOut <= 0.004) return;
+          const ratio = probe.baseRms / Math.max(0.004, probe.baseOut);
+          if (ratio > 0.9) return;
+          echoFactorRef.current = Math.min(0.9, Math.max(echoFactorRef.current, Math.min(ratio, echoFactorRef.current + 0.25)));
+          echoCalibratedRef.current = true;
+        };
         if (elapsed >= 120 && probe.dropFrames >= 3) {
           // Sustained drop after ducking -> it was assistant echo.
-          if (probe.baseOut > 0.003) {
-            echoFactorRef.current = Math.min(1.5, Math.max(echoFactorRef.current, probe.baseRms / probe.baseOut));
-          }
-          echoCalibratedRef.current = true;
+          learnEcho();
           bargeProbeRef.current = null;
           setOutputGainLevel(1, false);
-        } else if (elapsed >= 360) {
+        } else if (elapsed >= 300) {
           // Human voice must show periodic voiced frames; persistent aperiodic ambient noise is rejected.
-          const human = probe.voiceFrames >= 2 && rms > baseThreshold * 0.85 && voiceShape && rms > probe.baseRms * 0.15;
+          const human = probe.voiceFrames >= 2 && rms > baseThreshold * 0.85 && voiceShape && rms > probe.baseRms * 0.05;
           bargeProbeRef.current = null;
           if (human) {
             startUtterance();
-          } else if (probe.baseOut > 0.003 && rms < probe.baseRms * 0.45) {
-            // Echo-like drop (assistant audio muted) -> learn echo coefficient.
-            echoFactorRef.current = Math.min(1.5, Math.max(echoFactorRef.current, probe.baseRms / probe.baseOut));
-            echoCalibratedRef.current = true;
           } else {
-            // Ambient noise: raise the noise floor so it won't repeatedly trigger.
-            noiseFloorRef.current = Math.max(noiseFloorRef.current, Math.min(0.25, probe.baseRms * 0.85));
+            if (rms < probe.baseRms * 0.45) {
+              // Echo-like drop (assistant audio muted) -> learn echo coefficient.
+              learnEcho();
+            } else {
+              // Ambient noise: raise the noise floor (capped) so it won't repeatedly trigger.
+              noiseFloorRef.current = Math.max(noiseFloorRef.current, Math.min(0.06, probe.baseRms * 0.8));
+            }
+            setOutputGainLevel(1, false);
           }
-          setOutputGainLevel(1, false);
         }
         return;
       }
@@ -1221,8 +1231,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
-        const strongVoice = periodicVoice && harmonicity >= 0.35 && rms > effectiveThreshold * 1.35 && voiceRatio >= 0.3 && flatness <= 0.8;
-        const needed = replying ? (strongVoice ? 1 : 2) : (echoRecent ? 6 : 3);
+        const strongVoice = periodicVoice && harmonicity >= 0.25 && rms > effectiveThreshold * 1.25 && voiceRatio >= 0.22 && flatness <= 0.9;
+        const needed = replying ? (strongVoice ? 1 : 2) : (echoRecent ? 5 : 3);
         if (speechFramesRef.current >= needed && !utteranceActiveRef.current) {
           const audioEchoActive = (replying || echoRecent) && (audioPlayingRef.current || outRms > 0.003 || maxOut > 0.01);
           const needProbe = audioEchoActive && (MOBILE_CLIENT || echoFactorRef.current > 0.04);
@@ -1235,7 +1245,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           }
         }
       } else {
-        speechFramesRef.current = 0;
+        speechFramesRef.current = replying ? Math.max(0, speechFramesRef.current - 1) : 0;
         if (utteranceActiveRef.current) {
           // Use a stable noise floor captured at utterance start so ambient noise never cuts speech early.
           const uf = utteranceFloorRef.current;
@@ -1245,7 +1255,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           const silenceMs = replyingNow ? 300 : (cameraOnRef.current ? 500 : 320);
           if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
         } else if (!utteranceActiveRef.current && !replying && !echoRecent) {
-          noiseFloorRef.current = noiseFloorRef.current * 0.96 + rms * 0.04;
+          if (rms < noiseFloorRef.current) noiseFloorRef.current = noiseFloorRef.current * 0.8 + rms * 0.2;
+          else noiseFloorRef.current = noiseFloorRef.current * 0.97 + rms * 0.03;
         }
       }
       if (utteranceActiveRef.current && now - utteranceStartRef.current > 30000) finishUtterance();
@@ -1532,6 +1543,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     if (recRef.current && recRef.current.state !== "inactive") {
       void stopRecSegment(true);
     }
+    // Release the microphone immediately on hangup (before any network request completes).
+    try { micStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; t.stop(); }); } catch { /* ignore */ }
+    try { micSourceRef.current?.disconnect(); } catch { /* ignore */ }
     const cleanup = cleanupRef.current;
     if (cleanup) { cleanupRef.current = null; cleanup(); }
     try {

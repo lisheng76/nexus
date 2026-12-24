@@ -1,6 +1,6 @@
 {
   "name": "nexus",
-  "version": "1.7.22",
+  "version": "1.7.23",
   "private": true,
   "description": "Nexus — Cordis-based multi-agent, multi-user workspace and chat platform",
   "packageManager": "pnpm@9.12.3",

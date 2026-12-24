@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.22-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.23-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,14 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.23 — 2026-12-24
+- 挂断立即释放麦克风：挂断时先同步停止麦克风音轨并断开音频源，再执行清理与网络请求；清理流程补充断开麦克风/录音节点并关闭 AudioContext，避免挂断后麦克风仍被占用
+- 提升打断灵敏度与稳定性：
+  - 人声周期性阈值放宽（0.22→0.15）、回复期间频谱门限放宽（0.14/0.95），强人声 1 帧即可起音
+  - 回复期间起音阈值降低，回声门控上限封顶并限制回声系数学习步长，避免偶发杂音/回声探测把系数抬高后长期无法打断
+  - 非连续人声帧不再立即清零计数（逐帧衰减），人声起音更稳定；静音探测确认时间缩短到 300ms，人声判定降低对音量比例的要求
+  - 回声标定帧数缩短到 6 帧（约 300ms），环境噪声探测后的噪声基线封顶并加快安静时回落
 
 ### v1.7.22 — 2026-12-24
 - 识别到人声且智能体开始工作时播放一声短暂的“叮”（约 0.13 秒，C6 音），随后立即播报回复语音，用于确认通话链路正在正常工作
