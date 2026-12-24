@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.25] - 2026-12-24
+
+### Fixed
+- Remote TTS without internet/DNS: LAN Clash proxy forwarder script + guard, server 8 Edge TTS proxy configured to local LAN forwarder; verified synthesis.
+
 ## [1.7.24] - 2026-12-24
 
 ### Fixed
@@ -509,6 +514,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.25]: https://github.com/lisheng76/nexus/releases/tag/v1.7.25
 [1.7.24]: https://github.com/lisheng76/nexus/releases/tag/v1.7.24
 [1.7.23]: https://github.com/lisheng76/nexus/releases/tag/v1.7.23
 [1.7.22]: https://github.com/lisheng76/nexus/releases/tag/v1.7.22

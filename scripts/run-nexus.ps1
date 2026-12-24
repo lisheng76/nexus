@@ -20,6 +20,26 @@ if (Test-Path $envFile) {
 }
 $port = if ($env:NEXUS_PORT) { [int]$env:NEXUS_PORT } else { 8091 }
 
+# Ensure the LAN proxy forwarder (0.0.0.0:17897 -> local Clash 127.0.0.1:7897) is running for remote peers.
+$forwarderScript = Join-Path $PSScriptRoot "clash-forwarder.mjs"
+$forwarderPort = 17897
+$fwdAlive = $false
+try {
+  $c = New-Object System.Net.Sockets.TcpClient
+  $ar = $c.BeginConnect("127.0.0.1", $forwarderPort, $null, $null)
+  if ($ar.AsyncWaitHandle.WaitOne(500)) { $c.EndConnect($ar); $fwdAlive = $true }
+  $c.Close()
+} catch {}
+if (-not $fwdAlive -and (Test-Path $forwarderScript)) {
+  $nodeFwd = "C:\Program Files\nodejs\node.exe"
+  if (-not (Test-Path $nodeFwd)) { $nodeFwd = (Get-Command node -ErrorAction SilentlyContinue).Source }
+  if ($nodeFwd) {
+    $fwdLog = Join-Path $logDir "proxy-forward.log"
+    Start-Process $nodeFwd -ArgumentList $forwarderScript -WorkingDirectory "C:\Users\pc\.config\nexus" -WindowStyle Hidden -RedirectStandardOutput $fwdLog -RedirectStandardError (Join-Path $logDir "proxy-forward.err.log")
+    Add-Content $guardLog "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] proxy forwarder started on port $forwarderPort"
+  }
+}
+
 Add-Content $guardLog "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] nexus guard run"
 
 $alive = $false

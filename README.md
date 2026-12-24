@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.24-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.25-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.25 — 2026-12-24
+- 修复 8 号服务器无外网/DNS 不可用时 Edge TTS 与备用 TTS 全部失败的问题：
+  - 本机新增局域网代理转发器 `scripts/clash-forwarder.mjs`（`0.0.0.0:17897 → 127.0.0.1:7897`），由 `scripts/run-nexus.ps1` 守护启动，供内网服务器共享本机 Clash 出网
+  - 8 号服务器 Edge TTS 代理配置为 `http://10.144.144.3:17897`，实测语音合成恢复正常（约 2 秒/段）
+- 恢复 8 号服务器 Wi-Fi 配置以免连接到无外网热点产生错误默认路由
 
 ### v1.7.24 — 2026-12-24
 - 修复 8 号服务器智能体一直等待响应的问题：将 8 号服务器默认智能体切换到服务器可访问的 `mymagpie_easytier` 网关（`http://10.144.144.144:3425/v1`）及 `auto/deepseek-v4.1-flash` 模型；本机默认智能体从容易超时的 `auto/deepseek-v4.1-flash-free` 切换为 `auto/deepseek-v4.1-flash`，并补齐“通用大模型”默认供应商

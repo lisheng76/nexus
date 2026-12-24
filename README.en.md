@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.24-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.25-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,12 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.25 — 2026-12-24
+- Fixed Edge TTS + fallback TTS failing on server 8 without internet/DNS:
+  - Added LAN proxy forwarder `scripts/clash-forwarder.mjs` (0.0.0.0:17897 → 127.0.0.1:7897) guarded by `scripts/run-nexus.ps1` so LAN servers can share this machine's Clash egress
+  - Configured server 8 Edge TTS proxy to `http://10.144.144.3:17897`; synthesis verified (~2s per segment)
+- Cleaned server 8 Wi-Fi/default route state to avoid routing via a non-internet hotspot
 
 ### v1.7.24 — 2026-12-24
 - Fixed 8th server agents stuck waiting: switched default remote agents to reachable `mymagpie_easytier` gateway (`http://10.144.144.144:3425/v1`) with `auto/deepseek-v4.1-flash`; switched local agents from slow/timing-out `auto/deepseek-v4.1-flash-free` to `auto/deepseek-v4.1-flash` and configured the generic LLM agent provider
