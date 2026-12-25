@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.29-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.30-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,14 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.30 — 2026-12-25
+- 完善群聊实时语音/视频通话：
+  - 群聊通话不再需要选择单个 Agent，直接按群设置的“顺序回复”或“并行回复”运行全部群内智能体；群聊通话界面直接复用单聊通话界面（支持语音和视频）
+  - 按群内实际回复顺序输出语音：顺序回复按成员顺序播报，并行回复按实际完成顺序播报；通话记录按智能体分别展示回复气泡
+  - 群聊通话与单聊一致支持打断：任一群内用户说话/打断都会中止全部进行中的智能体回复与语音，并立即开始新一轮
+  - 多人参与群聊通话：群内其他用户可直接加入同一通话，使用自己的麦克风发言（带发言者名称）和摄像头；参与者语音与摄像头画面会转发给其他参与者
+  - 修复多人通话中按用户区分语音序号与待处理画面，避免互相丢弃输入或串用画面
 
 ### v1.7.29 — 2026-12-25
 - 全面优化连续语音通话稳定性与流畅度：

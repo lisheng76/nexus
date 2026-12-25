@@ -560,7 +560,7 @@ export class GroupChatService extends Service {
     return true;
   }
 
-  /** Internal entry used by the realtime plugin: append a user message and run only the selected agent. */
+  /** Internal entry used by the realtime plugin: append a user message and run the group (or one selected agent). */
   sendRealtimeMessage(user: UserPublic, groupId: string, agentId: string, content: string, options: { displayText?: string; agentPrompt?: string } = {}): { message: any; runId: string } {
     const group = this.requireGroupAccess(user, groupId);
     const previous = this.activeRuns.get(group.id);
@@ -571,11 +571,22 @@ export class GroupChatService extends Service {
     const text = String(content || "").trim();
     if (!text) throw new HttpError(400, "VALIDATION_ERROR", "content is required");
     const displayText = String(options.displayText || text).trim() || text;
-    const member = this.db.get<any>("SELECT * FROM group_members WHERE group_id = ? AND member_type = 'agent' AND member_id = ?", group.id, agentId);
-    if (!member) throw new HttpError(400, "AGENT_NOT_IN_GROUP", "所选 Agent 不在该群聊中");
-    const agent = this.agents.getAgent(agentId);
-    if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
-    if (!this.rbac.canUseAgent(user, agentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+    const rawAgentId = String(agentId || "").trim();
+    if (rawAgentId) {
+      const member = this.db.get<any>("SELECT * FROM group_members WHERE group_id = ? AND member_type = 'agent' AND member_id = ?", group.id, rawAgentId);
+      if (!member) throw new HttpError(400, "AGENT_NOT_IN_GROUP", "所选 Agent 不在该群聊中");
+      const agent = this.agents.getAgent(rawAgentId);
+      if (!agent || !agent.enabled) throw new HttpError(404, "AGENT_NOT_FOUND", "Agent not found or disabled");
+      if (!this.rbac.canUseAgent(user, rawAgentId)) throw new HttpError(403, "AGENT_FORBIDDEN", "You are not authorized to use this agent");
+    } else {
+      const agentMembers = this.db.all<any>("SELECT member_id FROM group_members WHERE group_id = ? AND member_type = 'agent' ORDER BY order_index ASC, added_at ASC", group.id);
+      const usable = agentMembers.some((m: any) => {
+        const id = String(m.member_id);
+        const agent = this.agents.getAgent(id);
+        return !!agent && agent.enabled && this.rbac.canUseAgent(user, id);
+      });
+      if (!usable) throw new HttpError(400, "AGENT_REQUIRED", "群聊中没有可用的 Agent");
+    }
     const blocks: Block[] = [{ type: "text", text: displayText }];
     const msgId = newId("gmsg");
     const now = nowIso();
@@ -590,7 +601,8 @@ export class GroupChatService extends Service {
     const runId = newId("grun");
     const controller = new AbortController();
     this.activeRuns.set(group.id, { runId, controller, ownerUserId: group.ownerUserId });
-    void this.executeGroupBatch(group, user, msgId, runId, controller, { targetAgentIds: [agentId] });
+    // No explicit target: follow the group's configured sequential/parallel mode (and @mentions if present).
+    void this.executeGroupBatch(group, user, msgId, runId, controller, rawAgentId ? { targetAgentIds: [rawAgentId] } : undefined);
     return { message, runId };
   }
 

@@ -166,6 +166,7 @@ async function openWs(port, cookie, callId, timeoutMs = 8000) {
 test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vision, recording and session lock", async (t) => {
   const mockPort = await freePort();
   const mockBase = `http://127.0.0.1:${mockPort}/v1`;
+  const ttsInputs = [];
   const mock = http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -179,6 +180,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
         return;
       }
       if (req.url === "/v1/audio/speech" && req.method === "POST") {
+        try { ttsInputs.push(String(JSON.parse(body.toString("utf8")).input || "")); } catch { /* ignore */ }
         res.writeHead(200, { "content-type": "audio/mpeg" });
         res.end(Buffer.from("ID3MOCK-TTS-AUDIO"));
         return;
@@ -191,6 +193,22 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
           let closed = false;
           res.on("close", () => { closed = true; });
+          const model = String(parsed.model || "");
+          if (model === "mock-a" || model === "mock-b") {
+            // mock-a answers slowly, mock-b quickly, so sequential and parallel group replies differ.
+            const slow = model === "mock-a";
+            const msgs = Array.isArray(parsed.messages) ? parsed.messages : [];
+            const last = msgs.length ? String(msgs[msgs.length - 1].content || "") : "";
+            const content = `${slow ? "甲慢回复完成" : "乙快回复完成"}${last.slice(0, 12)}。`;
+            setTimeout(() => {
+              if (closed) return;
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+              res.write("data: [DONE]\n\n");
+              res.end();
+            }, slow ? 450 : 40);
+            return;
+          }
           res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "第一段内容" } }] })}\n\n`);
           setTimeout(() => {
             if (closed) return;
@@ -238,7 +256,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
 
   // Mock LLM provider + echo agent configured to use it (vision follows the called agent's model).
   const provider = await admin.api("POST", "/api/v1/providers", {
-    name: "mock-realtime-llm", baseUrl: mockBase, apiKey: "sk-test", models: ["mock-vl"], defaultModel: "mock-vl", scope: "system",
+    name: "mock-realtime-llm", baseUrl: mockBase, apiKey: "sk-test", models: ["mock-vl", "mock-a", "mock-b"], defaultModel: "mock-vl", scope: "system",
   });
   assert.equal(provider.status, 201, JSON.stringify(provider.data));
   const providerId = provider.data.provider.id;
@@ -252,6 +270,13 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
     config: { adapter: "openai", llmProviderId: providerId, llmModel: "mock-vl" },
   });
   assert.equal(slowAgent.status, 201, JSON.stringify(slowAgent.data));
+  for (const [id, name, model] of [["grp-a", "Group A", "mock-a"], ["grp-b", "Group B", "mock-b"]]) {
+    const created = await admin.api("POST", "/api/v1/admin/agents", {
+      id, name, kind: "local", scope: "system",
+      config: { adapter: "openai", llmProviderId: providerId, llmModel: model },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+  }
 
   // Voice config catalog exists; personal settings expose STT/TTS APIs.
   // Hidden downloader temp folders must not be reported as a downloaded model.
@@ -397,6 +422,115 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.ok(gDetail.data.messages.some((m) => m.senderType === "agent" && (m.content || []).some((b) => b.type === "text" && String(b.text).includes("Echo"))));
   assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${gCallId}/end`)).status, 200);
 
+  // Group call runs all member agents: sequential follows member order, parallel speaks actual completion order.
+  const seqGroup = await admin.api("POST", "/api/v1/groups", {
+    title: "Group Sequential Call", mode: "sequential", shareContext: false,
+    members: [{ type: "agent", id: "grp-a" }, { type: "agent", id: "grp-b" }],
+  });
+  assert.equal(seqGroup.status, 201, JSON.stringify(seqGroup.data));
+  const seqGid = seqGroup.data.group.group.id;
+  const seqGroupCall = await admin.api("POST", "/api/v1/realtime/calls", { scope: "group", targetId: seqGid });
+  assert.equal(seqGroupCall.status, 201, JSON.stringify(seqGroupCall.data));
+  const seqGroupCallId = seqGroupCall.data.call.id;
+  const seqTtsStart = ttsInputs.length;
+  const seqUtt = await fetch(`${base}/api/v1/realtime/calls/${seqGroupCallId}/utterance`, {
+    method: "POST", headers: { cookie: admin.cookie, "content-type": "audio/webm" }, body: Buffer.from("FAKE-AUDIO"),
+  });
+  assert.equal(seqUtt.status, 200);
+  const seqEvents = (await seqUtt.text()).split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  const seqMsg = seqEvents.find((e) => e.type === "assistant_message");
+  assert.ok(seqMsg, JSON.stringify(seqEvents));
+  assert.deepEqual((seqMsg.replies || []).map((r) => r.agentId), ["grp-a", "grp-b"], JSON.stringify(seqMsg.replies));
+  assert.ok(seqEvents.some((e) => e.type === "turn_end" && e.status === "done"), JSON.stringify(seqEvents));
+  const seqTts = ttsInputs.slice(seqTtsStart);
+  const seqIdxA = seqTts.findIndex((t) => t.includes("甲"));
+  const seqIdxB = seqTts.findIndex((t) => t.includes("乙"));
+  assert.ok(seqIdxA >= 0 && seqIdxB >= 0, JSON.stringify(seqTts));
+  assert.ok(seqIdxA < seqIdxB, `sequential group speech should follow member order: ${JSON.stringify(seqTts)}`);
+  assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${seqGroupCallId}/end`)).status, 200);
+
+  const parGroup = await admin.api("POST", "/api/v1/groups", {
+    title: "Group Parallel Call", mode: "parallel", shareContext: false,
+    members: [{ type: "agent", id: "grp-a" }, { type: "agent", id: "grp-b" }],
+  });
+  assert.equal(parGroup.status, 201, JSON.stringify(parGroup.data));
+  const parGid = parGroup.data.group.group.id;
+  const parGroupCall = await admin.api("POST", "/api/v1/realtime/calls", { scope: "group", targetId: parGid });
+  assert.equal(parGroupCall.status, 201, JSON.stringify(parGroupCall.data));
+  const parGroupCallId = parGroupCall.data.call.id;
+  const parTtsStart = ttsInputs.length;
+  const parUtt = await fetch(`${base}/api/v1/realtime/calls/${parGroupCallId}/utterance`, {
+    method: "POST", headers: { cookie: admin.cookie, "content-type": "audio/webm" }, body: Buffer.from("UTT_B"),
+  });
+  assert.equal(parUtt.status, 200);
+  const parEvents = (await parUtt.text()).split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  const parMsg = parEvents.find((e) => e.type === "assistant_message");
+  assert.ok(parMsg, JSON.stringify(parEvents));
+  assert.deepEqual((parMsg.replies || []).map((r) => r.agentId), ["grp-b", "grp-a"], JSON.stringify(parMsg.replies));
+  assert.ok(parEvents.some((e) => e.type === "turn_end" && e.status === "done"), JSON.stringify(parEvents));
+  const parTts = ttsInputs.slice(parTtsStart);
+  const parIdxA = parTts.findIndex((t) => t.includes("甲"));
+  const parIdxB = parTts.findIndex((t) => t.includes("乙"));
+  assert.ok(parIdxA >= 0 && parIdxB >= 0, JSON.stringify(parTts));
+  assert.ok(parIdxB < parIdxA, `parallel group speech should follow actual reply order: ${JSON.stringify(parTts)}`);
+  const parDetail = await admin.api("GET", `/api/v1/realtime/calls/${parGroupCallId}`);
+  assert.deepEqual((parDetail.data.turns?.[0]?.replies || []).map((r) => r.agentId), ["grp-b", "grp-a"]);
+  assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${parGroupCallId}/end`)).status, 200);
+
+  // Group call multi-user: another group member joins, speaks, receives shared events and relays video frames.
+  const caller2Res = await admin.api("POST", "/api/v1/users", { username: "caller2", password: "caller2pass", displayName: "Caller Two" });
+  assert.equal(caller2Res.status, 201, JSON.stringify(caller2Res.data));
+  const caller2Id = caller2Res.data.user.id;
+  assert.equal((await admin.api("PUT", `/api/v1/users/${caller2Id}/agents`, { agentIds: ["grp-a", "grp-b"] })).status, 200);
+  const caller2 = makeClient(base);
+  assert.equal((await caller2.api("POST", "/api/v1/auth/login", { username: "caller2", password: "caller2pass" })).status, 200);
+  assert.equal((await caller2.api("PUT", "/api/v1/voice/preferences", {
+    ttsProvider: "personal-tts", ttsVoice: "alloy", sttProvider: "personal-stt",
+    ttsApi: { enabled: true, baseUrl: mockBase, model: "tts-1", voice: "alloy", apiKey: "sk-tts" },
+    sttApi: { enabled: true, baseUrl: mockBase, model: "whisper-1", language: "zh", apiKey: "sk-stt" },
+  })).status, 200);
+  const muGroup = await admin.api("POST", "/api/v1/groups", {
+    title: "Multi User Call", mode: "sequential", shareContext: false,
+    members: [{ type: "agent", id: "grp-b" }],
+  });
+  assert.equal(muGroup.status, 201, JSON.stringify(muGroup.data));
+  const muGid = muGroup.data.group.group.id;
+  assert.equal((await admin.api("POST", `/api/v1/groups/${muGid}/members`, { type: "user", id: caller2Id })).status, 201);
+  const muCall = await admin.api("POST", "/api/v1/realtime/calls", { scope: "group", targetId: muGid });
+  assert.equal(muCall.status, 201, JSON.stringify(muCall.data));
+  const muCallId = muCall.data.call.id;
+  const activeForOther = await caller2.api("GET", `/api/v1/realtime/calls/active?scope=group&targetId=${muGid}`);
+  assert.equal(activeForOther.data.call.isOwner, false);
+  assert.equal(activeForOther.data.call.canJoin, true);
+  const joinRes = await caller2.api("POST", `/api/v1/realtime/calls/${muCallId}/join`);
+  assert.equal(joinRes.status, 200, JSON.stringify(joinRes.data));
+  assert.equal(joinRes.data.participants.filter((p) => p.status === "active").length, 2);
+  const adminMuWs = await openWs(port, admin.cookie, muCallId);
+  const caller2Ws = await openWs(port, caller2.cookie, muCallId);
+  try {
+    await adminMuWs.nextEvent((e) => e.type === "hello");
+    await caller2Ws.nextEvent((e) => e.type === "hello");
+    caller2Ws.sendJson({ type: "utterance", audio: Buffer.from("FAKE-AUDIO").toString("base64"), mime: "audio/webm" });
+    const muEnd = await adminMuWs.nextEvent((e) => e.type === "turn_end" && e.status === "done", 10000);
+    assert.equal(muEnd.status, "done", JSON.stringify(adminMuWs.events));
+    assert.ok(adminMuWs.events.some((e) => e.type === "participant_audio" && e.userId === caller2Id), JSON.stringify(adminMuWs.events));
+    assert.ok(adminMuWs.events.some((e) => e.type === "transcript" && e.userId === caller2Id && e.text === "ping"), JSON.stringify(adminMuWs.events));
+    assert.ok(adminMuWs.events.some((e) => e.type === "audio" && e.data), JSON.stringify(adminMuWs.events));
+    caller2Ws.sendJson({ type: "video_frame", mime: "image/jpeg", data: "AAAA" });
+    const frameEv = await adminMuWs.nextEvent((e) => e.type === "participant_frame" && e.userId === caller2Id, 3000);
+    assert.equal(frameEv.data, "AAAA");
+    const muDetail = await admin.api("GET", `/api/v1/groups/${muGid}`);
+    assert.ok(muDetail.data.messages.some((m) => m.senderType === "user" && m.senderId === caller2Id && (m.content || []).some((b) => b.type === "text" && b.text === "ping")));
+    // Non-owner hangup leaves the shared call without ending it for the owner.
+    assert.equal((await caller2.api("POST", `/api/v1/realtime/calls/${muCallId}/end`)).status, 200);
+    const stillActive = await admin.api("GET", `/api/v1/realtime/calls/active?scope=group&targetId=${muGid}`);
+    assert.equal(stillActive.data.call?.id, muCallId);
+  } finally {
+    adminMuWs.close();
+    caller2Ws.close();
+  }
+  assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${muCallId}/end`)).status, 200);
+
   // Barge-in: user speech during agent reply aborts the current run, and the next utterance starts a new
   // turn immediately even while the old agent run is still winding down (no 409 / multi-second wait).
   const slowSession = await admin.api("POST", "/api/v1/chat/sessions", { agentId: "rt-slow" });
@@ -427,6 +561,38 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
     slowWs.close();
   }
   assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${slowCallId}/end`)).status, 200);
+
+  // Group barge-in: interrupting a group reply aborts all member agents and starts the next turn immediately.
+  const slowGroup = await admin.api("POST", "/api/v1/groups", {
+    title: "Group Barge Call", mode: "sequential", shareContext: false,
+    members: [{ type: "agent", id: "rt-slow" }],
+  });
+  assert.equal(slowGroup.status, 201, JSON.stringify(slowGroup.data));
+  const slowGid = slowGroup.data.group.group.id;
+  const slowGCall = await admin.api("POST", "/api/v1/realtime/calls", { scope: "group", targetId: slowGid });
+  assert.equal(slowGCall.status, 201, JSON.stringify(slowGCall.data));
+  const slowGCallId = slowGCall.data.call.id;
+  const slowGWs = await openWs(port, admin.cookie, slowGCallId);
+  try {
+    await slowGWs.nextEvent((e) => e.type === "hello");
+    slowGWs.sendJson({ type: "utterance", audio: Buffer.from("FAKE-AUDIO").toString("base64"), mime: "audio/webm" });
+    const firstStart = await slowGWs.nextEvent((e) => e.type === "turn_start");
+    await slowGWs.nextEvent((e) => e.type === "assistant_delta" && String(e.delta).includes("第一段内容"));
+    const bargeAt = Date.now();
+    slowGWs.sendJson({ type: "barge" });
+    slowGWs.sendJson({ type: "utterance", audio: Buffer.from("FAKE-AUDIO").toString("base64"), mime: "audio/webm" });
+    const nextStart = await slowGWs.nextEvent((e) => e.type === "turn_start" && e.turnId !== firstStart.turnId, 3000);
+    assert.ok(Date.now() - bargeAt < 1500, `group new turn should start immediately after barge: ${JSON.stringify(slowGWs.events)}`);
+    const abortedEnd = await slowGWs.nextEvent((e) => e.type === "turn_end" && e.turnId === firstStart.turnId, 2000);
+    assert.equal(abortedEnd.status, "aborted", JSON.stringify(slowGWs.events));
+    assert.ok(!String(abortedEnd.text).includes("第二段内容"), String(abortedEnd.text));
+    const nextEnd = await slowGWs.nextEvent((e) => e.type === "turn_end" && e.turnId === nextStart.turnId, 10000);
+    assert.equal(nextEnd.status, "done", JSON.stringify(slowGWs.events));
+    assert.ok(!slowGWs.events.some((e) => e.type === "error"), JSON.stringify(slowGWs.events));
+  } finally {
+    slowGWs.close();
+  }
+  assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${slowGCallId}/end`)).status, 200);
 
   // Consecutive voice inputs: newer utterance sequence supersedes older pending input (latest wins).
   const seqSession = await admin.api("POST", "/api/v1/chat/sessions", { agentId: "rt-echo" });

@@ -2,6 +2,16 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.30] - 2026-12-25
+
+### Added
+- Group realtime voice/video calls now run all group member agents in the group's configured mode (sequential or parallel) instead of requiring one selected agent; group call UI starts directly without an agent picker.
+- Group calls speak TTS in the actual reply order (member order for sequential, completion order for parallel), show each agent's reply separately in the call transcript, and support barge-in interruption of all active agents like single chat.
+- Multi-user group calls: other group members can join the same call with their own microphone/camera, their speech becomes a group turn with speaker names, and participant voice audio and camera frames are relayed to other participants.
+
+### Fixed
+- Realtime per-user utterance sequence and pending camera frame keys so multiple participants do not drop each other's voice inputs or mix up frames.
+
 ## [1.7.29] - 2026-12-25
 
 ### Fixed
@@ -536,6 +546,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.30]: https://github.com/lisheng76/nexus/releases/tag/v1.7.30
 [1.7.29]: https://github.com/lisheng76/nexus/releases/tag/v1.7.29
 [1.7.28]: https://github.com/lisheng76/nexus/releases/tag/v1.7.28
 [1.7.27]: https://github.com/lisheng76/nexus/releases/tag/v1.7.27

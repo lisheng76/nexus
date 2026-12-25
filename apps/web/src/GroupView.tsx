@@ -56,7 +56,6 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const [selectedId, setSelectedId] = useState("");
   const [activeCall, setActiveCall] = useState<any>(null);
   const [callPanel, setCallPanel] = useState<{ callId?: string; agentId?: string; agentName?: string } | null>(null);
-  const [callPickerOpen, setCallPickerOpen] = useState(false);
   const callLocked = !!activeCall;
   const [detail, setDetail] = useState<Detail | null>(null);
   const [friends, setFriends] = useState<any[]>([]);
@@ -136,7 +135,6 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   useEffect(() => {
     let cancelled = false;
     setActiveCall(null);
-    setCallPickerOpen(false);
     if (!selectedId) return;
     api<{ call: any }>(`/api/v1/realtime/calls/active?scope=group&targetId=${encodeURIComponent(selectedId)}`)
       .then((r) => { if (!cancelled) setActiveCall(r.call || null); })
@@ -587,45 +585,24 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 <button
                   type="button"
                   className={activeCall?.isOwner ? "primary" : ""}
-                  disabled={(!!activeCall && !activeCall.isOwner) || (!activeCall && !detail?.members.some((m) => m.type === "agent"))}
-                  title={activeCall ? (activeCall.isOwner ? "进入通话" : `群聊正在通话中${activeCall.userName ? `（${activeCall.userName}）` : ""}`) : "发起实时通话"}
+                  disabled={!activeCall && !detail?.members.some((m) => m.type === "agent")}
+                  title={activeCall ? (activeCall.isOwner ? "进入通话" : "加入通话") : "发起实时通话"}
                   onClick={() => {
-                    if (activeCall?.isOwner) setCallPanel({ callId: activeCall.id, agentId: activeCall.agentId, agentName: agentLabel(activeCall.agentId, "") });
-                    else if (!activeCall) setCallPickerOpen(true);
+                    if (activeCall) setCallPanel({ callId: activeCall.id });
+                    else setCallPanel({});
                   }}
                 >通话</button>
               </div>
             </div>
           </>
         )}
-      {callPickerOpen && detail && (
-        <div className="modal-backdrop" onClick={() => setCallPickerOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>选择实时通话 Agent</h3>
-            <div className="stack">
-              {detail.members.filter((m) => m.type === "agent").map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setCallPickerOpen(false);
-                    setCallPanel({ agentId: m.id, agentName: agentLabel(m.id, m.displayName) });
-                  }}
-                >
-                  🤖 {agentLabel(m.id, m.displayName)}
-                </button>
-              ))}
-            </div>
-            <div className="modal-actions"><button type="button" onClick={() => setCallPickerOpen(false)}>取消</button></div>
-          </div>
-        </div>
-      )}
       {callPanel && selectedId && detail && (
         <RealtimeCall
           scope="group"
           targetId={selectedId}
           agentId={callPanel.agentId || activeCall?.agentId}
-          agentName={callPanel.agentName || agentLabel(callPanel.agentId || activeCall?.agentId, "智能体")}
+          agentName={`${detail.group.title}（${detail.group.mode === "parallel" ? "并行回复" : "顺序回复"}）`}
+          currentUserId={currentUserId}
           initialCallId={callPanel.callId}
           onClose={() => { setCallPanel(null); void reloadActiveCall(); }}
           onEnded={() => { setActiveCall(null); void reloadActiveCall(); }}

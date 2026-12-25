@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.29-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.30-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.30 — 2026-12-25
+- Group realtime voice/video call improvements:
+  - No agent selection needed for group calls: all group agents run in the group's configured sequential or parallel mode; the group call reuses the single-chat call UI (voice and video)
+  - Speech follows the actual group reply order (member order for sequential, completion order for parallel); call transcript shows separate reply bubbles per agent
+  - Barge-in works like single chat: any group participant speaking interrupts all active agent replies and speech and immediately starts a new turn
+  - Multi-user group calls: other group members join the same call with their own microphone (speaker names on turns) and camera; participant voice audio and camera frames are relayed to other participants
+  - Per-user utterance sequence and pending frame keys prevent participants from dropping each other's inputs or mixing up frames
 
 ### v1.7.29 — 2026-12-25
 - Continuous voice-call stability and smoothness:

@@ -19,13 +19,37 @@ type CallInfo = {
   endReason?: string;
   maxCallMinutes?: number;
   idleMinutes?: number;
+  isOwner?: boolean;
+  canJoin?: boolean;
+  userName?: string;
+  participants?: CallParticipant[];
+};
+
+type CallParticipant = {
+  userId: string;
+  userName: string;
+  role?: string;
+  status: string;
+  cameraEnabled?: boolean;
+};
+
+type CallReply = {
+  id: string;
+  agentId?: string;
+  agentName?: string;
+  text: string;
+  status: string;
+  error?: string;
 };
 
 type Turn = {
   id: string;
   seq: number;
+  userId?: string;
+  userName?: string;
   userText: string;
   assistantText: string;
+  replies?: CallReply[];
   status: string;
   error?: string;
 };
@@ -38,6 +62,7 @@ export type RealtimeCallProps = {
   targetId: string;
   agentId?: string;
   agentName?: string;
+  currentUserId?: string;
   initialCallId?: string;
   onClose: () => void;
   onEnded?: () => void;
@@ -169,9 +194,11 @@ function currentHttpsUrl(): string {
   return `https://${window.location.hostname}${port}${window.location.pathname}${window.location.search}`;
 }
 
-export default function RealtimeCall({ scope, targetId, agentId, agentName, initialCallId, onClose, onEnded }: RealtimeCallProps) {
+export default function RealtimeCall({ scope, targetId, agentId, agentName, currentUserId, initialCallId, onClose, onEnded }: RealtimeCallProps) {
   const [call, setCall] = useState<CallInfo | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [participants, setParticipants] = useState<CallParticipant[]>([]);
+  const [peerFrames, setPeerFrames] = useState<Record<string, { userName: string; dataUrl: string; at: number }>>({});
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [error, setError] = useState("");
   const [httpsHint, setHttpsHint] = useState("");
@@ -311,6 +338,28 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (idx < 0) return [...cur, { id: turnId, seq: cur.length + 1, userText: "", assistantText: "", status: "streaming", ...patch }];
       const next = cur.slice();
       next[idx] = { ...next[idx], ...patch };
+      return next;
+    });
+  }, []);
+
+  const updateTurnReply = useCallback((turnId: string, replyId: string, patch: Partial<CallReply>, meta?: { agentId?: string; agentName?: string }) => {
+    setTurns((cur) => {
+      const idx = cur.findIndex((t) => t.id === turnId);
+      if (idx < 0) return cur;
+      const next = cur.slice();
+      const turn = next[idx];
+      const replies = turn.replies ? turn.replies.slice() : [];
+      const ridx = replies.findIndex((r) => r.id === replyId);
+      if (ridx < 0) {
+        replies.push({ id: replyId, agentId: meta?.agentId, agentName: meta?.agentName, text: "", status: "streaming", ...patch });
+      } else {
+        replies[ridx] = {
+          ...replies[ridx], ...patch,
+          ...(meta?.agentId ? { agentId: meta.agentId } : {}),
+          ...(meta?.agentName ? { agentName: meta.agentName } : {}),
+        };
+      }
+      next[idx] = { ...turn, replies };
       return next;
     });
   }, []);
@@ -683,6 +732,30 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         callRef.current = { ...callRef.current, ...ev.call } as CallInfo;
         setCall((cur) => cur ? { ...cur, ...ev.call } : ev.call);
       }
+      if (Array.isArray(ev.participants)) setParticipants(ev.participants);
+      else if (Array.isArray(ev.call?.participants)) setParticipants(ev.call.participants);
+      return;
+    }
+    if (type === "participants") {
+      if (Array.isArray(ev.participants)) setParticipants(ev.participants);
+      return;
+    }
+    if (type === "participant_frame") {
+      const uid = String(ev.userId || "");
+      const data = String(ev.data || "");
+      if (!uid || !data) return;
+      setPeerFrames((cur) => ({
+        ...cur,
+        [uid]: { userName: String(ev.userName || uid), dataUrl: `data:${String(ev.mime || "image/jpeg")};base64,${data}`, at: Date.now() },
+      }));
+      return;
+    }
+    if (type === "participant_audio") {
+      const data = String(ev.data || "");
+      if (data && !speakMutedRef.current) {
+        audioPlayingRef.current = true;
+        enqueueAudio(`peer:${String(ev.userId || "")}`, String(ev.mime || "audio/webm"), data);
+      }
       return;
     }
     if (type === "call_end") {
@@ -712,7 +785,10 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       if (!id) return;
       activeTurnRef.current = id;
       ignoredTurnsRef.current.delete(id);
-      setTurns((cur) => cur.some((t) => t.id === id) ? cur : [...cur, { id, seq: Number(ev.seq || cur.length + 1), userText: "", assistantText: "", status: "streaming" }]);
+      setTurns((cur) => cur.some((t) => t.id === id) ? cur : [...cur, {
+        id, seq: Number(ev.seq || cur.length + 1), userId: ev.userId ? String(ev.userId) : undefined,
+        userName: ev.userName ? String(ev.userName) : undefined, userText: "", assistantText: "", status: "streaming",
+      }]);
       setStageBoth("thinking");
       playWorkCue();
       return;
@@ -727,21 +803,86 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       return;
     }
     if (type === "transcript") {
-      updateTurn(String(ev.turnId || ""), { userText: String(ev.text || "") });
+      updateTurn(String(ev.turnId || ""), {
+        userText: String(ev.text || ""),
+        ...(ev.userId ? { userId: String(ev.userId) } : {}),
+        ...(ev.userName ? { userName: String(ev.userName) } : {}),
+      });
+      return;
+    }
+    if (type === "reply_start") {
+      const id = String(ev.turnId || "");
+      const replyId = String(ev.replyId || ev.messageId || ev.agentId || "");
+      if (!id || !replyId) return;
+      updateTurnReply(id, replyId, { status: "streaming", text: "" }, { agentId: ev.agentId ? String(ev.agentId) : undefined, agentName: ev.agentName ? String(ev.agentName) : undefined });
       return;
     }
     if (type === "assistant_delta") {
       const id = String(ev.turnId || "");
-      setTurns((cur) => cur.map((t) => t.id === id ? { ...t, assistantText: t.assistantText + String(ev.delta || "") } : t));
+      const delta = String(ev.delta || "");
+      const replyId = String(ev.replyId || "");
+      if (replyId) {
+        setTurns((cur) => cur.map((t) => {
+          if (t.id !== id) return t;
+          const replies = (t.replies || []).slice();
+          const ridx = replies.findIndex((r) => r.id === replyId);
+          if (ridx < 0) {
+            replies.push({
+              id: replyId,
+              agentId: ev.agentId ? String(ev.agentId) : undefined,
+              agentName: ev.agentName ? String(ev.agentName) : undefined,
+              text: delta,
+              status: "streaming",
+            });
+          } else {
+            replies[ridx] = {
+              ...replies[ridx],
+              text: replies[ridx].text + delta,
+              agentId: replies[ridx].agentId || (ev.agentId ? String(ev.agentId) : undefined),
+              agentName: replies[ridx].agentName || (ev.agentName ? String(ev.agentName) : undefined),
+            };
+          }
+          return { ...t, replies };
+        }));
+        return;
+      }
+      setTurns((cur) => cur.map((t) => t.id === id ? { ...t, assistantText: t.assistantText + delta } : t));
+      return;
+    }
+    if (type === "reply_end") {
+      const id = String(ev.turnId || "");
+      const replyId = String(ev.replyId || ev.messageId || ev.agentId || "");
+      if (!id || !replyId) return;
+      updateTurnReply(id, replyId, {
+        status: String(ev.status || "done"),
+        error: ev.error ? String(ev.error) : undefined,
+        ...(typeof ev.text === "string" && ev.text ? { text: ev.text } : {}),
+      }, { agentId: ev.agentId ? String(ev.agentId) : undefined, agentName: ev.agentName ? String(ev.agentName) : undefined });
       return;
     }
     if (type === "assistant_message") {
-      updateTurn(String(ev.turnId || ""), { assistantText: String(ev.text || ""), status: String(ev.status || "done"), error: ev.error ? String(ev.error) : undefined });
+      const replies = Array.isArray(ev.replies) ? ev.replies.map((r: any) => ({
+        id: String(r.id || r.messageId || r.agentId || ""), agentId: r.agentId ? String(r.agentId) : undefined,
+        agentName: r.agentName ? String(r.agentName) : undefined, text: String(r.text || ""),
+        status: String(r.status || "done"), error: r.error ? String(r.error) : undefined,
+      })) : undefined;
+      updateTurn(String(ev.turnId || ""), {
+        assistantText: String(ev.text || ""), ...(replies ? { replies } : {}),
+        status: String(ev.status || "done"), error: ev.error ? String(ev.error) : undefined,
+      });
       return;
     }
     if (type === "turn_end") {
       const id = String(ev.turnId || "");
-      updateTurn(id, { assistantText: String(ev.text || ""), status: String(ev.status || "done"), error: ev.error ? String(ev.error) : undefined });
+      const replies = Array.isArray(ev.replies) ? ev.replies.map((r: any) => ({
+        id: String(r.id || r.messageId || r.agentId || ""), agentId: r.agentId ? String(r.agentId) : undefined,
+        agentName: r.agentName ? String(r.agentName) : undefined, text: String(r.text || ""),
+        status: String(r.status || "done"), error: r.error ? String(r.error) : undefined,
+      })) : undefined;
+      updateTurn(id, {
+        assistantText: String(ev.text || ""), ...(replies ? { replies } : {}),
+        status: String(ev.status || "done"), error: ev.error ? String(ev.error) : undefined,
+      });
       if (activeTurnRef.current === id) activeTurnRef.current = "";
       const stillAudio = audioPlayingRef.current || playbackQueueRef.current.length > 0 || !!playingSourceRef.current;
       setStageBoth(stillAudio ? "speaking" : "idle");
@@ -788,7 +929,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
       return;
     }
     if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "vision") return;
-  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn]);
+  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
 
   const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
     const reader = res.body?.getReader();
@@ -866,8 +1007,15 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           const rows: any[] = Array.isArray(detail?.turns) ? detail.turns : [];
           const streaming = rows.some((t: any) => String(t.status || "") === "streaming");
           const mapped: Turn[] = rows.map((t: any) => ({
-            id: String(t.id), seq: Number(t.seq || 0), userText: String(t.userText || ""),
-            assistantText: String(t.assistantText || ""), status: String(t.status || "done"),
+            id: String(t.id), seq: Number(t.seq || 0), userId: t.userId ? String(t.userId) : undefined,
+            userName: t.userName ? String(t.userName) : undefined, userText: String(t.userText || ""),
+            assistantText: String(t.assistantText || ""),
+            replies: Array.isArray(t.replies) && t.replies.length ? t.replies.map((r: any) => ({
+              id: String(r.id || r.messageId || r.agentId || ""), agentId: r.agentId ? String(r.agentId) : undefined,
+              agentName: r.agentName ? String(r.agentName) : undefined, text: String(r.text || ""),
+              status: String(r.status || "done"), error: r.error ? String(r.error) : undefined,
+            })) : undefined,
+            status: String(t.status || "done"),
             error: t.error ? String(t.error) : undefined,
           }));
           setTurns((cur) => {
@@ -1313,22 +1461,37 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     let activeCall: CallInfo | null = null;
     try {
       if (initialCallId) {
-        const detail = await api<any>(`/api/v1/realtime/calls/${encodeURIComponent(initialCallId)}`);
+        const detail = await api<any>(`/api/v1/realtime/calls/${encodeURIComponent(initialCallId)}/join`, { method: "POST" })
+          .catch(() => api<any>(`/api/v1/realtime/calls/${encodeURIComponent(initialCallId)}`));
         activeCall = detail.call;
+        setParticipants(Array.isArray(detail.participants) ? detail.participants : (detail.call?.participants || []));
         setTurns((detail.turns || []).map((t: any) => ({
-          id: String(t.id), seq: Number(t.seq || 0), userText: String(t.userText || ""), assistantText: String(t.assistantText || ""),
+          id: String(t.id), seq: Number(t.seq || 0), userId: t.userId ? String(t.userId) : undefined,
+          userName: t.userName ? String(t.userName) : undefined, userText: String(t.userText || ""), assistantText: String(t.assistantText || ""),
+          replies: Array.isArray(t.replies) && t.replies.length ? t.replies.map((r: any) => ({
+            id: String(r.id || r.messageId || r.agentId || ""), agentId: r.agentId ? String(r.agentId) : undefined,
+            agentName: r.agentName ? String(r.agentName) : undefined, text: String(r.text || ""),
+            status: String(r.status || "done"), error: r.error ? String(r.error) : undefined,
+          })) : undefined,
           status: String(t.status || "done"), error: t.error ? String(t.error) : undefined,
         })));
         setRecordings(detail.recordings || []);
       } else {
         const body: Record<string, unknown> = { scope, targetId };
-        if (scope === "group") body.agentId = agentId || "";
+        if (scope === "group" && agentId) body.agentId = agentId;
         const started = await api<{ call: CallInfo }>("/api/v1/realtime/calls", { method: "POST", body: JSON.stringify(body) });
         activeCall = started.call;
         const detail = await api<any>(`/api/v1/realtime/calls/${encodeURIComponent(started.call.id)}`);
         activeCall = detail.call || started.call;
+        setParticipants(Array.isArray(detail.participants) ? detail.participants : (started.call.participants || []));
         setTurns((detail.turns || []).map((t: any) => ({
-          id: String(t.id), seq: Number(t.seq || 0), userText: String(t.userText || ""), assistantText: String(t.assistantText || ""),
+          id: String(t.id), seq: Number(t.seq || 0), userId: t.userId ? String(t.userId) : undefined,
+          userName: t.userName ? String(t.userName) : undefined, userText: String(t.userText || ""), assistantText: String(t.assistantText || ""),
+          replies: Array.isArray(t.replies) && t.replies.length ? t.replies.map((r: any) => ({
+            id: String(r.id || r.messageId || r.agentId || ""), agentId: r.agentId ? String(r.agentId) : undefined,
+            agentName: r.agentName ? String(r.agentName) : undefined, text: String(r.text || ""),
+            status: String(r.status || "done"), error: r.error ? String(r.error) : undefined,
+          })) : undefined,
           status: String(t.status || "done"), error: t.error ? String(t.error) : undefined,
         })));
         setRecordings(detail.recordings || []);
@@ -1424,6 +1587,19 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
   }, [call?.startedAt]);
+
+  // Relay camera frames to other call participants (lightweight video call over the call WebSocket).
+  useEffect(() => {
+    if (!cameraOn || ended) return;
+    const timer = window.setInterval(() => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !cameraOnRef.current || endedRef.current) return;
+      const frame = captureFrame();
+      if (!frame) return;
+      try { ws.send(JSON.stringify({ type: "video_frame", mime: "image/jpeg", data: frame.base64 })); } catch { /* ignore */ }
+    }, 700);
+    return () => window.clearInterval(timer);
+  }, [cameraOn, ended, captureFrame]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1699,6 +1875,26 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           </div>
         )}
 
+        {participants.filter((p) => p.status === "active").length > 1 && (
+          <div className="call-participants">
+            {participants.filter((p) => p.status === "active").map((p) => (
+              <span key={p.userId} className="call-participant-chip">
+                {p.userId === currentUserId ? "你" : p.userName}{p.role === "owner" ? " · 发起人" : ""}{p.cameraEnabled ? " · 视频" : ""}
+              </span>
+            ))}
+          </div>
+        )}
+        {Object.keys(peerFrames).length > 0 && (
+          <div className="call-peers">
+            {Object.entries(peerFrames).map(([uid, f]) => (
+              <div key={uid} className="call-peer">
+                <img src={f.dataUrl} alt={`${f.userName} 画面`} />
+                <span>{f.userName}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {!ended && (
           <div className="call-controls">
             <button type="button" className={muted ? "active" : ""} onClick={() => void toggleMic()}>{muted ? "取消静音" : "静音麦克风"}</button>
@@ -1721,14 +1917,23 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         <div className="call-transcript" ref={transcriptRef}>
           {turns.map((t) => (
             <div key={t.id} className="call-turn">
-              {t.userText && <div className="call-bubble user"><span className="call-who">你</span><RichText text={t.userText} /></div>}
-              {(t.assistantText || t.status === "streaming" || t.status === "error" || t.error) && (
-                <div className="call-bubble ai">
-                  <span className="call-who">{displayAgent}</span>
-                  {t.assistantText ? <RichText text={t.assistantText} /> : t.status === "streaming" ? <div className="muted">等待智能体响应…</div> : null}
-                  {t.status === "aborted" && <div className="muted small">已打断</div>}
-                  {(t.status === "error" || t.error) && <div className="chat-error">{t.error || "回复失败"}</div>}
+              {t.userText && <div className="call-bubble user"><span className="call-who">{t.userId && currentUserId && t.userId === currentUserId ? "你" : (t.userName || "你")}</span><RichText text={t.userText} /></div>}
+              {t.replies && t.replies.length > 0 ? t.replies.map((r) => (
+                <div key={`${t.id}:${r.id}`} className="call-bubble ai">
+                  <span className="call-who">{r.agentName || displayAgent}</span>
+                  {r.text ? <RichText text={r.text} /> : r.status === "streaming" ? <div className="muted">等待智能体响应…</div> : null}
+                  {(r.status === "aborted" || t.status === "aborted") && <div className="muted small">已打断</div>}
+                  {(r.status === "error" || r.error) && <div className="chat-error">{r.error || "回复失败"}</div>}
                 </div>
+              )) : (
+                (t.assistantText || t.status === "streaming" || t.status === "error" || t.error) && (
+                  <div className="call-bubble ai">
+                    <span className="call-who">{displayAgent}</span>
+                    {t.assistantText ? <RichText text={t.assistantText} /> : t.status === "streaming" ? <div className="muted">等待智能体响应…</div> : null}
+                    {t.status === "aborted" && <div className="muted small">已打断</div>}
+                    {(t.status === "error" || t.error) && <div className="chat-error">{t.error || "回复失败"}</div>}
+                  </div>
+                )
               )}
             </div>
           ))}
