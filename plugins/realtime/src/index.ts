@@ -1039,6 +1039,12 @@ export class RealtimeService extends Service {
     const cleaned = String(text || "").replace(/[\s\p{P}\p{S}]/gu, "");
     if (!cleaned) return false;
     if (cleaned.length > 40) return true;
+    // Noise is often transcribed as fillers / breaths / a single repeated syllable.
+    if (/^[嗯啊呃哦噢喔唔额呵哈嘿诶欸哎唉嘛呀吧啦了的嗷咦哼呼嘘]+$/u.test(cleaned)) return false;
+    if (/^(h+m+|u+h+|u+m+|a+h+|o+h+|e+r+|m+h*m+|h+a+)+$/i.test(cleaned)) return false;
+    if (cleaned.length >= 2 && new Set(Array.from(cleaned)).size === 1) return false;
+    if (Array.from(cleaned).length === 1 && !/^[好对是停行不要有没等嗨喂说讲看开关走来去]$/u.test(cleaned)) return false;
+    if (/^(字幕|请订阅|订阅|点赞|优优独播剧场|中文字幕|明镜与点点|by|you|so|the|a)$/i.test(cleaned)) return false;
     return !/^(谢谢(大家)?观看|感谢(您的|您的)?观看|请不吝点赞|点赞订阅|字幕(由|提供|校对)?|subtitles?|thank you( for watching)?|bye|mbc|amara\.org|please subscribe)/i.test(cleaned);
   }
 

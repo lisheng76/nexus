@@ -362,6 +362,15 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.ok(chatAudio.every((e) => e.agentId === "rt-echo" && e.agentName), JSON.stringify(chatAudio.slice(0, 2)));
   assert.ok(events.some((e) => e.type === "turn_end" && e.status === "done"), JSON.stringify(events));
 
+  // Noise transcribed as a filler syllable is ignored and never starts a turn / interrupts the agent.
+  const noiseUtt = await fetch(`${base}/api/v1/realtime/calls/${callId}/utterance`, {
+    method: "POST", headers: { cookie: admin.cookie, "content-type": "audio/webm" }, body: Buffer.from("SHORT-NOISE"),
+  });
+  assert.equal(noiseUtt.status, 200);
+  const noiseEvents = (await noiseUtt.text()).split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  assert.ok(noiseEvents.some((e) => e.type === "noise_ignored"), JSON.stringify(noiseEvents));
+  assert.ok(!noiseEvents.some((e) => e.type === "turn_start" || e.type === "interrupted"), JSON.stringify(noiseEvents));
+
   // Messages from realtime call are persisted in the chat session (clean user transcript, no injected vision prompt).
   const detail = await admin.api("GET", `/api/v1/chat/sessions/${sid}`);
   const userMsg = detail.data.messages.find((m) => m.role === "user" && (m.content || []).some((b) => b.type === "text" && b.text === "ping"));

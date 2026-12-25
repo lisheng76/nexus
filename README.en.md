@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.34-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.35-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,12 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.35 — 2026-12-25
+- Fixed noise-triggered false recognition and false barge-in in continuous single/group calls:
+  - Barge-in while speaking only ducks playback until ASR confirms real speech; noise resumes playback
+  - Utterances with too few voiced frames are dropped locally and raise the adaptive noise floor
+  - Stricter barge-in threshold while replying; server rejects filler-only / hallucinated transcripts
 
 ### v1.7.34 — 2026-12-25
 - Distinct completion cue after each agent voice reply ends (single chat and each group agent reply):

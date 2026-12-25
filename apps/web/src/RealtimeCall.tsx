@@ -272,6 +272,12 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   const utteranceActiveRef = useRef(false);
   const utteranceStartRef = useRef(0);
   const bargeSentRef = useRef(false);
+  // Turns whose playback is only ducked until ASR confirms the barge-in was real speech.
+  const pendingBargeRef = useRef<{ turnIds: Set<string>; timer: number } | null>(null);
+  const utteranceVoicedRef = useRef(0);
+  const utteranceRmsSumRef = useRef(0);
+  const utteranceRmsFramesRef = useRef(0);
+  const lastUtteranceRmsRef = useRef(0);
   const captureNodeRef = useRef<ScriptProcessorNode | null>(null);
   const captureSinkRef = useRef<GainNode | null>(null);
   const captureSampleRateRef = useRef(48000);
@@ -469,7 +475,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     const key = `${turnId}:${seg}`;
     if (cuedSegmentsRef.current.has(key)) return Promise.resolve();
     cuedSegmentsRef.current.add(key);
-    if (speakMutedRef.current || endedRef.current) return Promise.resolve();
+    if (speakMutedRef.current || endedRef.current || pendingBargeRef.current) return Promise.resolve();
     return playReplyEndCue();
   }, [playReplyEndCue]);
 
@@ -496,7 +502,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         if (recordingDestRef.current) {
           try { src.connect(recordingDestRef.current); } catch { /* ignore */ }
         }
-        setOutputDuck(false);
+        if (pendingBargeRef.current) setOutputGainLevel(0.12);
+        else setOutputDuck(false);
         playingSourceRef.current = src;
         playingTurnRef.current = item.turnId;
         audioPlayingRef.current = true;
@@ -732,6 +739,14 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [captureFrame]);
 
+  const releasePendingBarge = useCallback(() => {
+    const pending = pendingBargeRef.current;
+    if (!pending) return;
+    pendingBargeRef.current = null;
+    window.clearTimeout(pending.timer);
+    setOutputGainLevel(1);
+  }, [setOutputGainLevel]);
+
   const finishUtterance = useCallback(() => {
     if (!utteranceActiveRef.current) return;
     utteranceActiveRef.current = false;
@@ -742,7 +757,18 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     const duration = Date.now() - utteranceStartRef.current;
     let total = 0;
     for (const c of chunks) total += c.length;
-    if (duration < 150 || total <= 0) return;
+    const avgRms = utteranceRmsFramesRef.current ? utteranceRmsSumRef.current / utteranceRmsFramesRef.current : 0;
+    lastUtteranceRmsRef.current = avgRms;
+    const sensitivity = voiceSensitivityRef.current;
+    const minVoiced = sensitivity >= 75 ? 3 : (sensitivity <= 25 ? 6 : 4);
+    if (duration < 150 || total <= 0 || utteranceVoicedRef.current < minVoiced) {
+      // Too little voiced speech: a noise burst. Don't send it, resume playback and learn the noise level.
+      if (utteranceVoicedRef.current < minVoiced && avgRms > 0) {
+        noiseFloorRef.current = Math.max(noiseFloorRef.current, Math.min(0.03, avgRms * 0.5));
+      }
+      releasePendingBarge();
+      return;
+    }
     const merged = new Float32Array(total);
     let offset = 0;
     for (const c of chunks) { merged.set(c, offset); offset += c.length; }
@@ -750,7 +776,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     const blob = encodeWavPcm16(wavSamples, 16000);
     const seq = ++utteranceSeqRef.current;
     void sendUtterance(blob, seq);
-  }, [sendUtterance]);
+  }, [releasePendingBarge, sendUtterance]);
 
   const sendBarge = useCallback(async () => {
     const cid = callRef.current?.id;
@@ -772,25 +798,45 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     bargeSentRef.current = false;
     utteranceStartRef.current = Date.now();
     lastSpeechRef.current = Date.now();
+    utteranceVoicedRef.current = speechFramesRef.current;
+    utteranceRmsSumRef.current = 0;
+    utteranceRmsFramesRef.current = 0;
     utteranceSamplesRef.current = preRollChunksRef.current.slice();
     listeningRef.current = true;
     setListening(true);
     const oldAudioActive = audioPlayingRef.current || playbackQueueRef.current.length > 0 || stageRef.current === "speaking";
     if (oldAudioActive) {
-      // Immediate local barge-in while the assistant is actually speaking: drop old playback and tell
-      // the server to abort the current reply. When the agent is only thinking (no audio yet), wait for
-      // ASR confirmation before interrupting so a noise utterance can't cancel a pending reply.
+      // Duck (not stop) the assistant right away so the user feels the barge-in, but only cut playback
+      // once ASR confirms real speech (new turn starts). Noise is rejected and playback resumes at full volume.
       const oldIds = new Set<string>();
       if (activeTurnRef.current) oldIds.add(activeTurnRef.current);
       if (playingTurnRef.current) oldIds.add(playingTurnRef.current);
       for (const item of playbackQueueRef.current) oldIds.add(item.turnId);
-      for (const id of oldIds) ignoredTurnsRef.current.add(id);
-      bargeSentRef.current = true;
-      stopPlayback();
-      setOutputDuck(false);
-      void sendBarge();
+      const prev = pendingBargeRef.current;
+      if (prev) { window.clearTimeout(prev.timer); for (const id of prev.turnIds) oldIds.add(id); }
+      pendingBargeRef.current = {
+        turnIds: oldIds,
+        timer: window.setTimeout(() => {
+          if (pendingBargeRef.current && !utteranceActiveRef.current) { pendingBargeRef.current = null; setOutputGainLevel(1); }
+        }, 12000),
+      };
+      setOutputGainLevel(0.12);
     }
-  }, [sendBarge, setOutputDuck, stopPlayback]);
+  }, [setOutputGainLevel]);
+
+  /** ASR confirmed the user really spoke: drop the audio that was only ducked while waiting. */
+  const confirmPendingBarge = useCallback((newTurnId: string) => {
+    const pending = pendingBargeRef.current;
+    if (!pending) return;
+    pendingBargeRef.current = null;
+    window.clearTimeout(pending.timer);
+    for (const id of pending.turnIds) {
+      if (id === newTurnId) continue;
+      ignoredTurnsRef.current.add(id);
+      cancelTurnAudio(id);
+    }
+    setOutputGainLevel(1);
+  }, [cancelTurnAudio, setOutputGainLevel]);
 
   /** Short "ding" cue when human voice is recognized and the agent starts working. */
   const playWorkCue = useCallback(() => {
@@ -879,6 +925,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       activeTurnRef.current = id;
       turnEndedRef.current.delete(id);
       ignoredTurnsRef.current.delete(id);
+      confirmPendingBarge(id);
       setTurns((cur) => cur.some((t) => t.id === id) ? cur : [...cur, {
         id, seq: Number(ev.seq || cur.length + 1), userId: ev.userId ? String(ev.userId) : undefined,
         userName: ev.userName ? String(ev.userName) : undefined, userText: "", assistantText: "", status: "streaming",
@@ -1022,7 +1069,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       return;
     }
     if (type === "noise_ignored") {
-      setOutputDuck(false);
+      // ASR heard no real speech: resume ducked playback and learn this noise level so it stops triggering.
+      const lastRms = lastUtteranceRmsRef.current;
+      if (lastRms > 0) noiseFloorRef.current = Math.max(noiseFloorRef.current, Math.min(0.03, lastRms * 0.6));
+      if (pendingBargeRef.current) releasePendingBarge();
+      else setOutputDuck(false);
       if (audioPlayingRef.current || playbackQueueRef.current.length > 0) setStageBoth("speaking");
       else if (!activeTurnRef.current) setStageBoth("idle");
       else if (stageRef.current === "recognizing") setStageBoth("thinking");
@@ -1033,7 +1084,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       return;
     }
     if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "vision") return;
-  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, playReplyEndCueFor, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
+  }, [addWarning, cancelTurnAudio, confirmPendingBarge, enqueueAudio, onEnded, playReplyEndCueFor, releasePendingBarge, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
 
   const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
     const reader = res.body?.getReader();
@@ -1241,6 +1292,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     bargeProbeRef.current = null;
     turnEndedRef.current.clear();
     cuedSegmentsRef.current.clear();
+    if (pendingBargeRef.current) { window.clearTimeout(pendingBargeRef.current.timer); pendingBargeRef.current = null; }
     lastPlayedSegmentRef.current = null;
     utteranceFloorRef.current = 0.0015;
     utteranceSeqRef.current = 0;
@@ -1471,7 +1523,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       const calibrating = replying && !echoCalibratedRef.current && outRms > 0.006;
       const nf = noiseFloorRef.current;
       const baseThreshold = replying
-        ? Math.max(minReplyThreshold, nf * 1.15 + 0.001 * thresholdScale)
+        ? Math.max(minReplyThreshold, nf * 1.45 + 0.0015 * thresholdScale)
         : Math.max(minIdleThreshold, nf * 1.7 + 0.0025 * thresholdScale);
       const echoRecent = replying || (now - lastOutputAtRef.current < 700);
       const rawEchoGate = echoFactorRef.current * maxOut * 1.4 + 0.004;
@@ -1526,11 +1578,16 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       }
 
       const candidate = !calibrating && periodicVoice && rms > effectiveThreshold && voiceShape;
+      if (utteranceActiveRef.current) {
+        utteranceRmsSumRef.current += rms;
+        utteranceRmsFramesRef.current++;
+        if (candidate) utteranceVoicedRef.current++;
+      }
       if (candidate) {
         speechFramesRef.current++;
         lastSpeechRef.current = now;
         const strongVoice = periodicVoice && harmonicity >= Math.max(0.15, periodicityThreshold + 0.10) && rms > effectiveThreshold * strongRmsFactor && voiceRatio >= Math.max(0.12, 0.22 - sens * 0.05) && flatness <= Math.min(0.95, 0.9 + sens * 0.03);
-        const needed = replying ? (strongVoice ? 1 : replyNormalFrames) : (echoRecent ? idleNormalFrames + 2 : idleNormalFrames);
+        const needed = replying ? (strongVoice ? 2 : replyNormalFrames + 1) : (echoRecent ? idleNormalFrames + 2 : idleNormalFrames);
         if (speechFramesRef.current >= needed && !utteranceActiveRef.current) {
           const audioEchoActive = (replying || echoRecent) && (audioPlayingRef.current || outRms > 0.003 || maxOut > 0.01);
           const needProbe = audioEchoActive && (MOBILE_CLIENT || echoFactorRef.current > 0.04);

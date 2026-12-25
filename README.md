@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.34-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.35-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.35 — 2026-12-25
+- 修复有噪声时单聊/群聊连续通话误识别、误打断：
+  - 智能体播报中检测到声音只先压低音量，语音识别确认是有效人声后才真正打断；判定为噪声则恢复音量继续播报
+  - 浊音帧过少的片段在本地直接丢弃为噪声，并自适应抬高噪声底；被识别为噪声后同样抬高噪声底
+  - 播报中打断门限更高、多一帧确认
+  - 服务端过滤纯语气词（嗯/啊/呃…）、单字重复、常见幻听文本及非指令单字
 
 ### v1.7.34 — 2026-12-25
 - 单聊与群聊每个智能体语音回复结束时播放结束提示音：

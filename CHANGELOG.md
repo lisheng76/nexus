@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.35] - 2026-12-25
+
+### Fixed
+- Noise-triggered false recognition and false barge-in during continuous single/group calls:
+  - Barge-in while the agent is speaking now only ducks playback; audio is cut only after ASR confirms real speech (new turn starts). Rejected noise resumes playback at full volume. The client no longer sends an immediate server-side barge.
+  - Utterances with too few voiced (periodic) frames are dropped client-side as noise bursts and raise the adaptive noise floor; ASR-rejected noise (`noise_ignored`) also raises the noise floor.
+  - Higher noise-relative threshold and one extra confirmation frame for barge-in while replying.
+  - Server rejects filler-only / single repeated syllable / common hallucination transcripts (e.g. `嗯`, `啊啊`, `hmm`, `you`) and single characters outside a short command whitelist.
+
 ## [1.7.34] - 2026-12-25
 
 ### Added
@@ -568,6 +577,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.35]: https://github.com/lisheng76/nexus/releases/tag/v1.7.35
 [1.7.34]: https://github.com/lisheng76/nexus/releases/tag/v1.7.34
 [1.7.33]: https://github.com/lisheng76/nexus/releases/tag/v1.7.33
 [1.7.32]: https://github.com/lisheng76/nexus/releases/tag/v1.7.32
