@@ -85,6 +85,11 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (c) => { input += c; });
 process.stdin.on("end", () => {
   const args = process.argv.slice(2);
+  const resumeIdx = args.indexOf("--resume");
+  if (resumeIdx >= 0) {
+    console.error("Error: session " + (args[resumeIdx + 1] || "") + " belongs to a different project (D:\\\\other\\\\workspace). Pass --fork " + (args[resumeIdx + 1] || "") + " to use it here, or run from that project's directory.");
+    process.exit(1);
+  }
   const pick = (flag) => { const i = args.indexOf(flag); return i >= 0 ? (args[i + 1] || "") : ""; };
   const dir = process.env.PRIME_AGENT_CODING_AGENT_DIR || "";
   let info = { name: "", baseUrl: "", key: "", first: "", count: 0 };
@@ -305,5 +310,21 @@ process.stdin.on("end", () => {
   assert.equal(
     primeAssistant.content.find((b) => b.type === "text").text.trim(),
     `PRIME:nexus:nexus:model-c:model-a:${mockBase}:key-ok:3:hello prime`,
+  );
+  // 13) Prime Agent session from another project: recovery starts a fresh session instead of failing.
+  assert.equal((await alice.api("POST", `/api/v1/chat/sessions/${primeSid}/messages`, { content: "hello again" })).status, 201);
+  let primeAssistant2 = null;
+  for (let i = 0; i < 80; i++) {
+    await sleep(200);
+    const d = (await alice.api("GET", `/api/v1/chat/sessions/${primeSid}`)).data;
+    if (!d.running) {
+      primeAssistant2 = d.messages.filter((m) => m.role === "assistant").at(-1);
+      if (primeAssistant2 && ["done", "error"].includes(primeAssistant2.status)) break;
+    }
+  }
+  assert.ok(primeAssistant2 && primeAssistant2.status === "done", `prime agent retry failed: ${JSON.stringify(primeAssistant2)}`);
+  assert.ok(
+    primeAssistant2.content.find((b) => b.type === "text").text.trim().startsWith(`PRIME:nexus:nexus:model-c:model-a:${mockBase}:key-ok:3:hello again`),
+    JSON.stringify(primeAssistant2),
   );
 });

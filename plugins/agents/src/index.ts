@@ -1115,17 +1115,25 @@ export class AgentsService extends Service {
 
   /** Run an agent adapter; for Prime Agent, clear stale Nexus lease holders and retry once. */
   private async runAdapterWithPrimeRecovery(effective: AgentDefinition, cfg: Record<string, unknown>, input: AgentRunInput, adapter: string): Promise<AgentRunResult> {
-    const run = async () => await runAgentAdapter({ ...effective, config: cfg }, input);
+    const run = async (overrideInput?: AgentRunInput) => await runAgentAdapter({ ...effective, config: cfg }, overrideInput || input);
     let result = await run();
-    if (adapter === "prime-agent" && result.stopReason === "error" && /currently open in another|runtime lease|active in pid/i.test(result.error || "")) {
-      const m = /active in pid\s+(\d+)/i.exec(result.error || "");
-      let killed = false;
-      if (m) {
-        killed = await this.killNexusPrimeAgentPid(Number(m[1]));
-        if (killed) await new Promise((r) => setTimeout(r, 400));
+    if (adapter === "prime-agent" && result.stopReason === "error") {
+      const err = result.error || "";
+      if (/belongs to a different project|pass --fork/i.test(err)) {
+        // The stored native session belongs to another workspace/project (for example a session copied
+        // from a direct chat into a group workspace). Start a fresh session in the current project so
+        // the new session id is persisted by the caller.
+        result = await run({ ...input, nativeSessionId: null });
+      } else if (/currently open in another|runtime lease|active in pid/i.test(err)) {
+        const m = /active in pid\s+(\d+)/i.exec(err);
+        let killed = false;
+        if (m) {
+          killed = await this.killNexusPrimeAgentPid(Number(m[1]));
+          if (killed) await new Promise((r) => setTimeout(r, 400));
+        }
+        if (!killed) await this.killStalePrimeAgentForSession(input.nativeSessionId);
+        result = await run();
       }
-      if (!killed) await this.killStalePrimeAgentForSession(input.nativeSessionId);
-      result = await run();
     }
     return result;
   }

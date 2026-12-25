@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.30-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.31-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.31 — 2026-12-25
+- 修复 Prime Agent 在群聊中报 “session ... belongs to a different project”：
+  - 当群成员保存的 Prime Agent 原生会话来自其他工作区/项目（例如从单聊复制过来）时，自动改用当前工作区新建会话并保存新的会话 ID，不再中断群聊回复
+  - 清理了当前群聊中 Prime Agent 的旧跨项目会话配置
+  - 集成测试覆盖 Prime Agent 跨项目会话自动恢复
 
 ### v1.7.30 — 2026-12-25
 - 完善群聊实时语音/视频通话：
