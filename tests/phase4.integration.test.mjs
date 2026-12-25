@@ -87,7 +87,12 @@ process.stdin.on("end", () => {
   const args = process.argv.slice(2);
   const resumeIdx = args.indexOf("--resume");
   if (resumeIdx >= 0) {
-    console.error("Error: session " + (args[resumeIdx + 1] || "") + " belongs to a different project (D:\\\\other\\\\workspace). Pass --fork " + (args[resumeIdx + 1] || "") + " to use it here, or run from that project's directory.");
+    const rid = args[resumeIdx + 1] || "";
+    if (rid.endsWith("-b")) {
+      console.error("Error: No session found matching '" + rid + "'. Open prime-agent and press left-arrow to browse sessions.");
+    } else {
+      console.error("Error: session " + rid + " belongs to a different project (D:\\\\other\\\\workspace). Pass --fork " + rid + " to use it here, or run from that project's directory.");
+    }
     process.exit(1);
   }
   const pick = (flag) => { const i = args.indexOf(flag); return i >= 0 ? (args[i + 1] || "") : ""; };
@@ -98,7 +103,8 @@ process.stdin.on("end", () => {
     const p = mj.providers && mj.providers.nexus;
     if (p) info = { name: p.name || "", baseUrl: p.baseUrl || "", key: p.apiKey ? "key-ok" : "no-key", first: (p.models && p.models[0] && p.models[0].id) || "", count: (p.models || []).length };
   } catch {}
-  console.log(JSON.stringify({ type: "session", version: 3, id: "prime-fake-session" }));
+  const sid = input.includes("hello third") ? "prime-session-c" : (input.includes("hello again") ? "prime-session-b" : "prime-session-a");
+  console.log(JSON.stringify({ type: "session", version: 3, id: sid }));
   const text = "PRIME:" + info.name + ":" + pick("--provider") + ":" + pick("--model") + ":" + info.first + ":" + info.baseUrl + ":" + info.key + ":" + info.count + ":" + input.trim();
   console.log(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: text } }));
 });
@@ -326,5 +332,21 @@ process.stdin.on("end", () => {
   assert.ok(
     primeAssistant2.content.find((b) => b.type === "text").text.trim().startsWith(`PRIME:nexus:nexus:model-c:model-a:${mockBase}:key-ok:3:hello again`),
     JSON.stringify(primeAssistant2),
+  );
+  // 14) Prime Agent missing session: recovery also starts a fresh session.
+  assert.equal((await alice.api("POST", `/api/v1/chat/sessions/${primeSid}/messages`, { content: "hello third" })).status, 201);
+  let primeAssistant3 = null;
+  for (let i = 0; i < 80; i++) {
+    await sleep(200);
+    const d = (await alice.api("GET", `/api/v1/chat/sessions/${primeSid}`)).data;
+    if (!d.running) {
+      primeAssistant3 = d.messages.filter((m) => m.role === "assistant").at(-1);
+      if (primeAssistant3 && ["done", "error"].includes(primeAssistant3.status)) break;
+    }
+  }
+  assert.ok(primeAssistant3 && primeAssistant3.status === "done", `prime agent missing-session retry failed: ${JSON.stringify(primeAssistant3)}`);
+  assert.ok(
+    primeAssistant3.content.find((b) => b.type === "text").text.trim().startsWith(`PRIME:nexus:nexus:model-c:model-a:${mockBase}:key-ok:3:hello third`),
+    JSON.stringify(primeAssistant3),
   );
 });

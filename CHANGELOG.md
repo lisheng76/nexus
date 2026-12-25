@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.33] - 2026-12-25
+
+### Fixed
+- Prime Agent error "No session found matching '…'" (missing native session id left by a failed run or deleted session): recovery now also detects missing sessions and retries with a fresh session in the current workspace, persisting the new id; cleared the current group's stale Prime Agent session config.
+- Call hangup now releases the microphone immediately and closes the call UI right away without waiting for the network end/leave request; the request is sent fire-and-forget with `keepalive` (applies to group and single calls).
+
 ## [1.7.32] - 2026-12-25
 
 ### Added
@@ -557,6 +563,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.33]: https://github.com/lisheng76/nexus/releases/tag/v1.7.33
 [1.7.32]: https://github.com/lisheng76/nexus/releases/tag/v1.7.32
 [1.7.31]: https://github.com/lisheng76/nexus/releases/tag/v1.7.31
 [1.7.30]: https://github.com/lisheng76/nexus/releases/tag/v1.7.30

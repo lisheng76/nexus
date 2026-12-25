@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.32-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.33-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.33 — 2026-12-25
+- 修复 Prime Agent 报 `No session found matching '…'`：
+  - 当保存的原生会话不存在（例如上次运行失败留下的未落盘会话或会话已删除）时，自动在当前工作区新建会话并保存新会话 ID，不再中断群聊回复
+  - 清理了当前群聊中 Prime Agent 的失效会话配置
+  - 集成测试同时覆盖跨项目会话和缺失会话的自动恢复
+- 点击挂断后立即释放麦克风占用并直接关闭通话界面返回群聊/主界面，不再等待结束请求；结束/离开请求使用 `keepalive` 后台发送
 
 ### v1.7.32 — 2026-12-25
 - 通话界面新增当前语音回复智能体提示：

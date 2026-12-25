@@ -1,6 +1,6 @@
 {
   "name": "@nexus/gateway",
-  "version": "1.7.32",
+  "version": "1.7.33",
   "private": true,
   "type": "module",
   "main": "./src/main.ts",

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.32-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.33-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.33 — 2026-12-25
+- Fixed Prime Agent `No session found matching '…'`:
+  - When the stored native session is missing (for example an id emitted by a failed run or a deleted session), Nexus now retries with a fresh session in the current workspace and persists the new session id
+  - Cleared the stale Prime Agent session config in the current group
+  - Integration tests cover both cross-project session and missing session recovery
+- Hangup now releases the microphone immediately and closes the call UI right away without waiting for the end/leave request; the request is sent in the background with `keepalive`
 
 ### v1.7.32 — 2026-12-25
 - Call UI now shows which agent is currently speaking:

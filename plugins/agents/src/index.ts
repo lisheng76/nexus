@@ -1119,10 +1119,11 @@ export class AgentsService extends Service {
     let result = await run();
     if (adapter === "prime-agent" && result.stopReason === "error") {
       const err = result.error || "";
-      if (/belongs to a different project|pass --fork/i.test(err)) {
-        // The stored native session belongs to another workspace/project (for example a session copied
-        // from a direct chat into a group workspace). Start a fresh session in the current project so
-        // the new session id is persisted by the caller.
+      if (/belongs to a different project|pass --fork|no session found|session not found/i.test(err)) {
+        // The stored native session is missing or belongs to another workspace/project (for example a
+        // session copied from a direct chat into a group workspace, or a session id emitted by a run
+        // that failed before persisting). Start a fresh session in the current project so the new
+        // session id is persisted by the caller.
         result = await run({ ...input, nativeSessionId: null });
       } else if (/currently open in another|runtime lease|active in pid/i.test(err)) {
         const m = /active in pid\s+(\d+)/i.exec(err);

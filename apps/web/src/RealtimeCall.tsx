@@ -1777,33 +1777,37 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     setRecordingActive(false);
   }
 
-  async function hangup() {
-    if (ending || ended) return;
+  function hangup() {
+    if (ending || endedRef.current) return;
     setEnding(true);
     const c = callRef.current;
     endedRef.current = true;
     setEnded(true);
     setStageBoth("ended");
+    // Notify the server before cleanup closes the WebSocket (owner ends the call; group members leave).
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try { wsRef.current.send(JSON.stringify({ type: "end" })); } catch { /* ignore */ }
+    }
     if (recRef.current && recRef.current.state !== "inactive") {
       void stopRecSegment(true);
     }
     // Release the microphone immediately on hangup (before any network request completes).
+    try { micStreamRef.current?.getTracks().forEach((t) => { t.enabled = false; t.stop(); }); } catch { /* ignore */ }
     try { micStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; t.stop(); }); } catch { /* ignore */ }
     try { micSourceRef.current?.disconnect(); } catch { /* ignore */ }
     const cleanup = cleanupRef.current;
     if (cleanup) { cleanupRef.current = null; cleanup(); }
-    try {
-      if (c) {
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          try { wsRef.current.send(JSON.stringify({ type: "end" })); } catch { /* ignore */ }
-        }
-        await api(`/api/v1/realtime/calls/${c.id}/end`, { method: "POST" }).catch(() => {});
-      }
-    } finally {
-      setEnding(false);
-      onEnded?.();
-      onClose?.();
+    // Fire-and-forget the end/leave request so the call UI closes immediately (keepalive survives unmount).
+    if (c) {
+      try {
+        void fetch(`/api/v1/realtime/calls/${encodeURIComponent(c.id)}/end`, {
+          method: "POST", credentials: "same-origin", keepalive: true,
+        }).catch(() => {});
+      } catch { /* ignore */ }
     }
+    setEnding(false);
+    onEnded?.();
+    onClose?.();
   }
 
   async function changeVoice(value: string) {
