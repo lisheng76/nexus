@@ -291,6 +291,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   const playingTurnRef = useRef("");
   const playbackEpochRef = useRef(0);
   const audioPlayingRef = useRef(false);
+  const turnEndedRef = useRef<Set<string>>(new Set());
+  const cuedSegmentsRef = useRef<Set<string>>(new Set());
+  const lastPlayedSegmentRef = useRef<{ turnId: string; seg: string } | null>(null);
   const recRef = useRef<MediaRecorder | null>(null);
   const recChunksRef = useRef<Blob[]>([]);
   const recMetaRef = useRef<{ mime: string; ext: string }>({ mime: "video/webm", ext: "webm" });
@@ -379,6 +382,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     playbackEpochRef.current++;
     audioPlayingRef.current = false;
     playingTurnRef.current = "";
+    lastPlayedSegmentRef.current = null;
     setSpeakingAgent(null);
     const src = playingSourceRef.current;
     playingSourceRef.current = null;
@@ -391,6 +395,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
 
   const cancelTurnAudio = useCallback((turnId: string) => {
     playbackQueueRef.current = playbackQueueRef.current.filter((item) => item.turnId !== turnId);
+    if (lastPlayedSegmentRef.current?.turnId === turnId) lastPlayedSegmentRef.current = null;
     if (playingTurnRef.current === turnId) {
       const src = playingSourceRef.current;
       playingSourceRef.current = null;
@@ -420,6 +425,53 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   const setOutputDuck = useCallback((duck: boolean) => {
     setOutputGainLevel(duck ? 0.15 : 1);
   }, [setOutputGainLevel]);
+
+  const playReplyEndCue = useCallback((): Promise<void> => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return Promise.resolve();
+    try {
+      if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.exponentialRampToValueAtTime(0.2, now + 0.012);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      master.connect(ctx.destination);
+      const playTone = (freq: number, start: number, dur: number) => {
+        const osc = ctx.createOscillator();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, start);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.exponentialRampToValueAtTime(0.9, start + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(start);
+        osc.stop(start + dur + 0.02);
+      };
+      // Two-note descending chime ("dong-da"), clearly different from the single high recognition "ding".
+      playTone(659.25, now, 0.11);
+      playTone(440, now + 0.12, 0.19);
+      return new Promise<void>((resolve) => {
+        window.setTimeout(() => {
+          try { master.disconnect(); } catch { /* ignore */ }
+          resolve();
+        }, 350);
+      });
+    } catch {
+      return Promise.resolve();
+    }
+  }, []);
+
+  const playReplyEndCueFor = useCallback((turnId: string, seg: string): Promise<void> => {
+    if (!turnId) return Promise.resolve();
+    const key = `${turnId}:${seg}`;
+    if (cuedSegmentsRef.current.has(key)) return Promise.resolve();
+    cuedSegmentsRef.current.add(key);
+    if (speakMutedRef.current || endedRef.current) return Promise.resolve();
+    return playReplyEndCue();
+  }, [playReplyEndCue]);
 
   const drainPlayback = useCallback(async () => {
     if (playbackRunningRef.current) return;
@@ -455,6 +507,13 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
           turnId: item.turnId,
         });
         setStageBoth("speaking");
+        const seg = item.replyId || "";
+        const prevSegment = lastPlayedSegmentRef.current;
+        if (prevSegment && (prevSegment.turnId !== item.turnId || prevSegment.seg !== seg)) {
+          await playReplyEndCueFor(prevSegment.turnId, prevSegment.seg);
+          if (epoch !== playbackEpochRef.current) continue;
+        }
+        lastPlayedSegmentRef.current = { turnId: item.turnId, seg };
         await new Promise<void>((resolve) => {
           let settled = false;
           const done = () => { if (settled) return; settled = true; clearTimeout(fallback); resolve(); };
@@ -466,6 +525,19 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         if (playingSourceRef.current === src) playingSourceRef.current = null;
         if (playingTurnRef.current === item.turnId) playingTurnRef.current = "";
         if (epoch === playbackEpochRef.current && playbackQueueRef.current.length === 0) audioPlayingRef.current = false;
+        if (epoch === playbackEpochRef.current) {
+          const next = playbackQueueRef.current[0];
+          const nextSeg = next ? (next.replyId || "") : "";
+          if (next) {
+            if (next.turnId !== item.turnId || nextSeg !== seg) {
+              await playReplyEndCueFor(item.turnId, seg);
+              lastPlayedSegmentRef.current = null;
+            }
+          } else if (turnEndedRef.current.has(item.turnId)) {
+            await playReplyEndCueFor(item.turnId, seg);
+            lastPlayedSegmentRef.current = null;
+          }
+        }
       }
     } finally {
       playbackRunningRef.current = false;
@@ -475,7 +547,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         if (!endedRef.current && !activeTurnRef.current && stageRef.current === "speaking") setStageBoth("idle");
       }
     }
-  }, [setOutputDuck, setStageBoth]);
+  }, [playReplyEndCueFor, setOutputDuck, setStageBoth]);
 
   const enqueueAudio = useCallback((turnId: string, _mime: string, base64: string, meta?: { agentId?: string; agentName?: string; replyId?: string }) => {
     if (!base64 || speakMutedRef.current || ignoredTurnsRef.current.has(turnId)) return;
@@ -805,6 +877,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       const id = String(ev.turnId || "");
       if (!id) return;
       activeTurnRef.current = id;
+      turnEndedRef.current.delete(id);
       ignoredTurnsRef.current.delete(id);
       setTurns((cur) => cur.some((t) => t.id === id) ? cur : [...cur, {
         id, seq: Number(ev.seq || cur.length + 1), userId: ev.userId ? String(ev.userId) : undefined,
@@ -895,6 +968,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     }
     if (type === "turn_end") {
       const id = String(ev.turnId || "");
+      turnEndedRef.current.add(id);
       const replies = Array.isArray(ev.replies) ? ev.replies.map((r: any) => ({
         id: String(r.id || r.messageId || r.agentId || ""), agentId: r.agentId ? String(r.agentId) : undefined,
         agentName: r.agentName ? String(r.agentName) : undefined, text: String(r.text || ""),
@@ -906,6 +980,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       });
       if (activeTurnRef.current === id) activeTurnRef.current = "";
       const stillAudio = audioPlayingRef.current || playbackQueueRef.current.length > 0 || !!playingSourceRef.current;
+      if (!stillAudio && lastPlayedSegmentRef.current?.turnId === id) {
+        const finished = lastPlayedSegmentRef.current;
+        lastPlayedSegmentRef.current = null;
+        void playReplyEndCueFor(finished.turnId, finished.seg);
+      }
       setStageBoth(stillAudio ? "speaking" : "idle");
       return;
     }
@@ -954,7 +1033,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       return;
     }
     if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "vision") return;
-  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
+  }, [addWarning, cancelTurnAudio, enqueueAudio, onEnded, playReplyEndCueFor, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
 
   const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
     const reader = res.body?.getReader();
@@ -1160,6 +1239,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     outHistoryRef.current = [];
     lastOutputAtRef.current = 0;
     bargeProbeRef.current = null;
+    turnEndedRef.current.clear();
+    cuedSegmentsRef.current.clear();
+    lastPlayedSegmentRef.current = null;
     utteranceFloorRef.current = 0.0015;
     utteranceSeqRef.current = 0;
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }

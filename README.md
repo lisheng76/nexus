@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.33-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.34-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.34 — 2026-12-25
+- 单聊与群聊每个智能体语音回复结束时播放结束提示音：
+  - 结束提示音为两声下行“咚哒”三角波提示音，与语音识别结束时的单声高频“叮”明显不同
+  - 每个智能体回复播报完成后只播放一次；群聊按回复区分智能体，下一位智能体开始播报前播放结束提示音
+  - 被打断、停止播报或取消音频时不播放结束提示音
 
 ### v1.7.33 — 2026-12-25
 - 修复 Prime Agent 报 `No session found matching '…'`：
