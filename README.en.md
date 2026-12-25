@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.35-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.36-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.36 — 2026-12-25
+- Two or more people can meet without an agent. Online members can accept invitations on any page and enable video after joining.
+- Group calls stream live audio and timestamped video. Human-only meetings skip transcription and agent replies.
 
 ### v1.7.35 — 2026-12-25
 - Fixed noise-triggered false recognition and false barge-in in continuous single/group calls:

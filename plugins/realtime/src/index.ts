@@ -410,6 +410,20 @@ export class RealtimeService extends Service {
       }
     });
 
+    http.get("/api/v1/realtime/invitations", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const calls = this.activeCallForUser(user.id) ? [] : this.db.all<any>(`
+        SELECT c.id, c.target_id AS groupId, g.title, COALESCE(NULLIF(u.display_name,''),u.username) AS caller,
+               c.recording_enabled AS recording, c.agent_id AS agentId
+        FROM realtime_calls c JOIN group_sessions g ON g.id = c.target_id
+        JOIN users u ON u.id = c.user_id
+        JOIN group_members m ON m.group_id = g.id AND m.member_type = 'user' AND m.member_id = ?
+        WHERE c.scope = 'group' AND c.status = 'active' AND c.user_id <> ?
+        AND NOT EXISTS (SELECT 1 FROM realtime_call_participants p WHERE p.call_id = c.id AND p.user_id = ?)
+        ORDER BY c.started_at DESC`, user.id, user.id, user.id);
+      rc.sendJson(200, { calls });
+    });
+
     http.get("/api/v1/realtime/calls/:id", async (rc) => {
       const user = await this.auth.requireUser(rc);
       const call = this.requireCallAccess(rc.params.id, user);
@@ -419,6 +433,8 @@ export class RealtimeService extends Service {
     http.post("/api/v1/realtime/calls/:id/join", async (rc) => {
       const user = await this.auth.requireUser(rc);
       const call = this.requireCallAccess(rc.params.id, user, true);
+      const busy = this.activeCallForUser(user.id);
+      if (busy && busy.id !== call.id) throw new HttpError(409, "USER_IN_CALL", "请先挂断当前通话");
       this.ensureParticipant(call, user);
       this.emitParticipants(call.id);
       rc.sendJson(200, this.callDetail(call, user));
@@ -448,7 +464,10 @@ export class RealtimeService extends Service {
         this.db.run("UPDATE realtime_calls SET voice_provider = ?, voice_id = ?, updated_at = ? WHERE id = ?", choice.provider, choice.voice, nowIso(), call.id);
       }
       if (body.cameraEnabled !== undefined) {
-        this.db.run("UPDATE realtime_calls SET camera_enabled = ?, updated_at = ? WHERE id = ?", body.cameraEnabled ? 1 : 0, nowIso(), call.id);
+        const enabled = body.cameraEnabled ? 1 : 0;
+        this.db.run("UPDATE realtime_call_participants SET camera_enabled = ? WHERE call_id = ? AND user_id = ? AND status = 'active'", enabled, call.id, user.id);
+        if (call.user_id === user.id) this.db.run("UPDATE realtime_calls SET camera_enabled = ?, updated_at = ? WHERE id = ?", enabled, nowIso(), call.id);
+        this.emitParticipants(call.id);
       }
       const updated = this.getCallRow(call.id)!;
       this.emitCall(call.id, { type: "call_update", call: this.publicCall(updated) });
@@ -671,7 +690,9 @@ export class RealtimeService extends Service {
           const agent = this.agents.getAgent(id);
           if (agent && agent.enabled && this.rbac.canUseAgent(user, id)) { agentId = id; break; }
         }
-        if (!agentId) throw new HttpError(400, "AGENT_REQUIRED", "群聊中没有可用的 Agent");
+        if (!agentId && !this.db.get<any>("SELECT 1 FROM group_members WHERE group_id = ? AND member_type = 'user' AND member_id <> ?", targetId, user.id)) {
+          throw new HttpError(400, "MEMBER_REQUIRED", "请先添加其他用户或可用的智能体");
+        }
       }
       if (this.groups.hasActiveRun(targetId)) throw new HttpError(409, "GROUP_RUNNING", "当前群聊正在回复中，请稍后再发起通话");
       workspaceUserId = String(group.ownerUserId);
@@ -695,7 +716,7 @@ export class RealtimeService extends Service {
 
     const realtimeCfg = this.tts.getRealtimeConfig();
     const prefs = this.tts.getUserVoicePrefs(user.id);
-    const choice = this.tts.resolveTtsChoice(
+    const choice = !agentId ? { provider: "", voice: "" } : this.tts.resolveTtsChoice(
       user.id,
       typeof body.voiceProvider === "string" ? body.voiceProvider : "",
       typeof body.voice === "string" ? body.voice : "",
@@ -793,11 +814,17 @@ export class RealtimeService extends Service {
   }
 
   private emitCallToOthers(callId: string, userId: string, event: Record<string, unknown>): void {
-    const payload = JSON.stringify(event);
     const set = this.conns.get(callId);
-    if (!set) return;
+    if (!set || !Array.from(set).some(p => p.userId !== userId)) return;
+    const allowed = new Set(this.db.all<any>(`SELECT p.user_id FROM realtime_call_participants p
+      JOIN realtime_calls c ON c.id = p.call_id JOIN group_members m ON m.group_id = c.target_id
+      AND m.member_type = 'user' AND m.member_id = p.user_id
+      WHERE p.call_id = ? AND p.status = 'active' AND c.scope = 'group'`, callId).map(p => p.user_id));
+    if (!allowed.has(userId)) return;
+    const payload = JSON.stringify(event);
     for (const item of Array.from(set)) {
-      if (item.userId === userId) continue;
+      if (item.userId === userId || !allowed.has(item.userId)) continue;
+      if ((item.conn.bufferedAmount || 0) > (event.type === "participant_frame" ? 32000 : 128000)) continue;
       try {
         if (item.conn.open) item.conn.send(payload);
         else set.delete(item);
@@ -874,7 +901,7 @@ export class RealtimeService extends Service {
       downloadUrl: `/api/v1/realtime/recordings/${r.id}`,
     }));
     const realtimeCfg = this.tts.getRealtimeConfig();
-    const voiceOptions = this.tts.resolveTtsChoice(call.user_id);
+    const voiceOptions = call.agent_id ? this.tts.resolveTtsChoice(call.user_id) : { provider: "", voice: "" };
     return {
       call: {
         ...this.publicCall(call),
@@ -903,7 +930,13 @@ export class RealtimeService extends Service {
   private removeConn(callId: string, conn: WebSocketConnection): void {
     const set = this.conns.get(callId);
     if (!set) return;
-    for (const item of set) if (item.conn === conn) set.delete(item);
+    for (const item of set) if (item.conn === conn) {
+      set.delete(item);
+      if (![...set].some(p => p.userId === item.userId)) {
+        this.db.run("UPDATE realtime_call_participants SET camera_enabled = 0 WHERE call_id = ? AND user_id = ?", callId, item.userId);
+        this.emitParticipants(callId);
+      }
+    }
     if (!set.size) this.conns.delete(callId);
   }
   private addSink(callId: string, sink: (event: Record<string, unknown>) => void): void {
@@ -959,7 +992,13 @@ export class RealtimeService extends Service {
     if (!isRecord(msg)) return;
     const type = String(msg.type || "");
     try {
-      if (type === "ping") {
+      if (type === "conference_audio" && call.scope === "group") {
+        const raw = msg.data;
+        if (typeof raw !== "string" || raw.length > 8192 || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) return;
+        this.emitCallToOthers(callId, user.id, { type, userId: user.id, data: raw, ts: Number(msg.ts) || 0 });
+        if (Date.now() - Date.parse(call.last_activity_at) > 10000) this.touchCall(callId);
+      } else if (type === "ping") {
+        if (call.scope === "group" && (this.conns.get(callId)?.size || 0) > 1) this.touchCall(callId);
         conn.send(JSON.stringify({ type: "pong", time: Date.now() }));
       } else if (type === "frame") {
         const base64 = typeof msg.data === "string" ? msg.data : "";
@@ -976,7 +1015,7 @@ export class RealtimeService extends Service {
         this.latestFrames.delete(`${callId}:${user.id}`);
         const mime = typeof msg.mime === "string" ? msg.mime : "audio/webm";
         const utteranceSeq = Number(msg.seq || 0) || 0;
-        await this.handleUtterance(callId, user, Buffer.from(raw, "base64"), mime, frame, utteranceSeq);
+        await this.handleUtterance(callId, user, Buffer.from(raw, "base64"), mime, frame, utteranceSeq, msg.liveAudio === true);
       } else if (type === "look") {
         const prompt = typeof msg.prompt === "string" && msg.prompt.trim() ? msg.prompt.trim().slice(0, 2000) : "请查看当前画面，简要描述你看到的内容";
         let frame: FrameData | null = null;
@@ -1007,12 +1046,11 @@ export class RealtimeService extends Service {
       } else if (type === "video_frame") {
         const raw = typeof msg.data === "string" ? msg.data : "";
         if (!raw || raw.length > 4 * 1024 * 1024) return;
-        const u = this.db.get<any>("SELECT display_name, username FROM users WHERE id = ?", user.id);
         this.emitCallToOthers(callId, user.id, {
-          type: "participant_frame", callId, userId: user.id, userName: String(u?.display_name || u?.username || ""),
+          type: "participant_frame", callId, userId: user.id, userName: user.displayName || user.username, ts: Number(msg.ts) || 0,
           mime: typeof msg.mime === "string" ? msg.mime : "image/jpeg", data: raw, at: Date.now(),
         });
-        this.touchCall(callId);
+        if (Date.now() - Date.parse(call.last_activity_at) > 10000) this.touchCall(callId);
       } else if (type === "leave") {
         if (call.scope === "group" && call.user_id !== user.id) {
           this.leaveParticipant(call, user.id);
@@ -1091,7 +1129,7 @@ export class RealtimeService extends Service {
     return start > 0 ? paragraphs.slice(start).join("\n\n").trim() : t;
   }
 
-  private async handleUtterance(callId: string, user: UserPublic, audio: Buffer, mime: string, frame: FrameData | null, utteranceSeq = 0): Promise<void> {
+  private async handleUtterance(callId: string, user: UserPublic, audio: Buffer, mime: string, frame: FrameData | null, utteranceSeq = 0, liveAudio = false): Promise<void> {
     const call = this.getCallRow(callId);
     if (!call || call.status !== "active" || !this.canAccessCall(user, call)) throw new HttpError(409, "CALL_ENDED", "通话已结束");
     this.ensureParticipant(call, user);
@@ -1101,13 +1139,14 @@ export class RealtimeService extends Service {
       if (utteranceSeq < prev) return; // stale utterance, a newer one already arrived
       this.latestUtteranceSeq.set(seqKey, utteranceSeq);
     }
-    if (audio.length && audio.length <= 8 * 1024 * 1024) {
+    if (!liveAudio && audio.length && audio.length <= 8 * 1024 * 1024) {
       const u = this.db.get<any>("SELECT display_name, username FROM users WHERE id = ?", user.id);
       this.emitCallToOthers(callId, user.id, {
         type: "participant_audio", callId, userId: user.id, userName: String(u?.display_name || u?.username || ""),
         mime, data: audio.toString("base64"),
       });
     }
+    if (!call.agent_id) return;
     this.emitCall(callId, { type: "status", stage: "recognizing", userId: user.id, userName: user.displayName || user.username });
     const result = await this.tts.transcribe(user.id, audio, mime);
     if (utteranceSeq > 0 && (this.latestUtteranceSeq.get(`${callId}:${user.id}`) || 0) > utteranceSeq) return;
@@ -1122,6 +1161,7 @@ export class RealtimeService extends Service {
 
   private async handleLook(callId: string, user: UserPublic, prompt: string, frame: FrameData | null): Promise<void> {
     const call = this.getCallRow(callId);
+    if (call && !call.agent_id) throw new HttpError(400, "NO_AGENT", "当前会议没有智能体");
     if (!call || call.status !== "active" || !this.canAccessCall(user, call)) throw new HttpError(409, "CALL_ENDED", "通话已结束");
     this.ensureParticipant(call, user);
     if (!frame || !frame.buffer.length) throw new HttpError(400, "FRAME_REQUIRED", "请先开启摄像头或抓取当前画面");

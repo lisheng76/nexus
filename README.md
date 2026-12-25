@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.35-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.36-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.36 — 2026-12-25
+- 两名或更多用户可发起纯人群通话。在线成员在任意页面点“同意”即可加入，摄像头默认关闭。
+- 群成员实时传送语音和视频，可同时发言。纯人会议跳过语音识别和智能体回复。
 
 ### v1.7.35 — 2026-12-25
 - 修复有噪声时单聊/群聊连续通话误识别、误打断：

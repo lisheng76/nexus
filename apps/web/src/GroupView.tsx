@@ -585,7 +585,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 <button
                   type="button"
                   className={activeCall?.isOwner ? "primary" : ""}
-                  disabled={!activeCall && !detail?.members.some((m) => m.type === "agent")}
+                  disabled={!activeCall && !detail?.members.some((m) => m.type === "agent" || (m.type === "user" && m.id !== currentUserId))}
                   title={activeCall ? (activeCall.isOwner ? "进入通话" : "加入通话") : "发起实时通话"}
                   onClick={() => {
                     if (activeCall) setCallPanel({ callId: activeCall.id });
@@ -601,7 +601,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
           scope="group"
           targetId={selectedId}
           agentId={callPanel.agentId || activeCall?.agentId}
-          agentName={`${detail.group.title}（${detail.group.mode === "parallel" ? "并行回复" : "顺序回复"}）`}
+          agentName={detail.group.title}
           currentUserId={currentUserId}
           initialCallId={callPanel.callId}
           onClose={() => { setCallPanel(null); void reloadActiveCall(); }}

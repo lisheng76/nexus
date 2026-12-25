@@ -206,6 +206,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   const [call, setCall] = useState<CallInfo | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [participants, setParticipants] = useState<CallParticipant[]>([]);
+  const peers = useRef(new Set<string>());
+  const clocks = useRef(new Map<string, { next: number; offset: number }>());
+  const videoTimers = useRef(new Map<string, number>());
   const [peerFrames, setPeerFrames] = useState<Record<string, { userName: string; dataUrl: string; at: number }>>({});
   const [recordings, setRecordings] = useState<Recording[]>([]);
   const [error, setError] = useState("");
@@ -711,7 +714,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         if (frame && cameraOnRef.current) ws.send(JSON.stringify({ type: "frame", mime: "image/jpeg", data: frame.base64 }));
-        ws.send(JSON.stringify({ type: "utterance", audio: await blobToBase64(blob), mime, seq }));
+        ws.send(JSON.stringify({ type: "utterance", audio: await blobToBase64(blob), mime, seq, liveAudio: c.scope === "group" }));
         return;
       } catch { /* fall back to HTTP */ }
     }
@@ -866,6 +869,37 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   const dispatchEvent = useCallback((ev: any) => {
     if (!ev || typeof ev !== "object") return;
     const type = String(ev.type || "");
+    const roster: CallParticipant[] | undefined = ev.participants || ev.call?.participants;
+    if (Array.isArray(roster)) {
+      peers.current = new Set(roster.filter(p => p.status === "active" && p.userId !== currentUserId).map(p => p.userId));
+      const cameras = new Set(roster.filter(p => p.status === "active" && p.cameraEnabled).map(p => p.userId));
+      for (const [uid, timer] of videoTimers.current) if (!cameras.has(uid)) {
+        window.clearTimeout(timer);
+        videoTimers.current.delete(uid);
+      }
+      setPeerFrames(cur => Object.fromEntries(Object.entries(cur).filter(([uid]) => cameras.has(uid))));
+      for (const uid of clocks.current.keys()) if (!peers.current.has(uid)) clocks.current.delete(uid);
+    }
+    if (type === "conference_audio") {
+      const ctx = audioCtxRef.current;
+      const uid = String(ev.userId);
+      if (!ctx || endedRef.current || !peers.current.has(uid) || !ev.data) return;
+      const pcm = new Int16Array(base64ToArrayBuffer(ev.data));
+      const buffer = ctx.createBuffer(1, pcm.length, 16000);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768;
+      // Independent playout clocks mix overlapping speakers. Bound the queue after a network stall.
+      const now = ctx.currentTime;
+      const next = clocks.current.get(uid)?.next || 0;
+      if (next > now + 0.32) return;
+      const start = next > now ? next : now + 0.09;
+      clocks.current.set(uid, { next: start + buffer.duration, offset: start - Number(ev.ts) / 1000 });
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(start);
+      return;
+    }
     if (type === "hello" || type === "call_update") {
       if (ev.call) {
         callRef.current = { ...callRef.current, ...ev.call } as CallInfo;
@@ -882,11 +916,15 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     if (type === "participant_frame") {
       const uid = String(ev.userId || "");
       const data = String(ev.data || "");
-      if (!uid || !data) return;
-      setPeerFrames((cur) => ({
-        ...cur,
-        [uid]: { userName: String(ev.userName || uid), dataUrl: `data:${String(ev.mime || "image/jpeg")};base64,${data}`, at: Date.now() },
-      }));
+      if (!uid || !data || !peers.current.has(uid) || endedRef.current) return;
+      const clock = clocks.current.get(uid);
+      const delay = clock ? Number(ev.ts) + 1000 * (clock.offset - (audioCtxRef.current?.currentTime || 0)) : 0;
+      const timer = window.setTimeout(() => {
+        if (!endedRef.current && peers.current.has(uid) && videoTimers.current.has(uid)) {
+          setPeerFrames(cur => ({ ...cur, [uid]: { userName: String(ev.userName || uid), dataUrl: `data:image/jpeg;base64,${data}`, at: Date.now() } }));
+        }
+      }, Math.max(0, Math.min(240, delay)));
+      videoTimers.current.set(uid, timer);
       return;
     }
     if (type === "participant_audio") {
@@ -1084,7 +1122,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       return;
     }
     if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "vision") return;
-  }, [addWarning, cancelTurnAudio, confirmPendingBarge, enqueueAudio, onEnded, playReplyEndCueFor, releasePendingBarge, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
+  }, [addWarning, cancelTurnAudio, confirmPendingBarge, currentUserId, enqueueAudio, onEnded, playReplyEndCueFor, releasePendingBarge, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
 
   const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
     const reader = res.body?.getReader();
@@ -1213,6 +1251,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         settled = true;
         window.clearTimeout(timer);
         wsOpenRef.current = true;
+        if (cameraOnRef.current) ws.send(JSON.stringify({ type: "camera", enabled: true }));
         setTransport("websocket");
         clearPing();
         wsPingTimerRef.current = window.setInterval(() => {
@@ -1255,6 +1294,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   connectWsRef.current = connectWs;
 
   const cleanupMedia = useCallback(() => {
+    peers.current.clear();
+    clocks.current.clear();
+    for (const timer of videoTimers.current.values()) window.clearTimeout(timer);
+    videoTimers.current.clear();
+    setPeerFrames({});
     if (vadTimerRef.current) { window.clearInterval(vadTimerRef.current); vadTimerRef.current = null; }
     const rec = utteranceRecRef.current;
     if (rec && rec.state !== "inactive") { try { rec.stop(); } catch { /* ignore */ } }
@@ -1336,9 +1380,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     } catch {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
     }
+    if (endedRef.current) { stream.getTracks().forEach(t => t.stop()); throw new Error("通话已结束"); }
     const audioTracks = stream.getAudioTracks();
     if (!audioTracks.length) throw new Error("未获取到麦克风音轨");
     micStreamRef.current = new MediaStream(audioTracks);
+    for (const track of audioTracks) track.enabled = !mutedRef.current;
     videoTrackRef.current = null;
     cameraOnRef.current = false;
     setCameraOn(false);
@@ -1386,6 +1432,15 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     muteGain.gain.value = 0;
     processor.onaudioprocess = (ev) => {
       const input = ev.inputBuffer.getChannelData(0);
+      const ws = wsRef.current;
+      if (callRef.current?.scope === "group" && peers.current.size && !mutedRef.current && !endedRef.current &&
+          ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < 96000) {
+        const samples = resampleTo16k(input, ctx.sampleRate);
+        const pcm = Int16Array.from(samples, v => Math.round(Math.max(-1, Math.min(1, v)) * 32767));
+        const data = btoa(String.fromCharCode(...new Uint8Array(pcm.buffer)));
+        ws.send(JSON.stringify({ type: "conference_audio", data, ts: performance.now() - input.length * 1000 / ctx.sampleRate }));
+      }
+      if (!callRef.current?.agentId) return;
       const copy = new Float32Array(input.length);
       copy.set(input);
       preRollChunksRef.current.push(copy);
@@ -1625,8 +1680,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     let activeCall: CallInfo | null = null;
     try {
       if (initialCallId) {
-        const detail = await api<any>(`/api/v1/realtime/calls/${encodeURIComponent(initialCallId)}/join`, { method: "POST" })
-          .catch(() => api<any>(`/api/v1/realtime/calls/${encodeURIComponent(initialCallId)}`));
+        const detail = await api<any>(`/api/v1/realtime/calls/${encodeURIComponent(initialCallId)}/join`, { method: "POST" });
         activeCall = detail.call;
         setParticipants(Array.isArray(detail.participants) ? detail.participants : (detail.call?.participants || []));
         setTurns((detail.turns || []).map((t: any) => ({
@@ -1662,6 +1716,10 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       }
       if (!activeCall) throw new Error("未能创建实时通话");
       const ac: CallInfo = activeCall;
+      if (endedRef.current) {
+        if (ac.status === "active") void api(`/api/v1/realtime/calls/${ac.id}/end`, { method: "POST" }).catch(() => {});
+        return;
+      }
       callRef.current = ac;
       setCall(ac);
       if (ac.status !== "active") {
@@ -1672,16 +1730,19 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       }
       recEnabledRef.current = !!ac.recordingEnabled;
       const voiceCfg = await api<any>("/api/v1/voice/config").catch(() => null);
-      const voicesRes = await api<{ voices: Array<{ id: string; label: string; provider: string }> }>("/api/v1/tts/voices").catch(() => ({ voices: [] }));
+      const voicesRes = ac.agentId ? await api<{ voices: Array<{ id: string; label: string; provider: string }> }>("/api/v1/tts/voices").catch(() => ({ voices: [] })) : { voices: [] };
       setVoices(voicesRes.voices || []);
+      if (endedRef.current) return;
       await setupMedia(voiceCfg?.personal?.prefs || {});
+      if (endedRef.current) { cleanupMedia(); return; }
       void acquireWakeLock();
       const wsOk = await connectWs(ac.id);
+      if (endedRef.current) return;
       if (!wsOk) setTransport("http");
       if (ac.recordingEnabled && !recStoppedRef.current) {
         window.setTimeout(() => startRecSegment(), 0);
       }
-      startVad();
+      if (ac.agentId) startVad();
       setStageBoth("idle");
       setInitialized(true);
     } catch (e) {
@@ -1754,16 +1815,17 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
 
   // Relay camera frames to other call participants (lightweight video call over the call WebSocket).
   useEffect(() => {
-    if (!cameraOn || ended) return;
+    if (!cameraOn || ended || scope !== "group") return;
     const timer = window.setInterval(() => {
       const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN || !cameraOnRef.current || endedRef.current) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !cameraOnRef.current || endedRef.current || !peers.current.size || ws.bufferedAmount > 24000) return;
+      const ts = performance.now();
       const frame = captureFrame();
       if (!frame) return;
-      try { ws.send(JSON.stringify({ type: "video_frame", mime: "image/jpeg", data: frame.base64 })); } catch { /* ignore */ }
-    }, 700);
+      try { ws.send(JSON.stringify({ type: "video_frame", mime: "image/jpeg", data: frame.base64, ts })); } catch { /* ignore */ }
+    }, 100);
     return () => window.clearInterval(timer);
-  }, [cameraOn, ended, captureFrame]);
+  }, [cameraOn, ended, captureFrame, scope]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1810,7 +1872,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         if (wsOpenRef.current) {
           try { wsRef.current?.send(JSON.stringify({ type: "camera", enabled: false })); } catch { /* ignore */ }
         }
-        await api(`/api/v1/realtime/calls/${c.id}`, { method: "PATCH", body: JSON.stringify({ cameraEnabled: false }) }).catch(() => {});
+        if (!wsOpenRef.current) await api(`/api/v1/realtime/calls/${c.id}`, { method: "PATCH", body: JSON.stringify({ cameraEnabled: false }) }).catch(() => {});
         if (recEnabledRef.current && !recStoppedRef.current) startRecSegment();
       } else {
         if (!navigator.mediaDevices?.getUserMedia) throw new Error("当前环境无法使用摄像头");
@@ -1828,6 +1890,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         const track = stream.getVideoTracks()[0];
         if (!track) throw new Error("未获取到摄像头画面");
         if (recRef.current && recRef.current.state !== "inactive") await stopRecSegment(true);
+        if (endedRef.current || cameraOnRef.current) { track.stop(); return; }
         videoTrackRef.current = track;
         const fm = String((track.getSettings?.() as any)?.facingMode || "");
         if (fm === "environment") { facingModeRef.current = "environment"; setFacingMode("environment"); }
@@ -1838,7 +1901,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         if (wsOpenRef.current) {
           try { wsRef.current?.send(JSON.stringify({ type: "camera", enabled: true })); } catch { /* ignore */ }
         }
-        await api(`/api/v1/realtime/calls/${c.id}`, { method: "PATCH", body: JSON.stringify({ cameraEnabled: true }) }).catch(() => {});
+        if (!wsOpenRef.current) await api(`/api/v1/realtime/calls/${c.id}`, { method: "PATCH", body: JSON.stringify({ cameraEnabled: true }) }).catch(() => {});
         if (recEnabledRef.current && !recStoppedRef.current) {
           window.setTimeout(() => startRecSegment(), 100);
         }
@@ -1878,6 +1941,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       if (!stream) throw new Error("未找到可切换的摄像头");
       const track = stream.getVideoTracks()[0];
       if (!track) throw new Error("未获取到摄像头画面");
+      if (endedRef.current || !cameraOnRef.current) { track.stop(); return; }
       const old = videoTrackRef.current;
       videoTrackRef.current = track;
       try { old?.stop(); } catch { /* ignore */ }
@@ -1977,6 +2041,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     return list;
   }, [call, voiceValue, voices]);
 
+  const humanOnly = scope === "group" && !!call && !call.agentId;
+  const meetingStatus = participants.filter(p => p.status === "active").length > 1 ? "会议进行中" : "等待其他成员加入";
   const displayAgent = agentName || "Agent";
   const statusText = ended ? `通话已结束${endingReason ? `（${endingReason === "user_hangup" ? "手动挂断" : endingReason === "idle_timeout" ? "空闲超时" : endingReason === "max_duration" ? "达到时长上限" : endingReason}）` : ""}` : stageLabel(stage, listening);
   const speakingReply = speakingAgent?.replyId
@@ -1987,7 +2053,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     : (scope === "chat"
       ? (speakingAgent ? displayAgent : "")
       : (speakingAgent?.agentName || speakingReply?.agentName || ""));
-  const headerHint = speakingAgentName ? `正在语音回复：${speakingAgentName}` : statusText;
+  const headerHint = humanOnly && initialized && !ended ? meetingStatus : speakingAgentName ? `正在语音回复：${speakingAgentName}` : statusText;
   const transportLabel = transport === "websocket" ? "WebSocket" : transport === "http" ? "HTTP 降级" : "连接中";
 
   return (
@@ -2032,7 +2098,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
             {!ended && (
               <div className="call-stage-overlay">
                 <span className={`call-listen-dot${listening ? " active" : ""}`} />
-                <span>{listening ? "正在聆听，说话结束后自动发送" : statusText}</span>
+                <span>{humanOnly ? meetingStatus : listening ? "正在聆听，说话结束后自动发送" : statusText}</span>
                 <div className="call-level" title="输入音量"><span style={{ width: `${Math.min(100, Math.round(audioLevel * 100))}%` }} /></div>
               </div>
             )}
@@ -2043,7 +2109,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
               <span className="call-voice-icon" aria-hidden="true">🎙</span>
               <div className="call-voice-text">
                 <b>{ended ? "通话已结束" : initialized ? "语音通话模式" : "正在准备麦克风…"}</b>
-                {!ended && <div className="muted small">{listening ? "正在聆听，说话结束后自动发送" : statusText}</div>}
+                {!ended && <div className="muted small">{humanOnly ? meetingStatus : listening ? "正在聆听，说话结束后自动发送" : statusText}</div>}
               </div>
               {!ended && (
                 <div className="call-level" title="输入音量"><span style={{ width: `${Math.min(100, Math.round(audioLevel * 100))}%` }} /></div>
@@ -2078,6 +2144,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
             <button type="button" className={wakeState === "active" ? "active" : ""} onClick={() => void acquireWakeLock()} disabled={wakeState === "unsupported"}>{wakeState === "active" ? "屏幕常亮已开启" : "开启屏幕常亮"}</button>
             <button type="button" className={cameraOn ? "active" : ""} onClick={() => void toggleCamera()}>{cameraOn ? "关闭摄像头" : "开启摄像头"}</button>
             <button type="button" onClick={() => void switchCamera()} disabled={!cameraOn} title="切换前置/后置摄像头">切换摄像头</button>
+            {!humanOnly && <>
             <button type="button" className={speakMuted ? "active" : ""} onClick={toggleSpeakMuted}>{speakMuted ? "恢复播报" : "停止播报"}</button>
             <button type="button" onClick={() => void lookNow()} disabled={!cameraOn}>看当前画面</button>
             <label className="call-voice-select">音色
@@ -2085,6 +2152,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
                 {voiceOptions.map((o) => <option key={o.value || "auto"} value={o.value}>{o.label}</option>)}
               </select>
             </label>
+            </>}
             {call?.recordingEnabled && !recordingStopped && (
               <button type="button" className="danger small-btn" onClick={() => void stopRecordingManually()} disabled={!recordingActive}>停止录制</button>
             )}
@@ -2126,7 +2194,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
               )}
             </div>
           ))}
-          {!turns.length && initialized && !ended && (
+          {scope === "group" && initialized && !ended && transport === "http" && <div className="banner error">会议连接中断，正在重连，成员音视频暂不可用。</div>}
+          {!humanOnly && !turns.length && initialized && !ended && (
             <div className="muted small" style={{ padding: "6px 2px" }}>可以直接开始说话；Agent 回复会同时显示文字并语音播报。说话打断会中止当前回复。</div>
           )}
         </div>

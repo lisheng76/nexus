@@ -3,6 +3,7 @@ import { ApiError, api } from "./api";
 import ChatView from "./ChatView";
 import FilesView from "./FilesView";
 import GroupView from "./GroupView";
+import GroupInvitations from "./GroupInvitations";
 import { ChannelsTab, FriendsTab, ProvidersTab } from "./SettingsSections";
 import VoiceModelsTab from "./VoiceModelsTab";
 import AgentsTab from "./AgentsTab";
@@ -752,6 +753,7 @@ export default function App() {
 
   return (
     <div className="app">
+      <GroupInvitations key={user.id} userId={user.id} />
       <header className="topbar">
         <div className="brand-row small">
           <div className="logo">N</div>

@@ -546,6 +546,42 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   }
   assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${muCallId}/end`)).status, 200);
 
+  const room = await admin.api("POST", "/api/v1/groups", { title: "Two humans", members: [{ type: "user", id: caller2Id }] });
+  const roomId = room.data.group.group.id;
+  const meeting = await admin.api("POST", "/api/v1/realtime/calls", { scope: "group", targetId: roomId });
+  assert.equal(meeting.status, 201, JSON.stringify(meeting.data));
+  assert.equal(meeting.data.call.agentId, "");
+  const mid = meeting.data.call.id;
+  const invites = async client => (await client.api("GET", "/api/v1/realtime/invitations")).data.calls.map(c => c.id);
+  assert.deepEqual(await invites(admin), []);
+  assert.deepEqual(await invites(caller2), [mid]);
+  assert.equal((await caller2.api("POST", `/api/v1/realtime/calls/${mid}/join`)).status, 200);
+  assert.deepEqual(await invites(caller2), []);
+  const host = await openWs(port, admin.cookie, mid);
+  const guest = await openWs(port, caller2.cookie, mid);
+  try {
+    await guest.nextEvent(e => e.type === "hello");
+    const data = Buffer.alloc(1364, 7).toString("base64");
+    guest.sendJson({ type: "conference_audio", userId: "fake", data, ts: 1234 });
+    host.sendJson({ type: "conference_audio", data, ts: 4567 });
+    const packet = await host.nextEvent(e => e.type === "conference_audio");
+    assert.equal(packet.userId, caller2Id);
+    assert.equal(packet.data, data);
+    assert.equal(packet.ts, 1234);
+    assert.equal((await guest.nextEvent(e => e.type === "conference_audio")).ts, 4567);
+    guest.sendJson({ type: "camera", enabled: true });
+    guest.sendJson({ type: "video_frame", ts: 1250, data: "YWJj" });
+    assert.equal((await host.nextEvent(e => e.type === "participant_frame")).ts, 1250);
+    guest.sendJson({ type: "utterance", liveAudio: true, data, audio: data });
+    guest.sendJson({ type: "camera", enabled: false });
+    await host.nextEvent(e => e.type === "participants" && e.participants.some(p => p.userId === caller2Id && !p.cameraEnabled));
+    assert.ok(!host.events.some(e => ["turn_start", "participant_audio", "transcript"].includes(e.type)));
+    await caller2.api("POST", `/api/v1/realtime/calls/${mid}/end`);
+    assert.deepEqual(await invites(caller2), []);
+    await admin.api("POST", `/api/v1/realtime/calls/${mid}/end`);
+    await host.nextEvent(e => e.type === "call_end");
+  } finally { host.close(); guest.close(); }
+
   // Barge-in: user speech during agent reply aborts the current run, and the next utterance starts a new
   // turn immediately even while the old agent run is still winding down (no 409 / multi-second wait).
   const slowSession = await admin.api("POST", "/api/v1/chat/sessions", { agentId: "rt-slow" });

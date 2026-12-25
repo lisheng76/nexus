@@ -13,6 +13,7 @@ export interface WebSocketHandlers {
 
 export interface WebSocketConnection {
   readonly open: boolean;
+  readonly bufferedAmount?: number;
   send(data: string | Buffer): void;
   close(code?: number, reason?: string): void;
 }
@@ -84,6 +85,7 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
   };
 
   const conn: WebSocketConnection = {
+    get bufferedAmount() { return socket.writableLength; },
     get open() {
       return open;
     },
