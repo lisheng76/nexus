@@ -168,20 +168,24 @@ function rejectUpgrade(socket: any, status: number, text: string): void {
   try { socket.destroy(); } catch { /* ignore */ }
 }
 
-function findSpeakSplit(buf: string): number {
+function findSpeakSplit(buf: string, firstChunk = true): number {
+  // Always split at sentence punctuation for natural phrasing.
   for (let i = 0; i < buf.length; i++) {
     const ch = buf[i];
     if (i + 1 >= 2 && /[。！？!?；;\n]/.test(ch)) return i;
   }
-  // Split shorter clauses earlier so TTS can start speaking while the agent is still generating.
+  // First chunk starts early for low time-to-first-audio; later chunks accumulate longer clauses so
+  // consecutive TTS pieces are long enough to play without gaps (fewer synthesis round-trips).
+  const minComma = firstChunk ? 3 : 12;
   for (let i = 0; i < buf.length; i++) {
-    if (i + 1 >= 3 && /[，,、]/.test(buf[i])) return i;
+    if (i + 1 >= minComma && /[，,、]/.test(buf[i])) return i;
   }
-  if (buf.length >= 24) {
-    for (let i = Math.min(buf.length - 1, 72); i >= 10; i--) {
+  const threshold = firstChunk ? 24 : 48;
+  if (buf.length >= threshold) {
+    for (let i = Math.min(buf.length - 1, threshold + 48); i >= Math.floor(threshold / 2); i--) {
       if (/[，,、\s]/.test(buf[i])) return i;
     }
-    return Math.min(buf.length - 1, 36);
+    return Math.min(buf.length - 1, threshold + 12);
   }
   return -1;
 }
@@ -849,8 +853,6 @@ export class RealtimeService extends Service {
       const prev = this.latestUtteranceSeq.get(callId) || 0;
       if (utteranceSeq < prev) return; // stale utterance, a newer one already arrived
       this.latestUtteranceSeq.set(callId, utteranceSeq);
-      // A newer utterance supersedes any current reply immediately so the newest input gets answered fastest.
-      void this.interruptActiveTurn(callId, true);
     }
     this.emitCall(callId, { type: "status", stage: "recognizing" });
     const result = await this.tts.transcribe(user.id, audio, mime);
@@ -1123,7 +1125,8 @@ export class RealtimeService extends Service {
   private appendSpeak(state: TurnState, delta: string): void {
     state.speakBuffer += delta;
     for (;;) {
-      const idx = findSpeakSplit(state.speakBuffer);
+      const firstChunk = state.ttsSeq === 0;
+      const idx = findSpeakSplit(state.speakBuffer, firstChunk);
       if (idx < 0) break;
       const chunk = state.speakBuffer.slice(0, idx + 1).trim();
       state.speakBuffer = state.speakBuffer.slice(idx + 1);

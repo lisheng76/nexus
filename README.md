@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.28-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.29-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,15 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.29 — 2026-12-25
+- 全面优化连续语音通话稳定性与流畅度：
+  - 语音回复不再顿挫：首句仍提前分句以快速出声，后续分句改为更长片段（逗号 12 字、缓冲 48 字）减少 TTS 请求次数；前端在上一段播放期间并行预解码下一段音频，消除段间解码空白
+  - 修复“等待智能体响应一闪而过无实际响应”：智能体思考阶段（尚未播报）检测到新语音时不立即打断，等待 ASR 确认有效人声后再中止旧轮次；服务端不再在新语音刚到达时无条件中止旧轮次；错误轮次即使无文本也保留显示错误信息
+  - 连续输入时最新输入优先：语音序号 seq 保证过期识别结果被丢弃；旧轮次 TTS 通过 AbortSignal 取消
+  - 静音判定调整：回复中 260ms、语音模式 380ms、视频模式 520ms，减少连续说话被过早切分
+  - 音频播放增加结束兜底超时，避免播放状态卡死；噪声忽略后正确恢复“思考中/播报中”状态
+  - 集成测试覆盖连续多条语音输入（仅最新输入生效、旧识别结果被丢弃）
 
 ### v1.7.28 — 2026-12-24
 - 优化语音通话连续多条输入时的回复速度：

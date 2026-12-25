@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.28-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.29-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,15 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.29 — 2026-12-25
+- Continuous voice-call stability and smoothness:
+  - Smoother voice playback: first chunk still splits early for low latency, later chunks use longer clauses (comma 12 chars, buffer 48) to reduce TTS round-trips; client pre-decodes upcoming audio in parallel with current playback to remove inter-chunk decode gaps
+  - Fixed "等待智能体响应 flashes without reply": while the agent is only thinking (no audio), new speech no longer interrupts immediately—waits for ASR confirmation; server no longer unconditionally interrupts old turn when a new utterance arrives; error turns show errors even with empty text
+  - Latest-input priority seq drops stale ASR; aborted turns cancel in-flight TTS via AbortSignal
+  - Silence thresholds: 260ms replying, 380ms voice mode, 520ms camera mode to avoid splitting continuous speech
+  - Playback end fallback timeout prevents stuck state; noise_ignored restores thinking/speaking stage correctly
+  - Integration test covers consecutive voice inputs (latest wins, stale ASR dropped)
 
 ### v1.7.28 — 2026-12-24
 - Faster replies for consecutive voice inputs in a call:

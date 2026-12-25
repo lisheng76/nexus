@@ -173,7 +173,9 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
       const body = Buffer.concat(chunks);
       if (req.url === "/v1/audio/transcriptions" && req.method === "POST") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ text: "ping" }));
+        const raw = body.toString("utf8");
+        const text = raw.includes("UTT_B") ? "第二条消息" : raw.includes("UTT_A") ? "第一条消息" : raw.includes("SHORT") ? "嗯" : "ping";
+        res.end(JSON.stringify({ text }));
         return;
       }
       if (req.url === "/v1/audio/speech" && req.method === "POST") {
@@ -425,6 +427,26 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
     slowWs.close();
   }
   assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${slowCallId}/end`)).status, 200);
+
+  // Consecutive voice inputs: newer utterance sequence supersedes older pending input (latest wins).
+  const seqSession = await admin.api("POST", "/api/v1/chat/sessions", { agentId: "rt-echo" });
+  const seqSid = seqSession.data.session.id;
+  const seqCall = await admin.api("POST", "/api/v1/realtime/calls", { scope: "chat", targetId: seqSid });
+  assert.equal(seqCall.status, 201, JSON.stringify(seqCall.data));
+  const seqCallId = seqCall.data.call.id;
+  const seqWs = await openWs(port, admin.cookie, seqCallId);
+  try {
+    await seqWs.nextEvent((e) => e.type === "hello");
+    seqWs.sendJson({ type: "utterance", audio: Buffer.from("UTT_A").toString("base64"), mime: "audio/webm", seq: 1 });
+    seqWs.sendJson({ type: "utterance", audio: Buffer.from("UTT_B").toString("base64"), mime: "audio/webm", seq: 2 });
+    const seqEnd = await seqWs.nextEvent((e) => e.type === "turn_end", 5000);
+    assert.equal(seqEnd.status, "done", JSON.stringify(seqWs.events));
+    assert.ok(seqWs.events.some((e) => e.type === "transcript" && e.text === "第二条消息"), JSON.stringify(seqWs.events));
+    assert.ok(!seqWs.events.some((e) => e.type === "transcript" && e.text === "第一条消息"), JSON.stringify(seqWs.events));
+  } finally {
+    seqWs.close();
+  }
+  assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${seqCallId}/end`)).status, 200);
 
   assert.ok(stderr.length >= 0);
 });

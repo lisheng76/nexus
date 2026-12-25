@@ -31,6 +31,7 @@ type Turn = {
 };
 
 type Recording = { id: string; mime: string; size: number; createdAt: string; downloadUrl: string };
+type PlaybackItem = { turnId: string; buffer: AudioBuffer | null; ready: Promise<AudioBuffer | null> };
 
 export type RealtimeCallProps = {
   scope: "chat" | "group";
@@ -248,7 +249,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
   const speakMutedRef = useRef(false);
   const cameraOnRef = useRef(false);
   const mutedRef = useRef(false);
-  const playbackQueueRef = useRef<Array<{ turnId: string; mime: string; base64: string }>>([]);
+  const playbackQueueRef = useRef<PlaybackItem[]>([]);
   const playbackRunningRef = useRef(false);
   const playingSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const playingTurnRef = useRef("");
@@ -371,13 +372,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         if (!ctx) continue;
         if (ctx.state === "suspended") await ctx.resume().catch(() => {});
         const epoch = playbackEpochRef.current;
-        let buffer: AudioBuffer;
-        try {
-          const ab = base64ToArrayBuffer(item.base64);
-          buffer = await ctx.decodeAudioData(ab);
-        } catch {
-          continue;
+        let buffer: AudioBuffer | null = item.buffer;
+        if (!buffer) {
+          try { buffer = await item.ready; } catch { buffer = null; }
         }
+        if (!buffer) continue;
         if (epoch !== playbackEpochRef.current || speakMutedRef.current || ignoredTurnsRef.current.has(item.turnId)) continue;
         const src = ctx.createBufferSource();
         src.buffer = buffer;
@@ -391,8 +390,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
         audioPlayingRef.current = true;
         setStageBoth("speaking");
         await new Promise<void>((resolve) => {
-          src.onended = () => resolve();
-          try { src.start(); } catch { resolve(); }
+          let settled = false;
+          const done = () => { if (settled) return; settled = true; clearTimeout(fallback); resolve(); };
+          const fallback = window.setTimeout(done, Math.max(1500, (buffer?.duration || 1) * 1000 + 800));
+          src.onended = done;
+          try { src.start(); } catch { done(); }
         });
         try { src.disconnect(); } catch { /* ignore */ }
         if (playingSourceRef.current === src) playingSourceRef.current = null;
@@ -408,9 +410,23 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
   }, [setOutputDuck, setStageBoth]);
 
-  const enqueueAudio = useCallback((turnId: string, mime: string, base64: string) => {
+  const enqueueAudio = useCallback((turnId: string, _mime: string, base64: string) => {
     if (!base64 || speakMutedRef.current || ignoredTurnsRef.current.has(turnId)) return;
-    playbackQueueRef.current.push({ turnId, mime, base64 });
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    // Decode immediately in parallel with the currently playing chunk so the next chunk is ready
+    // before playback reaches it (no decode gaps between sentences).
+    const item: PlaybackItem = { turnId, buffer: null, ready: Promise.resolve(null) };
+    item.ready = (async (): Promise<AudioBuffer | null> => {
+      try {
+        const buffer = await ctx.decodeAudioData(base64ToArrayBuffer(base64));
+        item.buffer = buffer;
+        return buffer;
+      } catch {
+        return null;
+      }
+    })();
+    playbackQueueRef.current.push(item);
     void drainPlayback();
   }, [drainPlayback]);
 
@@ -618,9 +634,10 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     listeningRef.current = true;
     setListening(true);
     const oldAudioActive = audioPlayingRef.current || playbackQueueRef.current.length > 0 || stageRef.current === "speaking";
-    if (activeTurnRef.current || oldAudioActive) {
-      // Immediate local barge-in: as soon as spectral VAD identifies human voice, drop the old playback,
-      // ignore any late audio chunks from the old turn, and tell the server to abort its run right away.
+    if (oldAudioActive) {
+      // Immediate local barge-in while the assistant is actually speaking: drop old playback and tell
+      // the server to abort the current reply. When the agent is only thinking (no audio yet), wait for
+      // ASR confirmation before interrupting so a noise utterance can't cancel a pending reply.
       const oldIds = new Set<string>();
       if (activeTurnRef.current) oldIds.add(activeTurnRef.current);
       if (playingTurnRef.current) oldIds.add(playingTurnRef.current);
@@ -733,8 +750,10 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     if (type === "audio") {
       const id = String(ev.turnId || "");
       if (!ignoredTurnsRef.current.has(id)) {
-        audioPlayingRef.current = true;
-        setStageBoth("speaking");
+        if (!speakMutedRef.current) {
+          audioPlayingRef.current = true;
+          setStageBoth("speaking");
+        }
         enqueueAudio(id, String(ev.mime || "audio/mpeg"), String(ev.data || ""));
       }
       return;
@@ -759,7 +778,9 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
     }
     if (type === "noise_ignored") {
       setOutputDuck(false);
-      if (!activeTurnRef.current) setStageBoth("idle");
+      if (audioPlayingRef.current || playbackQueueRef.current.length > 0) setStageBoth("speaking");
+      else if (!activeTurnRef.current) setStageBoth("idle");
+      else if (stageRef.current === "recognizing") setStageBoth("thinking");
       return;
     }
     if (type === "interrupted") {
@@ -1274,7 +1295,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           const audible = rms > Math.max(Math.max(0.0025, 0.0038 * thresholdScale), uf * 1.15 + 0.001 * thresholdScale) * (playing ? 1.15 : 1);
           if (audible) lastSpeechRef.current = now;
           const replyingNow = !!activeTurnRef.current || audioPlayingRef.current;
-          const silenceMs = replyingNow ? 240 : (cameraOnRef.current ? 400 : 280);
+          const silenceMs = replyingNow ? 260 : (cameraOnRef.current ? 520 : 380);
           if (!audible && now - lastSpeechRef.current > silenceMs) finishUtterance();
         } else if (!utteranceActiveRef.current && !replying && !echoRecent) {
           if (rms < noiseFloorRef.current) noiseFloorRef.current = noiseFloorRef.current * 0.8 + rms * 0.2;
@@ -1701,12 +1722,12 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, init
           {turns.map((t) => (
             <div key={t.id} className="call-turn">
               {t.userText && <div className="call-bubble user"><span className="call-who">你</span><RichText text={t.userText} /></div>}
-              {(t.assistantText || t.status === "streaming") && (
+              {(t.assistantText || t.status === "streaming" || t.status === "error" || t.error) && (
                 <div className="call-bubble ai">
                   <span className="call-who">{displayAgent}</span>
-                  {t.assistantText ? <RichText text={t.assistantText} /> : <div className="muted">等待智能体响应…</div>}
+                  {t.assistantText ? <RichText text={t.assistantText} /> : t.status === "streaming" ? <div className="muted">等待智能体响应…</div> : null}
                   {t.status === "aborted" && <div className="muted small">已打断</div>}
-                  {t.status === "error" && <div className="chat-error">{t.error || "回复失败"}</div>}
+                  {(t.status === "error" || t.error) && <div className="chat-error">{t.error || "回复失败"}</div>}
                 </div>
               )}
             </div>
