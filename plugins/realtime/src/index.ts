@@ -104,8 +104,8 @@ interface TurnState {
   visionText: string;
   framePath: string;
   speakBuffer: string;
-  ttsQueue: Array<{ seq: number; text: string }>;
-  ttsBuffered: Map<number, { mime: string; buffer: Buffer }>;
+  ttsQueue: Array<{ seq: number; text: string; agentId?: string; agentName?: string; replyId?: string }>;
+  ttsBuffered: Map<number, { mime: string; buffer: Buffer; agentId?: string; agentName?: string; replyId?: string }>;
   ttsActive: number;
   ttsEmitSeq: number;
   ttsIdleWaiters: Array<() => void>;
@@ -1574,6 +1574,7 @@ export class RealtimeService extends Service {
 
   private appendGroupSpeakBuffer(state: TurnState, reply: GroupReplyState, delta: string): void {
     reply.speakBuffer += delta;
+    const meta = { agentId: reply.agentId, agentName: reply.agentName, replyId: reply.id };
     for (;;) {
       const firstChunk = reply.chunkCount === 0;
       const idx = findSpeakSplit(reply.speakBuffer, firstChunk);
@@ -1582,7 +1583,7 @@ export class RealtimeService extends Service {
       reply.speakBuffer = reply.speakBuffer.slice(idx + 1);
       if (chunk.replace(/[\s\p{P}\p{S}]/gu, "")) {
         reply.chunkCount++;
-        this.enqueueSpeak(state, chunk);
+        this.enqueueSpeak(state, chunk, meta);
       }
     }
   }
@@ -1625,27 +1626,35 @@ export class RealtimeService extends Service {
     const remaining = reply.speakBuffer.trim();
     if (remaining) {
       reply.speakBuffer = "";
-      if (/[\p{L}\p{N}]/u.test(remaining)) this.enqueueSpeak(state, remaining);
+      if (/[\p{L}\p{N}]/u.test(remaining)) {
+        this.enqueueSpeak(state, remaining, { agentId: reply.agentId, agentName: reply.agentName, replyId: reply.id });
+      }
     }
+  }
+
+  private singleSpeakMeta(state: TurnState): { agentId: string; agentName: string } {
+    const agentId = state.call.agent_id;
+    return { agentId, agentName: this.agents.getAgent(agentId)?.name || agentId || "" };
   }
 
   private appendSpeak(state: TurnState, delta: string): void {
     state.speakBuffer += delta;
+    const meta = this.singleSpeakMeta(state);
     for (;;) {
       const firstChunk = state.ttsSeq === 0;
       const idx = findSpeakSplit(state.speakBuffer, firstChunk);
       if (idx < 0) break;
       const chunk = state.speakBuffer.slice(0, idx + 1).trim();
       state.speakBuffer = state.speakBuffer.slice(idx + 1);
-      if (chunk.replace(/[\s\p{P}\p{S}]/gu, "")) this.enqueueSpeak(state, chunk);
+      if (chunk.replace(/[\s\p{P}\p{S}]/gu, "")) this.enqueueSpeak(state, chunk, meta);
     }
   }
 
-  private enqueueSpeak(state: TurnState, rawText: string): void {
+  private enqueueSpeak(state: TurnState, rawText: string, meta?: { agentId?: string; agentName?: string; replyId?: string }): void {
     const text = rawText.trim();
     if (!text) return;
     const seq = ++state.ttsSeq;
-    state.ttsQueue.push({ seq, text });
+    state.ttsQueue.push({ seq, text, agentId: meta?.agentId, agentName: meta?.agentName, replyId: meta?.replyId });
     this.pumpTts(state);
   }
 
@@ -1661,17 +1670,26 @@ export class RealtimeService extends Service {
           if (!call || call.status !== "active") return;
           const audio = await this.tts.synthesizeReliable(state.user.id, job.text, call.voice_provider, call.voice_id, state.ttsAbort.signal);
           if (state.aborted || epoch !== state.ttsEpoch) return;
-          state.ttsBuffered.set(job.seq, { mime: audio.mime, buffer: audio.buffer });
+          state.ttsBuffered.set(job.seq, {
+            mime: audio.mime, buffer: audio.buffer,
+            agentId: job.agentId, agentName: job.agentName, replyId: job.replyId,
+          });
           this.flushTts(state);
         } catch (e) {
           if (!state.aborted && epoch === state.ttsEpoch) {
             if ((e as any)?.code === "EMPTY_SPEECH") {
               // Nothing speakable in this fragment (punctuation/markdown only): skip it silently.
-              state.ttsBuffered.set(job.seq, { mime: "", buffer: Buffer.alloc(0) });
+              state.ttsBuffered.set(job.seq, {
+                mime: "", buffer: Buffer.alloc(0),
+                agentId: job.agentId, agentName: job.agentName, replyId: job.replyId,
+              });
               this.flushTts(state);
               return;
             }
-            state.ttsBuffered.set(job.seq, { mime: "", buffer: Buffer.alloc(0) });
+            state.ttsBuffered.set(job.seq, {
+              mime: "", buffer: Buffer.alloc(0),
+              agentId: job.agentId, agentName: job.agentName, replyId: job.replyId,
+            });
             this.emitCall(state.call.id, { type: "warning", turnId: state.turnId, code: "TTS_FAILED", message: `语音合成失败：${String((e as Error)?.message || e)}` });
             this.flushTts(state);
           }
@@ -1708,7 +1726,10 @@ export class RealtimeService extends Service {
       const seq = state.ttsEmitSeq;
       state.ttsEmitSeq++;
       if (item.buffer.length) {
-        this.emitCall(state.call.id, { type: "audio", turnId: state.turnId, seq, mime: item.mime, data: item.buffer.toString("base64") });
+        this.emitCall(state.call.id, {
+          type: "audio", turnId: state.turnId, seq, mime: item.mime, data: item.buffer.toString("base64"),
+          agentId: item.agentId || undefined, agentName: item.agentName || undefined, replyId: item.replyId || undefined,
+        });
       }
     }
   }
@@ -1841,7 +1862,7 @@ export class RealtimeService extends Service {
         const remaining = state.speakBuffer.trim();
         if (remaining) {
           state.speakBuffer = "";
-          if (/[\p{L}\p{N}]/u.test(remaining)) this.enqueueSpeak(state, remaining);
+          if (/[\p{L}\p{N}]/u.test(remaining)) this.enqueueSpeak(state, remaining, this.singleSpeakMeta(state));
         }
       }
     }

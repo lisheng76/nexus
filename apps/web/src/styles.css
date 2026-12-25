@@ -674,7 +674,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .call-bubble.user .md-body a { color: #fff; }
 .call-bubble.user .md-body code { background: rgba(255, 255, 255, 0.18); color: #fff; }
 .call-bubble.user .md-body .katex { color: #fff; }
-.call-who { display: block; font-size: 0.66rem; font-weight: 700; opacity: 0.8; margin-bottom: 2px; }
+.call-who { display: flex; align-items: center; gap: 4px; font-size: 0.66rem; font-weight: 700; opacity: 0.8; margin-bottom: 2px; }
+.call-speaking-icon { font-size: 0.78rem; line-height: 1; opacity: 1; animation: call-speaker-pulse 1s ease-in-out infinite; }
+@keyframes call-speaker-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.18); opacity: 0.65; } }
 .call-ai-text { white-space: pre-wrap; }
 .call-recordings { padding: 8px 12px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
 .call-recordings a { color: var(--accent); font-size: 0.78rem; }

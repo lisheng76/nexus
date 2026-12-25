@@ -358,6 +358,8 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.ok(String(assistantMsg.text).includes("Echo"), String(assistantMsg.text));
   assert.ok(String(assistantMsg.text).includes("画面里是一张测试图"), "vision description should be injected into agent prompt");
   assert.ok(events.some((e) => e.type === "audio" && e.data), JSON.stringify(events));
+  const chatAudio = events.filter((e) => e.type === "audio" && e.data);
+  assert.ok(chatAudio.every((e) => e.agentId === "rt-echo" && e.agentName), JSON.stringify(chatAudio.slice(0, 2)));
   assert.ok(events.some((e) => e.type === "turn_end" && e.status === "done"), JSON.stringify(events));
 
   // Messages from realtime call are persisted in the chat session (clean user transcript, no injected vision prompt).
@@ -441,6 +443,10 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   const seqMsg = seqEvents.find((e) => e.type === "assistant_message");
   assert.ok(seqMsg, JSON.stringify(seqEvents));
   assert.deepEqual((seqMsg.replies || []).map((r) => r.agentId), ["grp-a", "grp-b"], JSON.stringify(seqMsg.replies));
+  const seqAudio = seqEvents.filter((e) => e.type === "audio" && e.data);
+  assert.ok(seqAudio.length > 0 && seqAudio.every((e) => e.agentId && e.agentName && e.replyId), JSON.stringify(seqAudio.slice(0, 2)));
+  assert.equal(seqAudio[0].agentId, "grp-a");
+  assert.equal(seqAudio[seqAudio.length - 1].agentId, "grp-b");
   assert.ok(seqEvents.some((e) => e.type === "turn_end" && e.status === "done"), JSON.stringify(seqEvents));
   const seqTts = ttsInputs.slice(seqTtsStart);
   const seqIdxA = seqTts.findIndex((t) => t.includes("甲"));

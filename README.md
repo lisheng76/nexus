@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.31-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.32-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.32 — 2026-12-25
+- 通话界面新增当前语音回复智能体提示：
+  - 挂断按钮左侧提示信息在语音播报时显示“正在语音回复：智能体名称”
+  - 通话记录中正在语音回复的智能体名称右侧显示动态小喇叭图标
+  - 群聊通话按回复区分智能体，单聊语音通话同样显示当前回复智能体与小喇叭
 
 ### v1.7.31 — 2026-12-25
 - 修复 Prime Agent 在群聊中报 “session ... belongs to a different project”：

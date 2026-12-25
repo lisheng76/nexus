@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.32] - 2026-12-25
+
+### Added
+- Call header hint left of the hangup button now shows the agent currently speaking (`正在语音回复：AgentName`).
+- The reply bubble of the currently speaking agent shows a small animated speaker icon next to the agent name; applies to group calls and single-chat voice calls.
+
 ## [1.7.31] - 2026-12-25
 
 ### Fixed
@@ -551,6 +557,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.32]: https://github.com/lisheng76/nexus/releases/tag/v1.7.32
 [1.7.31]: https://github.com/lisheng76/nexus/releases/tag/v1.7.31
 [1.7.30]: https://github.com/lisheng76/nexus/releases/tag/v1.7.30
 [1.7.29]: https://github.com/lisheng76/nexus/releases/tag/v1.7.29

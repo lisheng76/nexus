@@ -55,7 +55,15 @@ type Turn = {
 };
 
 type Recording = { id: string; mime: string; size: number; createdAt: string; downloadUrl: string };
-type PlaybackItem = { turnId: string; buffer: AudioBuffer | null; ready: Promise<AudioBuffer | null> };
+type PlaybackItem = {
+  turnId: string;
+  buffer: AudioBuffer | null;
+  ready: Promise<AudioBuffer | null>;
+  agentId?: string;
+  agentName?: string;
+  replyId?: string;
+};
+type SpeakingAgent = { agentId?: string; agentName?: string; replyId?: string; turnId?: string };
 
 export type RealtimeCallProps = {
   scope: "chat" | "group";
@@ -222,6 +230,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   const [voices, setVoices] = useState<Array<{ id: string; label: string; provider: string }>>([]);
   const [elapsed, setElapsed] = useState(0);
   const [initialized, setInitialized] = useState(false);
+  const [speakingAgent, setSpeakingAgent] = useState<SpeakingAgent | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -370,6 +379,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     playbackEpochRef.current++;
     audioPlayingRef.current = false;
     playingTurnRef.current = "";
+    setSpeakingAgent(null);
     const src = playingSourceRef.current;
     playingSourceRef.current = null;
     if (src) {
@@ -385,6 +395,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       const src = playingSourceRef.current;
       playingSourceRef.current = null;
       playingTurnRef.current = "";
+      setSpeakingAgent(null);
       if (src) {
         try { src.stop(); } catch { /* ignore */ }
         try { src.disconnect(); } catch { /* ignore */ }
@@ -437,6 +448,12 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         playingSourceRef.current = src;
         playingTurnRef.current = item.turnId;
         audioPlayingRef.current = true;
+        setSpeakingAgent({
+          agentId: item.agentId,
+          agentName: item.agentName,
+          replyId: item.replyId,
+          turnId: item.turnId,
+        });
         setStageBoth("speaking");
         await new Promise<void>((resolve) => {
           let settled = false;
@@ -454,18 +471,22 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       playbackRunningRef.current = false;
       if (!playbackQueueRef.current.length) {
         audioPlayingRef.current = false;
+        setSpeakingAgent(null);
         if (!endedRef.current && !activeTurnRef.current && stageRef.current === "speaking") setStageBoth("idle");
       }
     }
   }, [setOutputDuck, setStageBoth]);
 
-  const enqueueAudio = useCallback((turnId: string, _mime: string, base64: string) => {
+  const enqueueAudio = useCallback((turnId: string, _mime: string, base64: string, meta?: { agentId?: string; agentName?: string; replyId?: string }) => {
     if (!base64 || speakMutedRef.current || ignoredTurnsRef.current.has(turnId)) return;
     const ctx = audioCtxRef.current;
     if (!ctx) return;
     // Decode immediately in parallel with the currently playing chunk so the next chunk is ready
     // before playback reaches it (no decode gaps between sentences).
-    const item: PlaybackItem = { turnId, buffer: null, ready: Promise.resolve(null) };
+    const item: PlaybackItem = {
+      turnId, buffer: null, ready: Promise.resolve(null),
+      agentId: meta?.agentId, agentName: meta?.agentName, replyId: meta?.replyId,
+    };
     item.ready = (async (): Promise<AudioBuffer | null> => {
       try {
         const buffer = await ctx.decodeAudioData(base64ToArrayBuffer(base64));
@@ -895,7 +916,11 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
           audioPlayingRef.current = true;
           setStageBoth("speaking");
         }
-        enqueueAudio(id, String(ev.mime || "audio/mpeg"), String(ev.data || ""));
+        enqueueAudio(id, String(ev.mime || "audio/mpeg"), String(ev.data || ""), {
+          agentId: ev.agentId ? String(ev.agentId) : undefined,
+          agentName: ev.agentName ? String(ev.agentName) : undefined,
+          replyId: ev.replyId ? String(ev.replyId) : undefined,
+        });
       }
       return;
     }
@@ -1811,6 +1836,15 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
 
   const displayAgent = agentName || "Agent";
   const statusText = ended ? `通话已结束${endingReason ? `（${endingReason === "user_hangup" ? "手动挂断" : endingReason === "idle_timeout" ? "空闲超时" : endingReason === "max_duration" ? "达到时长上限" : endingReason}）` : ""}` : stageLabel(stage, listening);
+  const speakingReply = speakingAgent?.replyId
+    ? turns.flatMap((t) => t.replies || []).find((r) => r.id === speakingAgent.replyId)
+    : null;
+  const speakingAgentName = ended
+    ? ""
+    : (scope === "chat"
+      ? (speakingAgent ? displayAgent : "")
+      : (speakingAgent?.agentName || speakingReply?.agentName || ""));
+  const headerHint = speakingAgentName ? `正在语音回复：${speakingAgentName}` : statusText;
   const transportLabel = transport === "websocket" ? "WebSocket" : transport === "http" ? "HTTP 降级" : "连接中";
 
   return (
@@ -1824,7 +1858,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
             {recordingActive && <span className="badge error">● 录制中</span>}
           </div>
           <div className="call-header-right">
-            <span className="muted small">{fmtTime(elapsed)} · {statusText}</span>
+            <span className="muted small call-header-hint">{fmtTime(elapsed)} · {headerHint}</span>
             {ended ? (
               <button type="button" className="primary small-btn" onClick={onClose}>关闭</button>
             ) : (
@@ -1918,17 +1952,29 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
           {turns.map((t) => (
             <div key={t.id} className="call-turn">
               {t.userText && <div className="call-bubble user"><span className="call-who">{t.userId && currentUserId && t.userId === currentUserId ? "你" : (t.userName || "你")}</span><RichText text={t.userText} /></div>}
-              {t.replies && t.replies.length > 0 ? t.replies.map((r) => (
-                <div key={`${t.id}:${r.id}`} className="call-bubble ai">
-                  <span className="call-who">{r.agentName || displayAgent}</span>
-                  {r.text ? <RichText text={r.text} /> : r.status === "streaming" ? <div className="muted">等待智能体响应…</div> : null}
-                  {(r.status === "aborted" || t.status === "aborted") && <div className="muted small">已打断</div>}
-                  {(r.status === "error" || r.error) && <div className="chat-error">{r.error || "回复失败"}</div>}
-                </div>
-              )) : (
+              {t.replies && t.replies.length > 0 ? t.replies.map((r) => {
+                const speaking = !!speakingAgent && (
+                  (!!speakingAgent.replyId && speakingAgent.replyId === r.id) ||
+                  (!speakingAgent.replyId && !!speakingAgent.agentId && speakingAgent.agentId === r.agentId)
+                );
+                return (
+                  <div key={`${t.id}:${r.id}`} className="call-bubble ai">
+                    <span className="call-who">
+                      {r.agentName || displayAgent}
+                      {speaking && <span className="call-speaking-icon" title="正在语音回复" aria-label="正在语音回复">🔊</span>}
+                    </span>
+                    {r.text ? <RichText text={r.text} /> : r.status === "streaming" ? <div className="muted">等待智能体响应…</div> : null}
+                    {(r.status === "aborted" || t.status === "aborted") && <div className="muted small">已打断</div>}
+                    {(r.status === "error" || r.error) && <div className="chat-error">{r.error || "回复失败"}</div>}
+                  </div>
+                );
+              }) : (
                 (t.assistantText || t.status === "streaming" || t.status === "error" || t.error) && (
                   <div className="call-bubble ai">
-                    <span className="call-who">{displayAgent}</span>
+                    <span className="call-who">
+                      {displayAgent}
+                      {!!speakingAgent && speakingAgent.turnId === t.id && <span className="call-speaking-icon" title="正在语音回复" aria-label="正在语音回复">🔊</span>}
+                    </span>
                     {t.assistantText ? <RichText text={t.assistantText} /> : t.status === "streaming" ? <div className="muted">等待智能体响应…</div> : null}
                     {t.status === "aborted" && <div className="muted small">已打断</div>}
                     {(t.status === "error" || t.error) && <div className="chat-error">{t.error || "回复失败"}</div>}
