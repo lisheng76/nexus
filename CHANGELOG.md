@@ -2,6 +2,14 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.38] - 2026-12-26
+
+### Added
+- Channel settings: personal WeChat (`wechat`) channel type with QR-code login, login status, logout, WeChat group list and binding to Nexus group chats. A Windows bridge process (`tools/wechat-bridge/`, WeChatFerry + WeChat 3.9.12.51) runs on the local machine and is shared by local and 8号 Nexus.
+- WeChat group → Nexus group: messages appear as `channel_contact` members. Native @ of the logged-in WeChat account triggers all agents per group mode; plain-text `@agent` mentions trigger only that agent; other messages are recorded without a reply. Non-text messages are recorded as placeholders (`[图片]` etc.) without triggering.
+- Nexus → WeChat: only completed agent text replies are forwarded (Markdown stripped to plain text, `[agent name] ` prefix when the group has multiple agents, replies split into ~1500-character chunks). Human Nexus messages, errors and files are not forwarded.
+- Channel settings improvements: enable/disable, edit name/config, remove bindings, copyable webhook URL, auto-generated webhook token for WeChat channels.
+
 ## [1.7.37] - 2026-12-26
 
 ### Fixed
@@ -587,6 +595,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.38]: https://github.com/lisheng76/nexus/releases/tag/v1.7.38
 [1.7.37]: https://github.com/lisheng76/nexus/releases/tag/v1.7.37
 [1.7.36]: https://github.com/lisheng76/nexus/releases/tag/v1.7.36
 [1.7.35]: https://github.com/lisheng76/nexus/releases/tag/v1.7.35

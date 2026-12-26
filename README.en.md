@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.37-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.38-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,13 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.38 — 2026-12-26
+- Channel settings: new personal WeChat type with QR-code login, login status/logout, WeChat group list and binding to Nexus group chats.
+- WeChat group → Nexus group: messages appear as channel contacts; native @ of the logged-in account triggers all agents, plain-text `@agent` mentions trigger only that agent, other messages are recorded without replies; media is recorded as placeholders.
+- Nexus → WeChat: only completed agent text replies are forwarded (Markdown stripped, `[agent] ` prefix for multi-agent groups, split into ~1500-char chunks); human messages, errors and files are not forwarded.
+- Channel settings: enable/disable, edit name/config, unbind, copyable webhook URL; auto-generated webhook token for WeChat channels.
+- Local WeChat bridge process (`tools/wechat-bridge/`, WeChatFerry + WeChat 3.9.12.51) shared by local and 8号 Nexus; see its README.
 
 ### v1.7.37 — 2026-12-26
 - Fixed the gateway crashing during realtime calls when a local speech recognition / synthesis worker exited: only that request fails now, the unusable worker is stopped and a fresh one is started for the next request.

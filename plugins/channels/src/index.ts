@@ -8,11 +8,17 @@ interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
 }
 interface GroupsLike {
-  submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string): { message: any; queued: boolean; runId?: string };
+  submitExternalMessage(
+    groupId: string,
+    contact: { id: string; name: string },
+    text: string,
+    channelId?: string,
+    options?: { trigger?: "auto" | "mentioned" | "never" },
+  ): { message: any; queued: boolean; runId?: string };
   onMessage(listener: (groupId: string, message: any) => void): () => void;
 }
 
-const PROVIDERS = new Set(["generic", "qq", "wecom"]);
+const PROVIDERS = new Set(["generic", "qq", "wecom", "wechat"]);
 
 function parseJson(s: string | null | undefined): Record<string, any> {
   try {
@@ -41,8 +47,47 @@ async function readRaw(req: IncomingMessage, limit = 1024 * 1024): Promise<strin
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** Agent replies are Markdown; WeChat messages are plain text. */
+function markdownToPlainText(input: string): string {
+  let t = String(input || "").replace(/\r\n?/g, "\n");
+  t = t.replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (_m, code) => String(code || "").trim());
+  t = t.replace(/`([^`\n]+)`/g, "$1");
+  t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, (_m, alt, url) => (alt ? `${alt} (${url})` : String(url)));
+  t = t.replace(/\[([^\]]+)\]\(([^)\s]+)[^)]*\)/g, "$1 ($2)");
+  t = t.replace(/^\s{0,3}#{1,6}\s+/gm, "");
+  t = t.replace(/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/gm, "");
+  t = t.replace(/^\s*\|(.*)\|\s*$/gm, (_m, row) => String(row).split("|").map((c) => c.trim()).filter(Boolean).join(" | "));
+  t = t.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/__([^_\n]+)__/g, "$1");
+  t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1$2").replace(/(^|[^_])_([^_\n]+)_/g, "$1$2");
+  t = t.replace(/^\s*>\s?/gm, "");
+  t = t.replace(/^\s*[-*+]\s+/gm, "• ");
+  t = t.replace(/\n{3,}/g, "\n\n").trim();
+  return t;
+}
+
+function splitTextChunks(text: string, max = 1500): string[] {
+  const s = String(text || "").trim();
+  if (!s) return [];
+  if (s.length <= max) return [s];
+  const out: string[] = [];
+  let rest = s;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf("\n", max);
+    if (cut < max * 0.5) cut = rest.lastIndexOf("。", max);
+    if (cut < max * 0.5) cut = rest.lastIndexOf(" ", max);
+    if (cut < max * 0.5) cut = max;
+    const piece = rest.slice(0, cut).trim();
+    if (piece) out.push(piece);
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
 export class ChannelsService extends Service {
   static inject = ["db", "http", "auth", "groups"] as string[];
+
+  private wechatForwarded = new Set<string>();
 
   constructor(ctx: Context) {
     super(ctx, "channels");
@@ -55,7 +100,7 @@ export class ChannelsService extends Service {
       rc.sendJson(200, {
         channels: rows.map((r) => ({
           id: r.id, name: r.name, provider: r.provider, enabled: Number(r.enabled) !== 0,
-          tokenSet: !!r.token, config: parseJson(r.config_json), createdAt: r.created_at, updatedAt: r.updated_at,
+          token: r.token, tokenSet: !!r.token, config: parseJson(r.config_json), createdAt: r.created_at, updatedAt: r.updated_at,
           bindings: this.db.all<any>("SELECT external_group_id, group_id, created_at FROM channel_group_bindings WHERE channel_id = ?", r.id).map((b) => ({ externalGroupId: b.external_group_id, groupId: b.group_id, createdAt: b.created_at })),
         })),
       });
@@ -67,7 +112,9 @@ export class ChannelsService extends Service {
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const name = asString(body.name, "name", { min: 1, max: 80 });
       const provider = typeof body.provider === "string" && PROVIDERS.has(body.provider) ? body.provider : "generic";
-      const token = typeof body.token === "string" ? body.token.trim() : "";
+      let token = typeof body.token === "string" ? body.token.trim() : "";
+      // WeChat channels are called back by the bridge: give them a webhook token automatically.
+      if (provider === "wechat" && !token) token = newId("wxt");
       const config = isRecord(body.config) ? body.config : {};
       const enabled = body.enabled === undefined ? true : !!body.enabled;
       const id = newId("chn");
@@ -81,8 +128,7 @@ export class ChannelsService extends Service {
 
     http.patch("/api/v1/channels/:id", async (rc) => {
       await this.requireAdmin(rc);
-      const row = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", rc.params.id);
-      if (!row) throw new HttpError(404, "CHANNEL_NOT_FOUND", "Channel not found");
+      const row = this.requireChannel(rc.params.id);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const sets: string[] = [];
@@ -100,13 +146,26 @@ export class ChannelsService extends Service {
         params.push(nowIso(), rc.params.id);
         this.db.run(`UPDATE channel_configs SET ${sets.join(", ")} WHERE id = ?`, ...params);
       }
+      const updated = this.requireChannel(rc.params.id);
+      // Keep the bridge's callback URLs in sync when a WeChat channel's address/token changes.
+      if (row.provider === "wechat" && (body.config !== undefined || body.token !== undefined)) {
+        const bindings = this.db.all<any>("SELECT external_group_id FROM channel_group_bindings WHERE channel_id = ?", row.id);
+        for (const b of bindings) {
+          try { await this.registerWechatBinding(updated, String(b.external_group_id)); } catch { /* bridge may be offline; UI can re-bind */ }
+        }
+      }
       rc.sendJson(200, { channel: this.publicChannel(rc.params.id) });
     });
 
     http.delete("/api/v1/channels/:id", async (rc) => {
       await this.requireAdmin(rc);
-      const res = this.db.run("DELETE FROM channel_configs WHERE id = ?", rc.params.id);
-      if (!res.changes) throw new HttpError(404, "CHANNEL_NOT_FOUND", "Channel not found");
+      const ch = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", rc.params.id);
+      if (!ch) throw new HttpError(404, "CHANNEL_NOT_FOUND", "Channel not found");
+      if (ch.provider === "wechat") {
+        const bindings = this.db.all<any>("SELECT external_group_id FROM channel_group_bindings WHERE channel_id = ?", ch.id);
+        for (const b of bindings) await this.unregisterWechatBinding(ch, String(b.external_group_id));
+      }
+      this.db.run("DELETE FROM channel_configs WHERE id = ?", rc.params.id);
       rc.sendNoContent();
     });
 
@@ -116,10 +175,11 @@ export class ChannelsService extends Service {
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const externalGroupId = asString(body.externalGroupId, "externalGroupId", { min: 1, max: 200 });
       const groupId = asString(body.groupId, "groupId", { min: 1, max: 100 });
-      const ch = this.db.get<any>("SELECT id FROM channel_configs WHERE id = ?", rc.params.id);
+      const ch = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", rc.params.id);
       if (!ch) throw new HttpError(404, "CHANNEL_NOT_FOUND", "Channel not found");
       const group = this.db.get<any>("SELECT id FROM group_sessions WHERE id = ?", groupId);
       if (!group) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
+      if (ch.provider === "wechat") await this.registerWechatBinding(ch, externalGroupId);
       this.db.run(
         "INSERT INTO channel_group_bindings (channel_id, external_group_id, group_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(channel_id, external_group_id) DO UPDATE SET group_id = excluded.group_id",
         rc.params.id, externalGroupId, groupId, nowIso(),
@@ -129,8 +189,51 @@ export class ChannelsService extends Service {
 
     http.delete("/api/v1/channels/:channelId/bindings/:externalGroupId", async (rc) => {
       await this.requireAdmin(rc);
+      const ch = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", rc.params.channelId);
+      if (ch?.provider === "wechat") await this.unregisterWechatBinding(ch, rc.params.externalGroupId);
       this.db.run("DELETE FROM channel_group_bindings WHERE channel_id = ? AND external_group_id = ?", rc.params.channelId, rc.params.externalGroupId);
       rc.sendNoContent();
+    });
+
+    // ---- Personal WeChat bridge proxy (the bridge runs on a Windows host with WeChat + WeChatFerry) ----
+    http.get("/api/v1/channels/:id/wechat/status", async (rc) => {
+      await this.requireAdmin(rc);
+      const ch = this.requireWechatChannel(rc.params.id);
+      try {
+        const st = await this.bridgeCall(ch, "GET", "/status", undefined, 15000);
+        rc.sendJson(200, { bridgeReachable: true, loggedIn: !!st.loggedIn, account: st.account || null, wechatRunning: !!st.wechatRunning });
+      } catch (e) {
+        rc.sendJson(200, { bridgeReachable: false, loggedIn: false, account: null, error: String((e as Error)?.message || e) });
+      }
+    });
+
+    http.get("/api/v1/channels/:id/wechat/qrcode", async (rc) => {
+      await this.requireAdmin(rc);
+      const ch = this.requireWechatChannel(rc.params.id);
+      try {
+        const q = await this.bridgeCall(ch, "GET", "/qrcode", undefined, 30000);
+        rc.sendJson(200, { bridgeReachable: true, loggedIn: !!q.loggedIn, account: q.account || null, qrDataUrl: q.qrDataUrl || "", capturedAt: q.capturedAt || null });
+      } catch (e) {
+        rc.sendJson(200, { bridgeReachable: false, loggedIn: false, account: null, qrDataUrl: "", error: String((e as Error)?.message || e) });
+      }
+    });
+
+    http.post("/api/v1/channels/:id/wechat/logout", async (rc) => {
+      await this.requireAdmin(rc);
+      const ch = this.requireWechatChannel(rc.params.id);
+      const r = await this.bridgeCall(ch, "POST", "/logout", {}, 15000);
+      rc.sendJson(200, { ok: true, ...(isRecord(r) ? r : {}) });
+    });
+
+    http.get("/api/v1/channels/:id/wechat/groups", async (rc) => {
+      await this.requireAdmin(rc);
+      const ch = this.requireWechatChannel(rc.params.id);
+      try {
+        const g = await this.bridgeCall(ch, "GET", "/groups", undefined, 20000);
+        rc.sendJson(200, { bridgeReachable: true, groups: Array.isArray(g.groups) ? g.groups : [] });
+      } catch (e) {
+        rc.sendJson(200, { bridgeReachable: false, groups: [], error: String((e as Error)?.message || e) });
+      }
     });
 
     http.post("/api/v1/channels/:id/webhook", async (rc) => {
@@ -145,7 +248,18 @@ export class ChannelsService extends Service {
       let senderName = "";
       let content = "";
       let externalGroupId = "";
-      if (ch.provider === "wecom") {
+      let trigger: "auto" | "mentioned" | "never" = "auto";
+      if (ch.provider === "wechat") {
+        const body = await rc.readJson().catch(() => null);
+        if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON body required");
+        externalId = String(body.externalId || "").trim();
+        senderName = String(body.senderName || externalId).trim();
+        content = String(body.content || "").trim();
+        externalGroupId = String(body.externalGroupId || "").trim();
+        if (body.trigger === "never") trigger = "never";
+        else if (body.trigger === "auto" || body.atBot === true) trigger = "auto";
+        else trigger = "mentioned";
+      } else if (ch.provider === "wecom") {
         const xml = await readRaw(rc.req);
         content = xmlTag(xml, "Content");
         externalId = xmlTag(xml, "FromUserName");
@@ -200,7 +314,7 @@ export class ChannelsService extends Service {
         this.db.run("UPDATE channel_contacts SET display_name = ?, updated_at = ? WHERE id = ?", senderName, now, contact.id);
         contact.display_name = senderName;
       }
-      const result = groups.submitExternalMessage(String(group.id), { id: String(contact.id), name: String(contact.display_name) }, content, String(ch.id));
+      const result = groups.submitExternalMessage(String(group.id), { id: String(contact.id), name: String(contact.display_name) }, content, String(ch.id), { trigger });
       this.dispatchOutbound(String(group.id), result.message);
       if (ch.provider === "wecom") {
         rc.res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
@@ -219,23 +333,101 @@ export class ChannelsService extends Service {
     return this.ctx.db as SqliteDatabase;
   }
   private requireAdmin(rc: RouteContext): Promise<UserPublic> {
-    return (this.ctx as any).auth.requireAdmin(rc);
+    return ((this.ctx as any).auth as AuthLike).requireAdmin(rc);
+  }
+  private requireChannel(id: string): any {
+    const r = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", id);
+    if (!r) throw new HttpError(404, "CHANNEL_NOT_FOUND", "Channel not found");
+    return r;
+  }
+  private requireWechatChannel(id: string): any {
+    const ch = this.requireChannel(id);
+    if (ch.provider !== "wechat") throw new HttpError(400, "NOT_WECHAT_CHANNEL", "该渠道不是个人微信渠道");
+    return ch;
   }
   private publicChannel(id: string) {
     const r = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", id);
     if (!r) return null;
     return {
       id: r.id, name: r.name, provider: r.provider, enabled: Number(r.enabled) !== 0,
-      tokenSet: !!r.token, config: parseJson(r.config_json), createdAt: r.created_at, updatedAt: r.updated_at,
+      token: r.token, tokenSet: !!r.token, config: parseJson(r.config_json), createdAt: r.created_at, updatedAt: r.updated_at,
       bindings: this.db.all<any>("SELECT external_group_id, group_id, created_at FROM channel_group_bindings WHERE channel_id = ?", r.id).map((b) => ({ externalGroupId: b.external_group_id, groupId: b.group_id, createdAt: b.created_at })),
     };
   }
 
+  private wechatWebhookUrl(ch: any): string {
+    const cfg = parseJson(ch.config_json);
+    const base = String(cfg.webhookUrl || "").trim().replace(/\/+$/, "") || `http://127.0.0.1:${Number(process.env.NEXUS_PORT || 8091)}`;
+    return `${base}/api/v1/channels/${ch.id}/webhook?token=${encodeURIComponent(String(ch.token || ""))}`;
+  }
+
+  private async bridgeCall(ch: any, method: string, path: string, body?: unknown, timeoutMs = 15000): Promise<any> {
+    const cfg = parseJson(ch.config_json);
+    const baseUrl = String(cfg.bridgeUrl || "").trim().replace(/\/+$/, "");
+    if (!baseUrl) throw new HttpError(400, "BRIDGE_NOT_CONFIGURED", "未配置微信桥接地址 bridgeUrl");
+    const token = String(cfg.bridgeToken || "").trim();
+    let res: Response;
+    try {
+      res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      throw new HttpError(502, "BRIDGE_UNREACHABLE", `无法连接微信桥接：${String((e as Error)?.message || e).slice(0, 160)}`);
+    }
+    const text = await res.text();
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+    if (!res.ok) throw new HttpError(502, "BRIDGE_ERROR", `微信桥接返回错误 ${res.status}: ${String(data?.error || data?.message || text).slice(0, 200)}`);
+    return data;
+  }
+
+  private async registerWechatBinding(ch: any, externalGroupId: string): Promise<void> {
+    if (ch.provider !== "wechat") return;
+    await this.bridgeCall(ch, "POST", "/bindings", { externalGroupId, channelId: ch.id, webhookUrl: this.wechatWebhookUrl(ch) });
+  }
+
+  private async unregisterWechatBinding(ch: any, externalGroupId: string): Promise<void> {
+    if (ch.provider !== "wechat") return;
+    try { await this.bridgeCall(ch, "POST", "/unbind", { externalGroupId, channelId: ch.id }, 8000); } catch { /* bridge offline: best effort */ }
+  }
+
+  private forwardToWechat(ch: any, externalGroupId: string, groupId: string, message: any): void {
+    if (!message || message.senderType !== "agent" || message.status !== "done") return;
+    const key = `${ch.id}:${externalGroupId}:${message.id}`;
+    if (this.wechatForwarded.has(key)) return;
+    const blocks = Array.isArray(message.content) ? message.content : [];
+    const raw = blocks.filter((b: any) => b && b.type === "text").map((b: any) => String(b.text || "")).join("\n").trim();
+    if (!raw) return;
+    const plain = markdownToPlainText(raw);
+    if (!plain) return;
+    this.wechatForwarded.add(key);
+    if (this.wechatForwarded.size > 5000) this.wechatForwarded.clear();
+    const agentCount = Number(this.db.get<any>("SELECT COUNT(*) AS c FROM group_members WHERE group_id = ? AND member_type = 'agent'", groupId)?.c || 0);
+    const prefix = agentCount > 1 ? `[${message.senderName || message.agentId || "智能体"}] ` : "";
+    const chunks = splitTextChunks(plain, 1500);
+    void (async () => {
+      for (let i = 0; i < chunks.length; i++) {
+        try {
+          await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text: (i === 0 ? prefix : "") + chunks[i] }, 20000);
+        } catch {
+          break; // bridge offline or WeChat send failed: best effort
+        }
+      }
+    })();
+  }
+
   private dispatchOutbound(groupId: string, message: any): void {
-    const bindings = this.db.all<any>("SELECT b.channel_id FROM channel_group_bindings b WHERE b.group_id = ?", groupId);
+    const bindings = this.db.all<any>("SELECT * FROM channel_group_bindings WHERE group_id = ?", groupId);
     for (const b of bindings) {
       const ch = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ? AND enabled = 1", b.channel_id);
       if (!ch) continue;
+      if (ch.provider === "wechat") {
+        this.forwardToWechat(ch, String(b.external_group_id), groupId, message);
+        continue;
+      }
       const cfg = parseJson(ch.config_json);
       const callbackUrl = typeof cfg.callbackUrl === "string" ? cfg.callbackUrl.trim() : "";
       if (!callbackUrl) continue;

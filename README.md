@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.37-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.38-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,13 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.38 — 2026-12-26
+- 渠道设置新增「个人微信」类型：扫码登录、登录状态与退出登录、从微信群列表选择并绑定到 Nexus 群聊。
+- 微信群 → Nexus 群聊：微信消息作为渠道联系人出现在 Nexus 群；原生 @ 登录微信号触发群聊模式下的所有智能体，纯文本 `@智能体名` 只触发该智能体，其他消息只记录不回复；图片/语音/文件等记录为占位文字不触发。
+- Nexus → 微信群：只转发智能体已完成的文字回复（去掉 Markdown 标记；群内多个智能体时加 `[智能体名] ` 前缀；超过约 1500 字拆成多条）；人类消息、错误提示和文件不转发。
+- 渠道设置完善：启用/停用、编辑名称和配置、解除绑定、复制 Webhook 地址；个人微信渠道自动生成 Webhook Token。
+- 本机新增微信桥接进程（`tools/wechat-bridge/`，WeChatFerry + 微信 3.9.12.51），本机和 8 号共用；详见该目录 README。
 
 ### v1.7.37 — 2026-12-26
 - 修复实时通话中本地语音识别/合成工作进程退出时网关整体崩溃的问题：现在只让当前这一次请求失败，停掉失效的工作进程，下一次请求自动重新启动。

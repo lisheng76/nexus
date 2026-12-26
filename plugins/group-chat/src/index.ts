@@ -146,7 +146,19 @@ export class GroupChatService extends Service {
     return this.activeRuns.has(groupId);
   }
 
-  submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string): { message: any; queued: boolean; runId?: string } {
+  private mentionedAgentsFor(groupId: string, text: string, actorUserId?: string): any[] {
+    const members = this.db.all<any>("SELECT * FROM group_members WHERE group_id = ? AND member_type = 'agent' ORDER BY order_index ASC, added_at ASC", groupId).map(rowToMember);
+    const aliasRows = actorUserId ? this.db.all<any>("SELECT agent_id, alias FROM user_agent_settings WHERE user_id = ? AND alias != ''", actorUserId) : [];
+    const aliasByAgent = new Map(aliasRows.map((r: any) => [String(r.agent_id), String(r.alias)]));
+    return members.filter((m: any) => isAgentMentioned(text, m, this.agents.getAgent(m.id), aliasByAgent.get(String(m.id))));
+  }
+
+  /**
+   * Append a message from an external channel (e.g. WeChat) as a channel_contact member.
+   * trigger: "auto" runs the group as usual (no @mention → all agents per mode), "mentioned" only runs
+   * when the text @mentions a group agent (otherwise the message is only recorded), "never" only records.
+   */
+  submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string, options?: { trigger?: "auto" | "mentioned" | "never" }): { message: any; queued: boolean; runId?: string } {
     const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", groupId);
     if (!groupRow) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
     // Ensure the channel contact is a group member so it appears in the member list.
@@ -158,9 +170,11 @@ export class GroupChatService extends Service {
         groupId, contact.id, contact.name, JSON.stringify({ channelId: channelId || null }), order, nowIso(),
       );
     }
+    const triggerMode = options?.trigger || "auto";
+    const recordOnly = triggerMode === "never" || (triggerMode === "mentioned" && !this.mentionedAgentsFor(groupId, text, String(groupRow.owner_user_id)).length);
     const msgId = newId("gmsg");
     const now = nowIso();
-    const running = this.activeRuns.has(groupId);
+    const running = recordOnly ? false : this.activeRuns.has(groupId);
     const blocks: Block[] = [{ type: "text", text }];
     this.db.run(
       "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'channel_contact', ?, ?, ?, ?, ?)",
@@ -169,6 +183,7 @@ export class GroupChatService extends Service {
     this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", now, groupId);
     const message = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
     this.emitGroupEvent(groupId, "message", { message });
+    if (recordOnly) return { message, queued: false };
     if (running) return { message, queued: true };
     const runId = newId("grun");
     const controller = new AbortController();

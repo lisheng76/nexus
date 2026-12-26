@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import type { ApiErrorBody, UserPublic, Role } from "@nexus/contracts";
 
-export const NEXUS_VERSION = "1.7.37";
+export const NEXUS_VERSION = "1.7.38";
 
 export class HttpError extends Error {
   readonly status: number;
