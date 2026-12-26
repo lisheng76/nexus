@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.39] - 2026-12-26
+
+### Fixed
+- WeChat QR login image in channel settings was clipped on the right/bottom on displays with DPI scaling (e.g. 150%): the bridge's login-window capture is now DPI-aware and captures the full window in physical pixels (420×570 at 150% instead of a clipped 280×380).
+
 ## [1.7.38] - 2026-12-26
 
 ### Added
@@ -595,6 +600,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.39]: https://github.com/lisheng76/nexus/releases/tag/v1.7.39
 [1.7.38]: https://github.com/lisheng76/nexus/releases/tag/v1.7.38
 [1.7.37]: https://github.com/lisheng76/nexus/releases/tag/v1.7.37
 [1.7.36]: https://github.com/lisheng76/nexus/releases/tag/v1.7.36

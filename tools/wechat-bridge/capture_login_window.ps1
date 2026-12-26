@@ -16,7 +16,15 @@ public class WxLoginCap {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
   public struct RECT { public int L, T, R, B; }
+  public static void MakeDpiAware() {
+    // Capture in physical pixels; otherwise the window rect is virtualized (e.g. 125% scaling)
+    // while PrintWindow draws physical pixels, clipping the right/bottom of the login window.
+    try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { }
+    try { SetProcessDPIAware(); } catch { }
+  }
   public static IntPtr Find() {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -32,6 +40,7 @@ public class WxLoginCap {
 }
 "@
 
+[WxLoginCap]::MakeDpiAware()
 $h = [WxLoginCap]::Find()
 if ($h -eq [IntPtr]::Zero) { Write-Output "NOWINDOW"; exit 2 }
 $r = New-Object WxLoginCap+RECT

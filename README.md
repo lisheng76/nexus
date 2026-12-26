@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.38-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.39-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.39 — 2026-12-26
+- 修复个人微信渠道登录二维码在屏幕缩放（如 150%）下右侧和底部被裁切的问题：截图改为 DPI 感知，按物理像素完整截取微信登录窗口。
 
 ### v1.7.38 — 2026-12-26
 - 渠道设置新增「个人微信」类型：扫码登录、登录状态与退出登录、从微信群列表选择并绑定到 Nexus 群聊。
