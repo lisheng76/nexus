@@ -1,9 +1,8 @@
 ﻿#!/usr/bin/env python3
-"""Nexus personal-WeChat bridge (Windows + WeChatFerry).
+"""Nexus personal-WeChat bridge (wechat-cli native tablet protocol).
 
-Runs on the Windows host that has WeChat 3.9.12.51 installed. The WeChat account logs in by
-scanning the QR code shown in the Nexus channel settings page (the bridge captures the WeChat
-login window and returns it as a PNG data URL).
+Backend: kevmo314/wechat-cli (Go) with the `tablet` profile: a personal WeChat account logs in by
+scanning a QR code (Android tablet / iPad protocol, no PC WeChat client or hook required).
 
 HTTP API (token via Authorization: Bearer <token> or X-Bridge-Token):
   GET  /health
@@ -32,8 +31,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-WECHAT_EXE_DEFAULT = r"C:\Program Files (x86)\Tencent\WeChat\WeChat.exe"
-PLACEHOLDER_TYPES = {3: "[图片]", 34: "[语音]", 43: "[视频]", 47: "[表情]", 49: "[文件或分享]", 37: "[好友申请]"}
+PLACEHOLDER_TYPES = {3: "[图片]", 34: "[语音]", 43: "[视频]", 47: "[表情]", 49: "[文件或分享]", 10000: "[系统消息]", 10002: "[撤回消息]"}
+CREATE_NO_WINDOW = 0x08000000
 
 
 class ApiError(Exception):
@@ -47,20 +46,28 @@ class Bridge:
     def __init__(self, args):
         self.args = args
         self.port = args.port
-        self.sdk_port = args.sdk_port
-        self.capture_script = Path(args.capture_script)
+        self.cli = Path(args.wechat_cli)
+        self.config_dir = Path(args.config_dir)
+        self.profile = args.profile
         self.state_path = Path(args.state_file)
         self.log_path = Path(args.log_file) if args.log_file else None
         self.token = self._load_or_create_token(Path(args.token_file))
         self.state = self._load_state()
         self.lock = threading.RLock()
-        self.wcf = None
-        self.self_wxid = ""
+        self.qr_path = self.state_path.parent / "login-qr.png"
+        self.login_proc = None
+        self.login_started = 0.0
+        self.reader_proc = None
+        self.reader_lock = threading.Lock()
+        self.directory = {"self": "", "contacts": []}
+        self.directory_at = 0.0
+        self.contacts_by_id = {}
+        self.self_username = ""
         self.self_name = ""
-        self.members_cache = {}
-        self.init_error = ""
-        self._recv_stop = threading.Event()
-        threading.Thread(target=self._init_wcf, daemon=True).start()
+        self.last_error = ""
+        self.recent_sends = []
+        self._stop = threading.Event()
+        threading.Thread(target=self._monitor, daemon=True).start()
 
     # ---------- persistence ----------
     def _log(self, message):
@@ -104,224 +111,198 @@ class Bridge:
         tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.state_path)
 
-    # ---------- WeChat / WeChatFerry ----------
-    def _wechat_exe(self):
-        try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Tencent\WeChat") as key:
-                path, _ = winreg.QueryValueEx(key, "InstallPath")
-                if path:
-                    return str(Path(path) / "WeChat.exe")
-        except Exception:
-            pass
-        return WECHAT_EXE_DEFAULT
+    # ---------- wechat-cli helpers ----------
+    def _cli(self, args, timeout=30, input_text=None):
+        cmd = [str(self.cli), "--config-dir", str(self.config_dir), "--backend", "native", "--profile", self.profile, *args]
+        return subprocess.run(cmd, input=input_text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=CREATE_NO_WINDOW)
 
-    def _ensure_registry(self):
+    def _status_raw(self):
         try:
-            import winreg
-            exe = Path(WECHAT_EXE_DEFAULT)
-            if not exe.exists():
-                return
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Tencent\WeChat") as key:
+            r = self._cli(["status"], timeout=10)
+        except Exception as e:
+            self.last_error = repr(e)
+            return {"logged_in": False}
+        for line in (r.stdout or "").splitlines():
+            line = line.strip()
+            if line.startswith("{"):
                 try:
-                    winreg.QueryValueEx(key, "InstallPath")
-                except FileNotFoundError:
-                    winreg.SetValueEx(key, "InstallPath", 0, winreg.REG_SZ, str(exe.parent))
-        except Exception:
-            pass
+                    return json.loads(line)
+                except Exception:
+                    pass
+        if r.returncode != 0:
+            self.last_error = (r.stderr or r.stdout or "").strip()[:300]
+        return {"logged_in": False}
 
-    def _wechat_running(self):
-        try:
-            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq WeChat.exe", "/NH"], capture_output=True, text=True, timeout=10)
-            return "WeChat.exe" in (out.stdout or "")
-        except Exception:
-            return False
-
-    def _ensure_wechat_running(self):
-        self._ensure_registry()
-        if self._wechat_running():
+    def _load_directory(self, force=False):
+        if not force and time.time() - self.directory_at < 60 and self.contacts_by_id:
             return
-        exe = self._wechat_exe()
-        if not Path(exe).exists():
-            raise RuntimeError(f"WeChat.exe not found: {exe}")
-        self._log(f"starting WeChat: {exe}")
-        subprocess.Popen([exe], close_fds=True)
-        for _ in range(40):
-            time.sleep(0.5)
-            if self._wechat_running():
-                break
-        time.sleep(5)  # let the login window come up before injecting
-
-    def _init_wcf(self):
         try:
-            self._ensure_wechat_running()
-            from wcferry import Wcf  # imported lazily so /health works during startup
-            self.wcf = Wcf(block=False, debug=False, port=self.sdk_port)
-            self.init_error = ""
-            self._log("wcferry initialized")
+            r = self._cli(["directory"], timeout=40)
+            data = None
+            for line in (r.stdout or "").splitlines():
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        data = json.loads(line)
+                        break
+                    except Exception:
+                        pass
+            if not isinstance(data, dict):
+                self.last_error = (r.stderr or "").strip()[:300]
+                return
+            contacts = data.get("contacts") if isinstance(data.get("contacts"), list) else []
+            by_id = {}
+            for c in contacts:
+                if isinstance(c, dict) and c.get("username"):
+                    by_id[str(c["username"])] = c
+            self.directory = {"self": str(data.get("self") or ""), "contacts": contacts}
+            self.contacts_by_id = by_id
+            self.directory_at = time.time()
+            self.self_username = str(data.get("self") or "")
+            me = by_id.get(self.self_username) or {}
+            self.self_name = str(me.get("remark") or me.get("nickname") or self.self_name or "")
+        except Exception as e:
+            self.last_error = repr(e)
+            self._log(f"directory load failed: {e!r}")
+
+    # ---------- login / QR ----------
+    def _kill_login(self):
+        proc = self.login_proc
+        self.login_proc = None
+        if proc and proc.poll() is None:
             try:
-                self._start_receiver()
-            except Exception as e:
-                self._log(f"start receiver failed: {e!r}")
-            self._refresh_self()
-        except BaseException as e:  # noqa: BLE001 - keep the HTTP server alive and report the error
-            self.init_error = repr(e)
-            self._log(f"wcferry init failed: {e!r}")
-
-    def _start_receiver(self):
-        """Enable message delivery and read pushed messages ourselves.
-
-        wcferry's enable_recv_msg dials the push port immediately, but the WeChat-side listener
-        binds that port a moment later, so the dial can fail and the receive thread dies. Retry.
-        """
-        from wcferry import wcf_pb2
-        req = wcf_pb2.Request()
-        req.func = wcf_pb2.FUNC_ENABLE_RECV_TXT
-        req.flag = False
-        with self.lock:
-            rsp = self.wcf._send_request(req)
-        # status 0 = enabled now, 1 = already listening from an earlier session; both are fine.
-        if rsp.status not in (0, 1):
-            self._log(f"enable receive returned status {rsp.status}")
-        stop_event = threading.Event()
-        self._recv_stop = stop_event
-        threading.Thread(target=self._recv_loop, args=(stop_event,), daemon=True).start()
-
-    def _recv_loop(self, stop_event):
-        import pynng
-        from wcferry import wcf_pb2
-        from wcferry.wxmsg import WxMsg
-        url = f"tcp://127.0.0.1:{self.sdk_port + 1}"
-        rsp = wcf_pb2.Response()
-        while not stop_event.is_set():
-            sock = pynng.Pair1()
-            try:
-                sock.send_timeout = 5000
-                sock.dial(url, block=True)
-                self._log("message receiver connected")
-                while not stop_event.is_set():
-                    data = sock.recv_msg().bytes
-                    rsp.ParseFromString(data)
-                    self._on_message(WxMsg(rsp.wxmsg))
-            except Exception as e:
-                if not stop_event.is_set():
-                    self._log(f"receiver retry: {e!r}")
-                    time.sleep(1)
-            finally:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
                 try:
-                    sock.close()
+                    proc.kill()
                 except Exception:
                     pass
 
-    def _rpc(self, fn, *args):
-        with self.lock:
-            if self.wcf is None:
-                raise ApiError(503, "微信桥接尚未就绪" + (f"：{self.init_error}" if self.init_error else ""))
-            return fn(*args)
-
-    def _refresh_self(self):
-        with self.lock:
-            if self.wcf is None:
-                return False
-            try:
-                if not self.wcf.is_login():
-                    return False
-                self.self_wxid = self.wcf.get_self_wxid() or ""
-                info = self.wcf.get_user_info() or {}
-                self.self_name = str(info.get("name") or self.self_name or "")
-                return True
-            except Exception as e:
-                self.init_error = repr(e)
-                return False
-
-    def status(self):
-        logged_in = False
-        account = None
+    def _start_login(self):
+        self._kill_login()
         try:
-            if self.wcf is not None:
-                logged_in = bool(self._rpc(self.wcf.is_login))
-                if logged_in:
-                    self._refresh_self()
-                    account = {"wxid": self.self_wxid, "name": self.self_name}
-        except Exception as e:
-            self.init_error = repr(e)
-        return {"loggedIn": logged_in, "account": account, "wechatRunning": self._wechat_running(), "bridgeError": self.init_error or None}
-
-    def _capture_login_window(self):
-        out = self.state_path.parent / "login-window.png"
-        try:
-            if out.exists():
-                out.unlink()
+            if self.qr_path.exists():
+                self.qr_path.unlink()
         except Exception:
             pass
-        try:
-            subprocess.run(
-                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(self.capture_script), "-OutFile", str(out)],
-                capture_output=True, text=True, timeout=25,
-            )
-        except Exception as e:
-            self._log(f"capture login window failed: {e!r}")
-            return ""
-        if not out.exists():
-            return ""
-        try:
-            data = base64.b64encode(out.read_bytes()).decode("ascii")
-            return "data:image/png;base64," + data
-        except Exception as e:
-            self._log(f"encode login window failed: {e!r}")
-            return ""
+        cmd = [str(self.cli), "--config-dir", str(self.config_dir), "--backend", "native", "--profile", self.profile,
+               "login", "--qr", str(self.qr_path), "--timeout", "8m"]
+        self.login_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+        self.login_started = time.time()
+        self._log("login started, waiting for QR image")
+        for _ in range(100):
+            if self.qr_path.exists() and self.qr_path.stat().st_size > 0:
+                return True
+            if self.login_proc.poll() is not None:
+                return False
+            time.sleep(0.2)
+        return self.qr_path.exists()
 
     def qrcode(self):
         st = self.status()
         if st["loggedIn"]:
             return {"loggedIn": True, "account": st["account"], "qrDataUrl": "", "capturedAt": None}
-        if self.wcf is None:
-            self._init_wcf()
-        if not self._wechat_running():
-            try:
-                self._ensure_wechat_running()
-            except Exception as e:
-                self.init_error = repr(e)
-        data_url = self._capture_login_window()
-        if not data_url:
-            time.sleep(2)
-            data_url = self._capture_login_window()
-        return {"loggedIn": False, "qrDataUrl": data_url, "capturedAt": int(time.time() * 1000) if data_url else None}
+        with self.lock:
+            proc_alive = self.login_proc is not None and self.login_proc.poll() is None
+            qr_ok = self.qr_path.exists() and self.qr_path.stat().st_size > 0
+            qr_age = time.time() - self.qr_path.stat().st_mtime if qr_ok else 1e9
+            if (not proc_alive) or (not qr_ok) or qr_age > 110:
+                self._start_login()
+        data_url = ""
+        captured = None
+        try:
+            if self.qr_path.exists() and self.qr_path.stat().st_size > 0:
+                data_url = "data:image/png;base64," + base64.b64encode(self.qr_path.read_bytes()).decode("ascii")
+                captured = int(self.qr_path.stat().st_mtime * 1000)
+        except Exception as e:
+            self._log(f"read QR image failed: {e!r}")
+        return {"loggedIn": False, "qrDataUrl": data_url, "capturedAt": captured}
 
+    def logout(self):
+        with self.lock:
+            self._kill_login()
+        self._stop_reader()
+        try:
+            r = self._cli(["logout"], timeout=20)
+            self._log(f"logout rc={r.returncode} {(r.stdout or '').strip()[:120]}")
+        except Exception as e:
+            self._log(f"logout failed: {e!r}")
+        try:
+            if self.qr_path.exists():
+                self.qr_path.unlink()
+        except Exception:
+            pass
+        self.directory = {"self": "", "contacts": []}
+        self.contacts_by_id = {}
+        self.directory_at = 0
+        self.self_name = ""
+        self.self_username = ""
+        self.last_error = ""
+
+    def status(self):
+        raw = self._status_raw()
+        logged_in = bool(raw.get("logged_in"))
+        account = None
+        if logged_in:
+            if not self.contacts_by_id:
+                self._load_directory()
+            username = str(raw.get("username") or self.self_username or "")
+            account = {"wxid": username, "name": self.self_name or username}
+        with self.lock:
+            login_running = self.login_proc is not None and self.login_proc.poll() is None
+        return {"loggedIn": logged_in, "account": account, "wechatRunning": logged_in or login_running, "bridgeError": self.last_error or None}
+
+    # ---------- groups ----------
     def groups(self):
         if not self.status()["loggedIn"]:
             raise ApiError(409, "微信未登录")
-        with self.lock:
-            rows = None
-            for sql in (
-                "SELECT UserName, NickName, Remark FROM Contact WHERE UserName LIKE '%@chatroom'",
-                "SELECT UserName, NickName FROM Contact WHERE UserName LIKE '%@chatroom'",
-            ):
-                try:
-                    rows = self.wcf.query_sql("MicroMsg.db", sql)
-                    break
-                except Exception:
-                    rows = None
-            if rows is None:
-                contacts = self.wcf.get_contacts() or []
-                rows = [{"UserName": c.get("wxid", ""), "NickName": c.get("name", ""), "Remark": c.get("remark", "")} for c in contacts if str(c.get("wxid", "")).endswith("@chatroom")]
+        self._load_directory(force=True)
         out = []
-        for r in rows or []:
-            wid = str(r.get("UserName") or "")
-            if not wid:
+        for c in self.directory.get("contacts") or []:
+            wid = str(c.get("username") or "")
+            if not wid.endswith("@chatroom"):
                 continue
-            name = str(r.get("Remark") or r.get("NickName") or wid)
+            name = str(c.get("remark") or c.get("nickname") or wid)
             out.append({"id": wid, "name": name})
         out.sort(key=lambda g: g["name"])
         return out
 
-    def send(self, group_id, text):
+    def send(self, group_id, text, channel_id=""):
         if not group_id or not text:
             raise ApiError(400, "groupId and text are required")
         if not self.status()["loggedIn"]:
             raise ApiError(409, "微信未登录")
-        ret = self._rpc(self.wcf.send_text, text, group_id)
-        return ret == 0
+        target = group_id
+        if not group_id.endswith("@chatroom"):
+            # "direct" binding: reply to the WeChat private conversation (filehelper / friend) that last wrote.
+            with self.lock:
+                peers = self.state.get("direct_peer") or {}
+                if channel_id and peers.get(channel_id):
+                    target = str(peers[channel_id])
+                elif peers:
+                    target = str(list(peers.values())[-1])
+                else:
+                    raise ApiError(409, "还没有微信私聊会话：请先在微信里（如文件传输助手）发一条消息")
+        with self.lock:
+            self.recent_sends.append({"peer": target, "text": text, "ts": time.time()})
+            self.recent_sends = [r for r in self.recent_sends if time.time() - r["ts"] < 120]
+        try:
+            r = self._cli(["send", "--to", target, "--stdin"], timeout=30, input_text=text)
+        except Exception as e:
+            raise ApiError(502, f"发送失败：{e!r}")
+        if r.returncode != 0:
+            raise ApiError(502, f"发送失败：{(r.stderr or r.stdout or '').strip()[:200]}")
+        return True
+
+    def _is_echo(self, peer, text):
+        now = time.time()
+        with self.lock:
+            for i, r in enumerate(self.recent_sends):
+                if r["peer"] == peer and r["text"] == text and now - r["ts"] < 120:
+                    self.recent_sends.pop(i)
+                    return True
+        return False
 
     # ---------- bindings ----------
     def add_binding(self, external_group_id, channel_id, webhook_url):
@@ -345,77 +326,142 @@ class Bridge:
                 self._save_state()
 
     # ---------- inbound ----------
-    def _on_message(self, msg):
-        try:
-            if msg.from_self() or not msg.from_group():
-                return
-            threading.Thread(target=self._handle_message, args=(msg,), daemon=True).start()
-        except Exception as e:
-            self._log(f"on_message error: {e!r}")
+    def _stop_reader(self):
+        proc = self.reader_proc
+        self.reader_proc = None
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
-    def _member_name(self, room, wxid):
+    def _start_reader(self):
+        with self.reader_lock:
+            if self.reader_proc is not None and self.reader_proc.poll() is None:
+                return
+            # Drain anything already pending (e.g. messages from before login) so only new messages are forwarded.
+            try:
+                self._cli(["read"], timeout=90)
+            except Exception as e:
+                self._log(f"baseline read failed: {e!r}")
+            cmd = [str(self.cli), "--config-dir", str(self.config_dir), "--backend", "native", "--profile", self.profile, "read", "--follow", "--json"]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW)
+            self.reader_proc = proc
+            self._log(f"reader started pid={proc.pid}")
+            threading.Thread(target=self._reader_stdout, args=(proc,), daemon=True).start()
+            threading.Thread(target=self._reader_stderr, args=(proc,), daemon=True).start()
+
+    def _reader_stderr(self, proc):
+        try:
+            for line in proc.stderr or []:
+                line = line.strip()
+                if line:
+                    self._log(f"reader stderr: {line[:200]}")
+        except Exception:
+            pass
+
+    def _reader_stdout(self, proc):
+        try:
+            for line in proc.stdout or []:
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    continue
+                threading.Thread(target=self._handle_message, args=(msg,), daemon=True).start()
+        except Exception as e:
+            self._log(f"reader stdout error: {e!r}")
+        finally:
+            rc = proc.poll()
+            self._log(f"reader exited rc={rc}")
+
+    def _sender_name(self, room, wxid):
         if not wxid:
             return ""
-        now = time.time()
-        cached = self.members_cache.get(room)
-        if not cached or now - cached[0] > 60:
-            try:
-                members = self._rpc(self.wcf.get_chatroom_members, room) or {}
-                cached = (now, members)
-                self.members_cache[room] = cached
-            except Exception as e:
-                self._log(f"get_chatroom_members failed: {e!r}")
-                cached = cached or (now, {})
-        name = (cached[1] or {}).get(wxid) or ""
-        if not name:
-            try:
-                safe = wxid.replace("'", "''")
-                rows = self._rpc(self.wcf.query_sql, "MicroMsg.db", f"SELECT NickName, Remark FROM Contact WHERE UserName = '{safe}'")
-                if rows:
-                    name = str(rows[0].get("Remark") or rows[0].get("NickName") or "")
-            except Exception:
-                pass
-        return name
+        room_contact = self.contacts_by_id.get(room) or {}
+        members = room_contact.get("members") if isinstance(room_contact.get("members"), dict) else {}
+        if members.get(wxid):
+            return str(members[wxid])
+        c = self.contacts_by_id.get(wxid) or {}
+        return str(c.get("remark") or c.get("nickname") or "")
 
-    def _handle_message(self, msg):
+    def _handle_message(self, m):
         try:
-            room = str(msg.roomid or "")
+            peer = str(m.get("peer") or "")
+            outgoing = bool(m.get("outgoing"))
+            is_group = peer.endswith("@chatroom")
             with self.lock:
-                targets = dict((self.state.get("bindings") or {}).get(room) or {})
+                bindings = self.state.get("bindings") or {}
+                targets = dict(bindings.get(peer) or {}) if is_group else dict(bindings.get("direct") or {})
             if not targets:
                 return
-            sender = str(msg.sender or "")
-            name = self._member_name(room, sender) or sender
-            mtype = int(msg.type or 0)
-            if mtype != 1:
-                payload = {
-                    "externalId": sender, "senderName": name,
-                    "content": PLACEHOLDER_TYPES.get(mtype, f"[消息类型{mtype}]"),
-                    "externalGroupId": room, "atBot": False, "trigger": "never",
-                }
-            else:
-                text = str(msg.content or "")
-                prefix = re.match(r"^([^\s:]{2,64}):\n", text)
-                if prefix and (prefix.group(1) == sender or prefix.group(1).endswith("@chatroom")):
-                    text = text[prefix.end():]
-                at_bot = False
-                if self.self_wxid:
-                    try:
-                        at_bot = bool(msg.is_at(self.self_wxid))
-                    except Exception:
-                        at_bot = False
-                if at_bot:
-                    if self.self_name:
-                        text = re.sub("@" + re.escape(self.self_name) + r"[\s\u2005]*", "", text, count=1)
-                    else:
-                        text = re.sub(r"^@\S+[\s\u2005]+", "", text, count=1)
-                text = text.strip()
-                if not text:
+            if not self.contacts_by_id:
+                self._load_directory()
+            mtype = int(m.get("type") or 0)
+            if is_group:
+                if outgoing:
                     return
-                payload = {
-                    "externalId": sender, "senderName": name, "content": text,
-                    "externalGroupId": room, "atBot": at_bot, "trigger": "auto" if at_bot else "mentioned",
-                }
+                external_group = peer
+                sender = str(m.get("sender") or m.get("from") or "")
+                name = self._sender_name(peer, sender) or sender
+                if mtype != 1:
+                    payload = {
+                        "externalId": sender, "senderName": name,
+                        "content": PLACEHOLDER_TYPES.get(mtype, f"[消息类型{mtype}]"),
+                        "externalGroupId": external_group, "atBot": False, "trigger": "never",
+                    }
+                else:
+                    text = str(m.get("text") or "")
+                    at_bot = False
+                    if self.self_name and ("@" + self.self_name) in text:
+                        at_bot = True
+                        text = re.sub("@" + re.escape(self.self_name) + r"[\s\u2005]*", "", text, count=1)
+                    text = text.strip()
+                    if not text:
+                        return
+                    payload = {
+                        "externalId": sender, "senderName": name, "content": text,
+                        "externalGroupId": external_group, "atBot": at_bot, "trigger": "auto" if at_bot else "mentioned",
+                    }
+            else:
+                # Private chat (filehelper or a friend) routed by the "direct" binding into the Nexus group.
+                external_group = "direct"
+                if outgoing:
+                    text = str(m.get("text") or "")
+                    if self._is_echo(peer, text):
+                        return
+                    sender = self.self_username
+                    name = self.self_name or "我"
+                else:
+                    sender = str(m.get("sender") or m.get("from") or peer)
+                    name = self._sender_name(peer, sender) or sender
+                if peer == "filehelper":
+                    name = "文件传输助手"
+                if mtype != 1:
+                    payload = {
+                        "externalId": sender, "senderName": name,
+                        "content": PLACEHOLDER_TYPES.get(mtype, f"[消息类型{mtype}]"),
+                        "externalGroupId": external_group, "atBot": False, "trigger": "never",
+                    }
+                else:
+                    text = str(m.get("text") or "").strip()
+                    if not text:
+                        return
+                    payload = {
+                        "externalId": sender, "senderName": name, "content": text,
+                        "externalGroupId": external_group, "atBot": True, "trigger": "auto",
+                    }
+                with self.lock:
+                    dp = self.state.setdefault("direct_peer", {})
+                    for cid in targets:
+                        dp[str(cid)] = peer
+                    self._save_state()
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             for channel_id, webhook_url in targets.items():
                 try:
@@ -427,42 +473,30 @@ class Bridge:
         except Exception as e:
             self._log(f"handle_message error: {e!r}")
 
-    # ---------- logout / restart ----------
-    def logout(self):
-        threading.Thread(target=self._do_logout, daemon=True).start()
-
-    def _do_logout(self):
-        time.sleep(0.3)
-        self._recv_stop.set()
-        with self.lock:
-            self.wcf = None
-            self.self_wxid = ""
-            self.self_name = ""
-            self.members_cache.clear()
-        try:
-            subprocess.run(["taskkill", "/IM", "WeChat.exe", "/F"], capture_output=True, timeout=10)
-            subprocess.run(["taskkill", "/IM", "WeChatAppEx.exe", "/F"], capture_output=True, timeout=10)
-        except Exception:
-            pass
-        # Forget the saved login so the next launch shows the QR login screen again.
-        try:
-            docs = Path(os.path.expanduser("~")) / "Documents" / "WeChat Files"
-            cfg = docs / "All Users" / "config" / "config.data"
-            if cfg.exists():
-                cfg.unlink()
-            if docs.exists():
-                stamp = str(int(time.time()))
-                for d in docs.iterdir():
-                    if d.is_dir() and d.name.startswith("wxid_") and ".bak" not in d.name:
-                        try:
-                            d.rename(d.with_name(d.name + ".bak" + stamp))
-                        except Exception:
-                            pass
-        except Exception as e:
-            self._log(f"clear login data failed: {e!r}")
-        time.sleep(1)
-        self._log("logout: restarting WeChat for a fresh QR login")
-        self._init_wcf()
+    # ---------- background monitor ----------
+    def _monitor(self):
+        while not self._stop.is_set():
+            try:
+                raw = self._status_raw()
+                logged_in = bool(raw.get("logged_in"))
+                if logged_in:
+                    if self.reader_proc is None or self.reader_proc.poll() is not None:
+                        if not self.contacts_by_id:
+                            self._load_directory()
+                        self._start_reader()
+                    elif time.time() - self.directory_at > 60:
+                        self._load_directory()
+                else:
+                    if self.reader_proc is not None:
+                        self._stop_reader()
+                    with self.lock:
+                        if self.login_proc is not None and self.login_proc.poll() is not None:
+                            # login finished: if it succeeded the next loop sees logged_in; clear stale QR otherwise
+                            if not (self.qr_path.exists() and time.time() - self.qr_path.stat().st_mtime < 110):
+                                self.login_proc = None
+            except Exception as e:
+                self._log(f"monitor error: {e!r}")
+            self._stop.wait(2)
 
 
 def make_handler(bridge):
@@ -531,7 +565,7 @@ def make_handler(bridge):
                     return self._send(200, {"groups": bridge.groups()})
                 if method == "POST" and path == "/send":
                     b = self._body()
-                    return self._send(200, {"ok": bridge.send(str(b.get("groupId") or ""), str(b.get("text") or ""))})
+                    return self._send(200, {"ok": bridge.send(str(b.get("groupId") or ""), str(b.get("text") or ""), str(b.get("channelId") or ""))})
                 if method == "POST" and path == "/bindings":
                     b = self._body()
                     bridge.add_binding(str(b.get("externalGroupId") or ""), str(b.get("channelId") or ""), str(b.get("webhookUrl") or ""))
@@ -562,16 +596,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=18090)
-    ap.add_argument("--sdk-port", type=int, default=19086)
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--state-file", required=True)
-    ap.add_argument("--capture-script", required=True)
-    ap.add_argument("--guard-script", default="")
+    ap.add_argument("--wechat-cli", required=True)
+    ap.add_argument("--config-dir", required=True)
+    ap.add_argument("--profile", default="tablet")
     ap.add_argument("--log-file", default="")
     args = ap.parse_args()
     bridge = Bridge(args)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(bridge))
-    bridge._log(f"listening on {args.host}:{args.port}")
+    bridge._log(f"listening on {args.host}:{args.port} (wechat-cli: {args.wechat_cli}, profile: {args.profile})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

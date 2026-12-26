@@ -539,6 +539,13 @@ export function ChannelsTab() {
     try { await api(`/api/v1/channels/${ch.id}/bindings`, { method: "POST", body: JSON.stringify(b) }); setMsg("绑定已保存"); await load(); }
     catch (e) { setErr(errMessage(e)); }
   }
+  async function addDirectBinding(ch: any) {
+    const b = bind[ch.id + ":direct"] || { groupId: "" };
+    if (!b.groupId) { setErr("请选择要直接进入的 Nexus 群聊"); return; }
+    setErr(""); setMsg("");
+    try { await api(`/api/v1/channels/${ch.id}/bindings`, { method: "POST", body: JSON.stringify({ externalGroupId: "direct", groupId: b.groupId }) }); setMsg("已直接进入 Nexus 群"); await load(); }
+    catch (e) { setErr(errMessage(e)); }
+  }
   async function removeBinding(ch: any, externalGroupId: string) {
     setErr(""); setMsg("");
     try { await api(`/api/v1/channels/${ch.id}/bindings/${encodeURIComponent(externalGroupId)}`, { method: "DELETE" }); setMsg("已解除绑定"); await load(); }
@@ -651,7 +658,7 @@ export function ChannelsTab() {
                     {" · "}
                     微信：{st.loggedIn ? <b>已登录 {st.account?.name ? `（${st.account.name}）` : ""}</b> : "未登录"}
                   </div>
-                  {st.loggedIn ? (
+                  {st.loggedIn ? (<>
                     <div className="inline-form wrap" style={{ marginTop: 8 }}>
                       <button type="button" className="danger small-btn" onClick={() => void wxLogout(ch)}>退出登录</button>
                       <button type="button" className="small-btn" onClick={() => { groupsLoadedRef.current.add(ch.id); void fetchWxGroups(ch.id); }}>刷新微信群</button>
@@ -666,7 +673,15 @@ export function ChannelsTab() {
                       <button type="button" onClick={() => void addBinding(ch)}>绑定</button>
                       {wg.error && <span className="chat-error small">{wg.error}</span>}
                     </div>
-                  ) : (
+                    <div className="small muted" style={{ marginTop: 8 }}>不选微信群，直接进入 Nexus 群（在微信私聊或文件传输助手里发消息，即进入所选群聊与智能体对话）：</div>
+                    <div className="inline-form wrap" style={{ marginTop: 4 }}>
+                      <select value={bind[ch.id + ":direct"]?.groupId || ""} onChange={(e) => setBind({ ...bind, [ch.id + ":direct"]: { externalGroupId: "direct", groupId: e.target.value } })}>
+                        <option value="">选择要直接进入的 Nexus 群聊</option>
+                        {groups.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
+                      </select>
+                      <button type="button" className="primary" onClick={() => void addDirectBinding(ch)}>直接进入</button>
+                    </div>
+                  </>) : (
                     <div style={{ marginTop: 8 }}>
                       {qr.dataUrl ? (
                         <div style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}>
@@ -700,7 +715,8 @@ export function ChannelsTab() {
                   已绑定：
                   {ch.bindings.map((b: any) => {
                     const gname = groups.find((g) => g.id === b.groupId)?.title || b.groupId;
-                    return <span key={b.externalGroupId} style={{ marginRight: 10 }}>{b.externalGroupId} → {gname} <button type="button" className="small-btn" onClick={() => void removeBinding(ch, b.externalGroupId)}>解绑</button></span>;
+                    const extLabel = b.externalGroupId === "direct" ? "微信私聊（直接进入）" : b.externalGroupId;
+                    return <span key={b.externalGroupId} style={{ marginRight: 10 }}>{extLabel} → {gname} <button type="button" className="small-btn" onClick={() => void removeBinding(ch, b.externalGroupId)}>解绑</button></span>;
                   })}
                 </div>
               )}

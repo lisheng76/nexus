@@ -411,7 +411,7 @@ export class ChannelsService extends Service {
     void (async () => {
       for (let i = 0; i < chunks.length; i++) {
         try {
-          await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text: (i === 0 ? prefix : "") + chunks[i] }, 20000);
+          await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text: (i === 0 ? prefix : "") + chunks[i], channelId: ch.id }, 20000);
         } catch {
           break; // bridge offline or WeChat send failed: best effort
         }

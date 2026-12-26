@@ -17,17 +17,15 @@ try {
 } catch {}
 if ($alive) { exit 0 }
 
-# Make sure WeChat's install path is known to the SDK (HKCU of the task user).
-$wechatKey = "HKCU:\Software\Tencent\WeChat"
-if (-not (Test-Path $wechatKey)) { New-Item -Path $wechatKey -Force | Out-Null }
-if (-not (Get-ItemProperty -Path $wechatKey -Name InstallPath -ErrorAction SilentlyContinue)) {
-  Set-ItemProperty -Path $wechatKey -Name InstallPath -Value "C:\Program Files (x86)\Tencent\WeChat"
-}
-
 $python = Join-Path $dataDir "venv\Scripts\python.exe"
 if (-not (Test-Path $python)) { $python = "python" }
 $script = Join-Path $PSScriptRoot "bridge.py"
-$capture = Join-Path $PSScriptRoot "capture_login_window.ps1"
+$wechatCli = Join-Path $dataDir "wechat-cli\bin\wechat.exe"
+$configDir = Join-Path $dataDir "wechat-cli-state"
+if (-not (Test-Path $wechatCli)) {
+  Add-Content $guardLog "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] wechat-cli binary missing: $wechatCli"
+  exit 1
+}
 $stdout = Join-Path $logDir "wechat-bridge.out.log"
 $stderr = Join-Path $logDir "wechat-bridge.err.log"
 $argsList = @(
@@ -36,8 +34,9 @@ $argsList = @(
   "--port", "$port",
   "--token-file", (Join-Path $dataDir "bridge-token.txt"),
   "--state-file", (Join-Path $dataDir "state.json"),
-  "--capture-script", $capture,
-  "--guard-script", (Join-Path $PSScriptRoot "run-wechat-bridge.ps1"),
+  "--wechat-cli", $wechatCli,
+  "--config-dir", $configDir,
+  "--profile", "tablet",
   "--log-file", (Join-Path $dataDir "bridge.log")
 )
 Start-Process -FilePath $python -ArgumentList $argsList -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr

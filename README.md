@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.39-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.40-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.40 — 2026-12-26
+- 个人微信渠道支持「直接进入 Nexus 群」：无需选择微信群，在微信私聊（文件传输助手或任意好友私聊，包括手机端发出的消息）中发消息即进入所选 Nexus 群，智能体回复发回同一微信会话。
+- 微信桥接从 WeChatFerry/微信 3.9（已被微信服务端判定版本过低）切换为原生平板/iPad 协议（`kevmo314/wechat-cli`），扫码登录、收发群/私聊消息；为 CLI 增加 `directory` 命令输出联系人和群名称。
 
 ### v1.7.39 — 2026-12-26
 - 修复个人微信渠道登录二维码在屏幕缩放（如 150%）下右侧和底部被裁切的问题：截图改为 DPI 感知，按物理像素完整截取微信登录窗口。

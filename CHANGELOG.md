@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.40] - 2026-12-26
+
+### Added
+- Personal WeChat channel can bind directly to a Nexus group chat without selecting a WeChat group ("直接进入 Nexus 群"): private WeChat conversations (文件传输助手 or any friend chat, including messages sent from the user's phone) are routed into the bound Nexus group and agent replies go back to the same WeChat conversation.
+- WeChat bridge switched from WeChatFerry/WeChat 3.9 (rejected by WeChat servers as too old) to the native tablet/iPad protocol via `kevmo314/wechat-cli` (QR login, group/private message sync, send text); `directory` command added to list contacts and group names.
+
 ## [1.7.39] - 2026-12-26
 
 ### Fixed
@@ -600,6 +606,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.40]: https://github.com/lisheng76/nexus/releases/tag/v1.7.40
 [1.7.39]: https://github.com/lisheng76/nexus/releases/tag/v1.7.39
 [1.7.38]: https://github.com/lisheng76/nexus/releases/tag/v1.7.38
 [1.7.37]: https://github.com/lisheng76/nexus/releases/tag/v1.7.37
