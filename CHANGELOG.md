@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.46] - 2026-12-26
+
+### Fixed
+- Prime Agent stuck on "等待智能体响应" in group chats when its model context overflows (e.g. the 32k local `deepseek-v4-pro-4b` model): group shared history is now capped (8k chars, newest first) instead of up to 100k chars, Prime Agent's failed overflow-compaction process is stopped instead of hanging, and Nexus retries once with a fresh native session (clearing the stale overflowing session id).
+
 ## [1.7.45] - 2026-12-26
 
 ### Fixed
@@ -638,6 +643,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.46]: https://github.com/lisheng76/nexus/releases/tag/v1.7.46
 [1.7.45]: https://github.com/lisheng76/nexus/releases/tag/v1.7.45
 [1.7.44]: https://github.com/lisheng76/nexus/releases/tag/v1.7.44
 [1.7.43]: https://github.com/lisheng76/nexus/releases/tag/v1.7.43

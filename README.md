@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.45-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.46-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.46 — 2026-12-26
+- 修复群聊中 Prime Agent 一直显示“等待智能体响应”：其本地 32k 上下文模型（deepseek-v4-pro-4b）被群聊共享历史撑爆后压缩失败并挂起。现在群聊历史注入上限收紧到 8000 字符（保留最新消息），检测到 Prime Agent 上下文溢出压缩失败会终止挂起进程并自动用新会话重试一次。
 
 ### v1.7.45 — 2026-12-26
 - 修复微信桥接公众号过滤：`gh_*` 公众号此前被误判为普通联系人导致推送仍进入 Nexus 群；现在 `gh_` 前缀与 `verify_flag & 8` 均会过滤，群公告回显消息也不会再触发智能体。

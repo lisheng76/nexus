@@ -311,6 +311,7 @@ async function runStreamingProcess(
     timeoutMs?: number;
     extraEnv?: Record<string, string>;
     cwdOverride?: string;
+    stopOnLine?: (line: string) => string | null;
   },
 ): Promise<AgentRunResult> {
   const bin = resolveBin(opts.command);
@@ -323,6 +324,7 @@ async function runStreamingProcess(
   const proc = spawnProcess(bin, args, { cwd: opts.cwdOverride || input.cwd, env });
   let stderr = "";
   let finished = false;
+  let forcedError: string | null = null;
   let abortListener: (() => void) | null = null;
   const timeoutMs = opts.timeoutMs ?? 0;
   let timer: NodeJS.Timeout | null = null;
@@ -347,6 +349,14 @@ async function runStreamingProcess(
   const onLine = (rawLine: string) => {
     const line = rawLine.replace(/\r$/, "");
     if (!line.trim()) return;
+    if (opts.stopOnLine && !forcedError) {
+      const stop = opts.stopOnLine(line);
+      if (stop) {
+        forcedError = stop;
+        killTree(proc);
+        return;
+      }
+    }
     if (opts.textMode) {
       const clean = stripAnsi(line);
       if (opts.parseTextLine) opts.parseTextLine(clean, (e) => input.onEvent(e));
@@ -404,6 +414,9 @@ async function runStreamingProcess(
   if (abortListener && input.signal) input.signal.removeEventListener("abort", abortListener);
   if (input.signal?.aborted) {
     return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "aborted", error: "已中止" };
+  }
+  if (forcedError) {
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: forcedError };
   }
   if (code !== 0) {
     const msg = (stderr || "").trim().slice(-800) || `进程退出码 ${code}`;
@@ -503,6 +516,20 @@ async function runPrimeAgent(input: AgentRunInput, col: ProcCollector, cfg: Reco
   if (typeof cfg.provider === "string" && cfg.provider) args.push("--provider", cfg.provider);
   if (typeof cfg.model === "string" && cfg.model) args.push("--model", cfg.model);
   const parser = makeGenericEventParser((e) => handleEvent(input, col, e));
+  // Prime Agent stays alive after a failed overflow recovery; stop it and let the caller retry with a fresh session.
+  const stopOnLine = (line: string): string | null => {
+    try {
+      const ev = JSON.parse(line);
+      if (ev?.type === "compaction_outcome") {
+        const outcome = String(ev.outcome || ev.details?.outcome || "");
+        const content = String(ev.content || "");
+        if (outcome === "failed" || /context overflow recovery failed/i.test(content)) {
+          return "context overflow: Prime Agent compaction failed";
+        }
+      }
+    } catch { /* ignore non-JSON lines */ }
+    return null;
+  };
   return await runStreamingProcess(input, col, {
     command,
     args,
@@ -510,6 +537,7 @@ async function runPrimeAgent(input: AgentRunInput, col: ProcCollector, cfg: Reco
     parseLine: (line) => parser(line),
     timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
+    stopOnLine,
   });
 }
 

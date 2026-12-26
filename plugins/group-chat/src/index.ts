@@ -778,11 +778,22 @@ export class GroupChatService extends Service {
         } catch { /* ignore snapshot errors */ }
         let prompt = promptTrigger + contextSuffix;
         if (share) {
-          const contextLines = prior.map((m: any) => {
+          // Bound the shared history so small-context models (e.g. 32k local models) are not overflowed.
+          const maxContextChars = 8000;
+          const picked: string[] = [];
+          let used = 0;
+          for (let i = prior.length - 1; i >= 0; i--) {
+            const m = prior[i];
             const who = m.sender_type === "user" ? m.sender_name || "用户" : (m.sender_name || m.agent_id || "成员");
-            const text = blocksText(parseBlocks(m.content_json)).slice(0, 2000);
-            return text ? `${who}：${text}` : "";
-          }).filter(Boolean).join("\n\n");
+            let text = blocksText(parseBlocks(m.content_json)).trim();
+            if (!text) continue;
+            if (text.length > 800) text = `${text.slice(0, 800)}…`;
+            const line = `${who}：${text}`;
+            if (used + line.length > maxContextChars) break;
+            picked.unshift(line);
+            used += line.length + 2;
+          }
+          const contextLines = picked.join("\n\n");
           prompt = `你正在参与多智能体群聊「${groupRow.title}」，群成员有：${memberNames}。\n\n以下是之前的群聊记录（越靠后越新）：\n${contextLines}\n\n当前最新用户消息：\n${promptTrigger}\n\n请以「${agent.name}」的身份回复用户，不要冒充其他成员。` + contextSuffix;
         }
         const thinkingTools: { thinking: string; text: string; tools: Map<string, any> } = { thinking: "", text: "", tools: new Map() };
