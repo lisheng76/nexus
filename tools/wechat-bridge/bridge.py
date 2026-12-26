@@ -50,6 +50,9 @@ class Bridge:
         self.config_dir = Path(args.config_dir)
         self.profile = args.profile
         self.state_path = Path(args.state_file)
+        self.render_dir = Path(args.render_dir) if getattr(args, "render_dir", "") else self.state_path.parent / "render"
+        self.node = getattr(args, "node", "") or "node"
+        self.ffmpeg = getattr(args, "ffmpeg", "") or "ffmpeg"
         self.log_path = Path(args.log_file) if args.log_file else None
         self.token = self._load_or_create_token(Path(args.token_file))
         self.state = self._load_state()
@@ -353,6 +356,125 @@ class Bridge:
                 return str(list(peers.values())[-1])
         raise ApiError(409, "还没有微信私聊会话：请先在微信里（如文件传输助手）发一条消息")
 
+    def _run_ffmpeg(self, args, timeout=120):
+        try:
+            return subprocess.run([self.ffmpeg, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=CREATE_NO_WINDOW)
+        except Exception as e:
+            self._log(f"ffmpeg failed: {e!r}")
+            return None
+
+    def _media_duration(self, path):
+        try:
+            r = subprocess.run([self.ffmpeg, "-i", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=CREATE_NO_WINDOW)
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
+            if m:
+                return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        except Exception:
+            pass
+        return 0.0
+
+    def _send_voice(self, target, audio_path):
+        pcm = audio_path.with_suffix(".pcm")
+        silk = audio_path.with_suffix(".silk")
+        try:
+            r = self._run_ffmpeg(["-y", "-i", str(audio_path), "-f", "s16le", "-ar", "16000", "-ac", "1", str(pcm)])
+            if r is None or r.returncode != 0 or not pcm.exists():
+                return None
+            script = self.render_dir / "encode_silk.mjs"
+            r2 = subprocess.run([self.node, str(script), "--input", str(pcm), "--out", str(silk), "--sample-rate", "16000"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=CREATE_NO_WINDOW)
+            data = None
+            for line in (r2.stdout or "").splitlines():
+                if line.strip().startswith("{"):
+                    try:
+                        data = json.loads(line)
+                        break
+                    except Exception:
+                        pass
+            if r2.returncode != 0 or not isinstance(data, dict) or not data.get("ok") or not silk.exists():
+                self._log(f"encode silk failed: {(r2.stderr or r2.stdout or '').strip()[:200]}")
+                return None
+            ms = int(data.get("durationMs") or 0)
+            if ms <= 0 or ms > 60000:
+                self._log(f"audio length {ms} ms is outside voice-message range, sending as file")
+                return None
+            return self._cli(["sendvoice", "--to", target, "--file", str(silk), "--ms", str(ms)], timeout=90)
+        except Exception as e:
+            self._log(f"send voice failed: {e!r}")
+            return None
+        finally:
+            for p in (pcm, silk):
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+
+    def send_rich(self, group_id, text, header="", channel_id=""):
+        """Render Markdown / math / chemistry to PNG pages and send them as WeChat images."""
+        text = str(text or "")
+        if not text.strip():
+            raise ApiError(400, "text is required")
+        if not self.status()["loggedIn"]:
+            raise ApiError(409, "微信未登录")
+        target = self._resolve_target(group_id, channel_id)
+        script = self.render_dir / "render_markdown.mjs"
+        tmp_dir = self.state_path.parent / "outbox" / f"rich-{int(time.time() * 1000)}-{secrets.token_hex(3)}"
+        pages = []
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            cmd = [self.node, str(script), "--out-dir", str(tmp_dir)]
+            if header:
+                cmd += ["--header", str(header)]
+            r = subprocess.run(cmd, input=text.encode("utf-8"), capture_output=True, timeout=180, creationflags=CREATE_NO_WINDOW)
+            out = (r.stdout or b"").decode("utf-8", "replace") if isinstance(r.stdout, (bytes, bytearray)) else str(r.stdout or "")
+            data = None
+            for line in out.splitlines():
+                if line.strip().startswith("{"):
+                    try:
+                        data = json.loads(line)
+                        break
+                    except Exception:
+                        pass
+            files = (data or {}).get("files") if isinstance(data, dict) else None
+            if isinstance(files, list) and files:
+                for f in files:
+                    p = Path(f)
+                    if not p.exists():
+                        continue
+                    with self.lock:
+                        self.recent_files.append({"peer": target, "ts": time.time()})
+                        self.recent_files = [x for x in self.recent_files if time.time() - x["ts"] < 120]
+                    rr = self._cli(["sendimage", "--to", target, "--file", str(p)], timeout=90)
+                    if rr.returncode != 0:
+                        self._log(f"send rendered page failed: {(rr.stderr or rr.stdout or '').strip()[:200]}")
+                        break
+                    pages.append(p.name)
+        except Exception as e:
+            self._log(f"render markdown failed: {e!r}")
+        finally:
+            try:
+                import shutil
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            except Exception:
+                pass
+        if not pages:
+            return self.send(group_id, ((f"[{header}] " if header else "") + text), channel_id)
+        return True
+
+    def set_announcement(self, group_id, text):
+        if not group_id or not group_id.endswith("@chatroom"):
+            return False
+        if not self.status()["loggedIn"]:
+            raise ApiError(409, "微信未登录")
+        try:
+            r = self._cli(["setannouncement", "--room", group_id, "--stdin"], timeout=30, input_text=str(text or ""))
+            if r.returncode != 0:
+                self._log(f"setannouncement failed: {(r.stderr or r.stdout or '').strip()[:200]}")
+                return False
+            return True
+        except Exception as e:
+            self._log(f"setannouncement error: {e!r}")
+            return False
+
     def send_file(self, group_id, name, mime, data_b64, channel_id=""):
         if not group_id or not data_b64:
             raise ApiError(400, "groupId and dataBase64 are required")
@@ -372,16 +494,39 @@ class Bridge:
         try:
             tmp.write_bytes(raw)
             ext = tmp.suffix.lower().lstrip(".")
-            is_image = str(mime or "").lower().startswith("image/") or ext in ("png", "jpg", "jpeg", "gif", "webp", "bmp")
+            mime_l = str(mime or "").lower()
+            is_image = mime_l.startswith("image/") or ext in ("png", "jpg", "jpeg", "gif", "webp", "bmp")
+            is_video = mime_l.startswith("video/") or ext in ("mp4", "mov", "m4v", "3gp")
+            is_audio = mime_l.startswith("audio/") or ext in ("mp3", "wav", "m4a", "aac", "ogg", "opus", "amr", "flac")
             with self.lock:
                 self.recent_files.append({"peer": target, "ts": time.time()})
                 self.recent_files = [r for r in self.recent_files if time.time() - r["ts"] < 120]
+            r = None
             if is_image:
                 r = self._cli(["sendimage", "--to", target, "--file", str(tmp)], timeout=90)
                 if r.returncode != 0:
                     self._log(f"sendimage failed, falling back to file: {(r.stderr or r.stdout or '').strip()[:200]}")
-                    r = self._cli(["send", "--to", target, "--file", str(tmp)], timeout=90)
-            else:
+                    r = None
+            elif is_video:
+                thumb = tmp.with_suffix(".thumb.jpg")
+                try:
+                    dur = self._media_duration(tmp)
+                    self._run_ffmpeg(["-y", "-ss", "00:00:00.5", "-i", str(tmp), "-vframes", "1", "-vf", "scale=320:-2", str(thumb)])
+                    if not thumb.exists() or thumb.stat().st_size == 0:
+                        self._run_ffmpeg(["-y", "-i", str(tmp), "-vframes", "1", "-vf", "scale=320:-2", str(thumb)])
+                    if thumb.exists() and thumb.stat().st_size > 0:
+                        r = self._cli(["sendvideo", "--to", target, "--file", str(tmp), "--thumb", str(thumb), "--seconds", str(int(round(dur)))], timeout=240)
+                        if r.returncode != 0:
+                            self._log(f"sendvideo failed, falling back to file: {(r.stderr or r.stdout or '').strip()[:200]}")
+                            r = None
+                finally:
+                    try:
+                        thumb.unlink()
+                    except Exception:
+                        pass
+            elif is_audio:
+                r = self._send_voice(target, tmp)
+            if r is None:
                 r = self._cli(["send", "--to", target, "--file", str(tmp)], timeout=90)
             if r.returncode != 0:
                 raise ApiError(502, f"发送文件失败：{(r.stderr or r.stdout or '').strip()[:200]}")
@@ -491,6 +636,20 @@ class Bridge:
             rc = proc.poll()
             self._log(f"reader exited rc={rc}")
 
+    def _is_official_account(self, wxid):
+        """Official/service accounts (公众号/服务号) push broadcasts; they are not chat participants."""
+        if not wxid:
+            return False
+        wxid = str(wxid)
+        if wxid.startswith("gh_") or wxid == "filehelper" or wxid == self.self_username:
+            return False
+        c = self.contacts_by_id.get(wxid) or {}
+        try:
+            vf = int(c.get("verify_flag") or 0)
+        except Exception:
+            vf = 0
+        return bool(vf & 8)
+
     def _sender_name(self, room, wxid):
         if not wxid:
             return ""
@@ -527,6 +686,8 @@ class Bridge:
                     name = self.self_name or "我"
                 else:
                     sender = str(m.get("sender") or m.get("from") or "")
+                    if self._is_official_account(sender):
+                        return
                     name = self._sender_name(peer, sender) or sender
                 if mtype != 1:
                     payload = {
@@ -558,6 +719,8 @@ class Bridge:
                     name = self.self_name or "我"
                 else:
                     sender = str(m.get("sender") or m.get("from") or peer)
+                    if self._is_official_account(peer) or self._is_official_account(sender):
+                        return
                     name = self._sender_name(peer, sender) or sender
                 if peer == "filehelper":
                     name = "文件传输助手"

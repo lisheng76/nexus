@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.43] - 2026-12-26
+
+### Fixed
+- Personal WeChat direct binding no longer forwards official-account / service-account broadcasts (e.g. 人民日报, 央视新闻, 人民网, 河北交通广播, 沈阳故宫博物院) into the Nexus group. Official accounts are detected by `verify_flag & 8` or the `gh_` prefix, so they are not added as Nexus group members; existing stray official-account contacts/members and placeholder messages were cleaned from the bound group.
+
 ## [1.7.42] - 2026-12-26
 
 ### Added
@@ -618,6 +623,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.43]: https://github.com/lisheng76/nexus/releases/tag/v1.7.43
 [1.7.42]: https://github.com/lisheng76/nexus/releases/tag/v1.7.42
 [1.7.41]: https://github.com/lisheng76/nexus/releases/tag/v1.7.41
 [1.7.40]: https://github.com/lisheng76/nexus/releases/tag/v1.7.40

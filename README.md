@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.42-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.43-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.43 — 2026-12-26
+- 修复个人微信「直接进入 Nexus 群」把公众号/服务号推送（人民日报、央视新闻、人民网、河北交通广播等）当作群成员转发进 Nexus 群的问题：桥接按 `verify_flag & 8` / `gh_` 前缀过滤公众号消息，不再自动添加为群成员；并清理了已产生的公众号成员与占位消息。
 
 ### v1.7.42 — 2026-12-26
 - 微信群与 Nexus 群交互增强：智能体回复统一带 `[智能体名] ` 前缀；绑定/进入同名微信群时自动发一条群成员说明（列出群内智能体及 `@智能体名` 用法）。
