@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.42] - 2026-12-26
+
+### Added
+- WeChat group ↔ Nexus group interaction improvements: agent replies always carry an `[智能体名] ` prefix so members are identifiable in WeChat; binding/entering a same-name WeChat group posts a welcome message listing the group's agents and how to `@智能体名` to address a specific agent.
+- Generated files from Nexus agents are forwarded to WeChat (as WeChat file messages), and image files are uploaded as native WeChat image messages (CGI `uploadmsgimg`) so they render inline in the chat.
+
 ## [1.7.41] - 2026-12-26
 
 ### Added
@@ -612,6 +618,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.42]: https://github.com/lisheng76/nexus/releases/tag/v1.7.42
 [1.7.41]: https://github.com/lisheng76/nexus/releases/tag/v1.7.41
 [1.7.40]: https://github.com/lisheng76/nexus/releases/tag/v1.7.40
 [1.7.39]: https://github.com/lisheng76/nexus/releases/tag/v1.7.39

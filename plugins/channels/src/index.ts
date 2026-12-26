@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { readFile } from "node:fs/promises";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, safeEqual, type HttpServer, type RouteContext } from "@nexus/core";
@@ -85,9 +86,11 @@ function splitTextChunks(text: string, max = 1500): string[] {
 }
 
 export class ChannelsService extends Service {
-  static inject = ["db", "http", "auth", "groups"] as string[];
+  static inject = ["db", "http", "auth", "groups", "files"] as string[];
 
   private wechatForwarded = new Set<string>();
+  private wechatTextSent = new Set<string>();
+  private wechatFilesSent = new Set<string>();
 
   constructor(ctx: Context) {
     super(ctx, "channels");
@@ -179,7 +182,13 @@ export class ChannelsService extends Service {
       if (!ch) throw new HttpError(404, "CHANNEL_NOT_FOUND", "Channel not found");
       const group = this.db.get<any>("SELECT id FROM group_sessions WHERE id = ?", groupId);
       if (!group) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
-      if (ch.provider === "wechat") await this.registerWechatBinding(ch, externalGroupId);
+      if (ch.provider === "wechat") {
+        await this.registerWechatBinding(ch, externalGroupId);
+        if (externalGroupId.endsWith("@chatroom")) {
+          const groupTitle = String(this.db.get<any>("SELECT title FROM group_sessions WHERE id = ?", groupId)?.title || "");
+          await this.sendWechatIntro(ch, externalGroupId, groupId, groupTitle);
+        }
+      }
       this.db.run(
         "INSERT INTO channel_group_bindings (channel_id, external_group_id, group_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(channel_id, external_group_id) DO UPDATE SET group_id = excluded.group_id",
         rc.params.id, externalGroupId, groupId, nowIso(),
@@ -262,6 +271,7 @@ export class ChannelsService extends Service {
         "INSERT INTO channel_group_bindings (channel_id, external_group_id, group_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(channel_id, external_group_id) DO UPDATE SET group_id = excluded.group_id",
         ch.id, wechatGroup.id, groupId, nowIso(),
       );
+      await this.sendWechatIntro(ch, wechatGroup.id, groupId, name);
       rc.sendJson(201, { wechatGroup, binding: { externalGroupId: wechatGroup.id, groupId } });
     });
 
@@ -423,29 +433,73 @@ export class ChannelsService extends Service {
     try { await this.bridgeCall(ch, "POST", "/unbind", { externalGroupId, channelId: ch.id }, 8000); } catch { /* bridge offline: best effort */ }
   }
 
+  private get files(): any {
+    return (this.ctx as any).files;
+  }
+
+  private groupAgentNames(groupId: string): string[] {
+    const rows = this.db.all<any>(
+      "SELECT member_id, display_name FROM group_members WHERE group_id = ? AND member_type = 'agent' ORDER BY order_index ASC, added_at ASC",
+      groupId,
+    );
+    return rows.map((r: any) => String(r.display_name || r.member_id || "")).filter(Boolean);
+  }
+
+  /** Post a short welcome message in the WeChat group listing its agents and how to @ them. */
+  private async sendWechatIntro(ch: any, externalGroupId: string, groupId: string, groupTitle: string): Promise<void> {
+    try {
+      const names = this.groupAgentNames(groupId);
+      const title = groupTitle || String(this.db.get<any>("SELECT title FROM group_sessions WHERE id = ?", groupId)?.title || "Nexus 群聊");
+      const example = names[0] || "OpenCode";
+      const text = `本群已接入 Nexus 群聊「${title}」。` +
+        (names.length ? `群内智能体：${names.join("、")}。` : "") +
+        `发送 @智能体名 可指定回复（如 @${example} 你好）；不 @ 时所有智能体按群模式回复。智能体生成的图片和文件也会发到本群。`;
+      await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text, channelId: ch.id }, 20000);
+    } catch { /* intro is best-effort */ }
+  }
+
+  private async sendWechatFile(ch: any, externalGroupId: string, groupId: string, messageId: string, block: any): Promise<void> {
+    const relPath = String(block?.path || "").trim();
+    if (!relPath) return;
+    const key = `${ch.id}:${externalGroupId}:${messageId}:${relPath}`;
+    if (this.wechatFilesSent.has(key)) return;
+    this.wechatFilesSent.add(key);
+    if (this.wechatFilesSent.size > 3000) this.wechatFilesSent.clear();
+    try {
+      const ownerId = String(this.db.get<any>("SELECT owner_user_id FROM group_sessions WHERE id = ?", groupId)?.owner_user_id || "");
+      if (!ownerId || !this.files?.resolveSafe) return;
+      const abs = await this.files.resolveSafe(ownerId, relPath);
+      const data = await readFile(abs);
+      if (!data.length || data.length > 15 * 1024 * 1024) return;
+      const name = String(block?.name || relPath.split("/").pop() || "file");
+      const mime = String(block?.mime || "application/octet-stream");
+      await this.bridgeCall(ch, "POST", "/send-file", { groupId: externalGroupId, name, mime, dataBase64: data.toString("base64"), channelId: ch.id }, 60000);
+    } catch { /* file forwarding is best-effort */ }
+  }
+
   private forwardToWechat(ch: any, externalGroupId: string, groupId: string, message: any): void {
     if (!message || message.senderType !== "agent" || message.status !== "done") return;
-    const key = `${ch.id}:${externalGroupId}:${message.id}`;
-    if (this.wechatForwarded.has(key)) return;
     const blocks = Array.isArray(message.content) ? message.content : [];
     const raw = blocks.filter((b: any) => b && b.type === "text").map((b: any) => String(b.text || "")).join("\n").trim();
-    if (!raw) return;
-    const plain = markdownToPlainText(raw);
-    if (!plain) return;
-    this.wechatForwarded.add(key);
-    if (this.wechatForwarded.size > 5000) this.wechatForwarded.clear();
-    const agentCount = Number(this.db.get<any>("SELECT COUNT(*) AS c FROM group_members WHERE group_id = ? AND member_type = 'agent'", groupId)?.c || 0);
-    const prefix = agentCount > 1 ? `[${message.senderName || message.agentId || "智能体"}] ` : "";
-    const chunks = splitTextChunks(plain, 1500);
-    void (async () => {
-      for (let i = 0; i < chunks.length; i++) {
-        try {
-          await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text: (i === 0 ? prefix : "") + chunks[i], channelId: ch.id }, 20000);
-        } catch {
-          break; // bridge offline or WeChat send failed: best effort
+    const plain = raw ? markdownToPlainText(raw) : "";
+    const agentName = message.senderName || message.agentId || "智能体";
+    const textKey = `${ch.id}:${externalGroupId}:${message.id}`;
+    const chunks = plain ? splitTextChunks(plain, 1500) : [];
+    if (chunks.length && !this.wechatTextSent.has(textKey)) {
+      this.wechatTextSent.add(textKey);
+      if (this.wechatTextSent.size > 5000) this.wechatTextSent.clear();
+      void (async () => {
+        for (let i = 0; i < chunks.length; i++) {
+          try {
+            await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text: (i === 0 ? `[${agentName}] ` : "") + chunks[i], channelId: ch.id }, 20000);
+          } catch {
+            break; // bridge offline or WeChat send failed: best effort
+          }
         }
-      }
-    })();
+      })();
+    }
+    const files = blocks.filter((b: any) => b && b.type === "file" && b.path);
+    for (const f of files) void this.sendWechatFile(ch, externalGroupId, groupId, String(message.id), f);
   }
 
   private dispatchOutbound(groupId: string, message: any): void {

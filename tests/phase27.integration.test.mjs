@@ -143,6 +143,11 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   assert.equal(calls.bindings[0].externalGroupId, "room1@chatroom");
   assert.equal(calls.bindings[0].channelId, chId);
   assert.ok(calls.bindings[0].webhookUrl.startsWith(`http://127.0.0.1:${port}/api/v1/channels/${chId}/webhook?token=`), calls.bindings[0].webhookUrl);
+  // Binding a WeChat group posts a welcome message listing the group's agents.
+  for (let i = 0; i < 20 && calls.sent.length < 1; i++) await sleep(100);
+  const baseline = calls.sent.length;
+  assert.ok(baseline >= 1 && calls.sent[0].text.includes("本群已接入"), JSON.stringify(calls.sent));
+  assert.ok(calls.sent[0].text.includes("Echo（内置测试）"), JSON.stringify(calls.sent));
 
   const detail = async () => (await admin.api("GET", `/api/v1/groups/${gid}`)).data;
   const waitIdle = async () => {
@@ -167,7 +172,7 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   let d = await detail();
   assert.ok(d.messages.some((m) => m.senderType === "channel_contact" && m.senderName === "张三" && m.content[0].text === "大家好"));
   assert.ok(!d.messages.some((m) => m.senderType === "agent"), "no @ mention must not trigger agents");
-  assert.equal(calls.sent.length, 0);
+  assert.equal(calls.sent.length, baseline);
 
   // 2) Native @ of the logged-in WeChat account: all agents reply per group mode; reply is sent back to WeChat.
   const r2 = await webhook({ externalId: "wx_u1", senderName: "张三", content: "讲个笑话", externalGroupId: "room1@chatroom", atBot: true, trigger: "auto" });
@@ -176,19 +181,19 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   const agentMsg = d.messages.find((m) => m.senderType === "agent");
   assert.ok(agentMsg, JSON.stringify(d.messages));
   assert.equal(agentMsg.content.find((b) => b.type === "text").text, "Echo: 讲个笑话");
-  for (let i = 0; i < 30 && calls.sent.length < 1; i++) await sleep(100);
-  assert.equal(calls.sent.length, 1, JSON.stringify(calls.sent));
-  assert.equal(calls.sent[0].groupId, "room1@chatroom");
-  assert.equal(calls.sent[0].text, "Echo: 讲个笑话");
+  for (let i = 0; i < 30 && calls.sent.length < baseline + 1; i++) await sleep(100);
+  assert.equal(calls.sent.length, baseline + 1, JSON.stringify(calls.sent));
+  assert.equal(calls.sent[baseline].groupId, "room1@chatroom");
+  assert.equal(calls.sent[baseline].text, "[Echo（内置测试）] Echo: 讲个笑话");
 
   // 3) Plain-text @agent mention triggers only that agent; Markdown in the reply is stripped to plain text.
   const r3 = await webhook({ externalId: "wx_u2", senderName: "李四", content: "@Echo **你好**", externalGroupId: "room1@chatroom", atBot: false, trigger: "mentioned" });
   assert.equal(r3.status, 200);
   d = await waitIdle();
-  for (let i = 0; i < 30 && calls.sent.length < 2; i++) await sleep(100);
-  assert.equal(calls.sent.length, 2, JSON.stringify(calls.sent));
-  assert.ok(calls.sent[1].text.includes("你好"));
-  assert.ok(!calls.sent[1].text.includes("**"), `markdown should be stripped: ${calls.sent[1].text}`);
+  for (let i = 0; i < 30 && calls.sent.length < baseline + 2; i++) await sleep(100);
+  assert.equal(calls.sent.length, baseline + 2, JSON.stringify(calls.sent));
+  assert.ok(calls.sent[baseline + 1].text.includes("你好"));
+  assert.ok(!calls.sent[baseline + 1].text.includes("**"), `markdown should be stripped: ${calls.sent[baseline + 1].text}`);
 
   // 4) Non-text placeholder (trigger never): recorded only, no agent run, nothing sent.
   const r4 = await webhook({ externalId: "wx_u1", senderName: "张三", content: "[图片]", externalGroupId: "room1@chatroom", atBot: false, trigger: "never" });
@@ -196,16 +201,16 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   await sleep(500);
   d = await detail();
   assert.ok(d.messages.some((m) => m.senderType === "channel_contact" && m.content[0].text === "[图片]"));
-  assert.equal(calls.sent.length, 2);
+  assert.equal(calls.sent.length, baseline + 2);
 
   // 5) Human messages in the Nexus group are never forwarded to WeChat.
   const human = await admin.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@Echo 来自 Nexus" });
   assert.equal(human.status, 201);
   await waitIdle();
-  for (let i = 0; i < 30 && calls.sent.length < 3; i++) await sleep(100);
+  for (let i = 0; i < 30 && calls.sent.length < baseline + 3; i++) await sleep(100);
   // Exactly one new WeChat message: the agent reply. The human message itself is not forwarded.
-  assert.equal(calls.sent.length, 3, JSON.stringify(calls.sent.map((s) => s.text)));
-  assert.equal(calls.sent[2].text, "Echo: @Echo 来自 Nexus");
+  assert.equal(calls.sent.length, baseline + 3, JSON.stringify(calls.sent.map((s) => s.text)));
+  assert.equal(calls.sent[baseline + 2].text, "[Echo（内置测试）] Echo: @Echo 来自 Nexus");
 
   // 6) Group with two agents: replies are prefixed with [agent name] and long replies are split into chunks.
   const echoB = await admin.api("POST", "/api/v1/admin/agents", { id: "echo-b", name: "EchoB", kind: "local", scope: "system", config: { adapter: "echo" } });
@@ -214,6 +219,7 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   const gid2 = grp2.data.group.group.id;
   const bind2 = await admin.api("POST", `/api/v1/channels/${chId}/bindings`, { externalGroupId: "room2@chatroom", groupId: gid2 });
   assert.equal(bind2.status, 201);
+  await sleep(300);
   const longText = "长".repeat(3200);
   const before = calls.sent.length;
   const r5 = await webhook({ externalId: "wx_u3", senderName: "王五", content: longText, externalGroupId: "room2@chatroom", atBot: true, trigger: "auto" });

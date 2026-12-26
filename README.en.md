@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.41-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.42-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.42 — 2026-12-26
+- WeChat group ↔ Nexus group improvements: agent replies always carry an `[agent name] ` prefix; binding/entering a same-name WeChat group posts a welcome message listing the group's agents and how to `@agent` to address one.
+- Generated files are forwarded to WeChat as file messages; images are sent as native WeChat image messages and render inline.
 
 ### v1.7.41 — 2026-12-26
 - "进入同名微信群" in the personal WeChat channel: pick a Nexus group and the bridge finds or creates a same-name WeChat group (face-to-face group creation + rename) and binds it; messages sent in that WeChat group from the phone or other members trigger the Nexus agents and replies are posted back into the group.

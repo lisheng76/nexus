@@ -66,6 +66,7 @@ class Bridge:
         self.self_name = ""
         self.last_error = ""
         self.recent_sends = []
+        self.recent_files = []
         self._stop = threading.Event()
         threading.Thread(target=self._monitor, daemon=True).start()
 
@@ -341,6 +342,69 @@ class Bridge:
             raise ApiError(502, f"发送失败：{(r.stderr or r.stdout or '').strip()[:200]}")
         return True
 
+    def _resolve_target(self, group_id, channel_id=""):
+        if group_id.endswith("@chatroom"):
+            return group_id
+        with self.lock:
+            peers = self.state.get("direct_peer") or {}
+            if channel_id and peers.get(channel_id):
+                return str(peers[channel_id])
+            if peers:
+                return str(list(peers.values())[-1])
+        raise ApiError(409, "还没有微信私聊会话：请先在微信里（如文件传输助手）发一条消息")
+
+    def send_file(self, group_id, name, mime, data_b64, channel_id=""):
+        if not group_id or not data_b64:
+            raise ApiError(400, "groupId and dataBase64 are required")
+        if not self.status()["loggedIn"]:
+            raise ApiError(409, "微信未登录")
+        try:
+            raw = base64.b64decode(data_b64)
+        except Exception:
+            raise ApiError(400, "invalid base64")
+        if not raw or len(raw) > 20 * 1024 * 1024:
+            raise ApiError(400, "file size must be 1 byte - 20 MB")
+        target = self._resolve_target(group_id, channel_id)
+        safe_name = re.sub(r"[^\w.\-]+", "_", str(name or "file.bin")).strip("._") or "file.bin"
+        outbox = self.state_path.parent / "outbox"
+        outbox.mkdir(parents=True, exist_ok=True)
+        tmp = outbox / f"{int(time.time() * 1000)}-{secrets.token_hex(3)}-{safe_name}"
+        try:
+            tmp.write_bytes(raw)
+            ext = tmp.suffix.lower().lstrip(".")
+            is_image = str(mime or "").lower().startswith("image/") or ext in ("png", "jpg", "jpeg", "gif", "webp", "bmp")
+            with self.lock:
+                self.recent_files.append({"peer": target, "ts": time.time()})
+                self.recent_files = [r for r in self.recent_files if time.time() - r["ts"] < 120]
+            if is_image:
+                r = self._cli(["sendimage", "--to", target, "--file", str(tmp)], timeout=90)
+                if r.returncode != 0:
+                    self._log(f"sendimage failed, falling back to file: {(r.stderr or r.stdout or '').strip()[:200]}")
+                    r = self._cli(["send", "--to", target, "--file", str(tmp)], timeout=90)
+            else:
+                r = self._cli(["send", "--to", target, "--file", str(tmp)], timeout=90)
+            if r.returncode != 0:
+                raise ApiError(502, f"发送文件失败：{(r.stderr or r.stdout or '').strip()[:200]}")
+            return True
+        except ApiError:
+            raise
+        except Exception as e:
+            raise ApiError(502, f"发送文件失败：{e!r}")
+        finally:
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
+
+    def _is_file_echo(self, peer):
+        now = time.time()
+        with self.lock:
+            for i, r in enumerate(self.recent_files):
+                if r["peer"] == peer and now - r["ts"] < 120:
+                    self.recent_files.pop(i)
+                    return True
+        return False
+
     def _is_echo(self, peer, text):
         now = time.time()
         with self.lock:
@@ -450,6 +514,8 @@ class Bridge:
             if not self.contacts_by_id:
                 self._load_directory()
             mtype = int(m.get("type") or 0)
+            if outgoing and mtype != 1 and self._is_file_echo(peer):
+                return
             if is_group:
                 external_group = peer
                 if outgoing:
@@ -618,6 +684,9 @@ def make_handler(bridge):
                 if method == "POST" and path == "/create-group":
                     b = self._body()
                     return self._send(200, bridge.create_group(str(b.get("name") or "")))
+                if method == "POST" and path == "/send-file":
+                    b = self._body()
+                    return self._send(200, {"ok": bridge.send_file(str(b.get("groupId") or ""), str(b.get("name") or ""), str(b.get("mime") or ""), str(b.get("dataBase64") or ""), str(b.get("channelId") or ""))})
                 if method == "POST" and path == "/send":
                     b = self._body()
                     return self._send(200, {"ok": bridge.send(str(b.get("groupId") or ""), str(b.get("text") or ""), str(b.get("channelId") or ""))})

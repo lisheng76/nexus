@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.41-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.42-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,10 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.42 — 2026-12-26
+- 微信群与 Nexus 群交互增强：智能体回复统一带 `[智能体名] ` 前缀；绑定/进入同名微信群时自动发一条群成员说明（列出群内智能体及 `@智能体名` 用法）。
+- 智能体生成的文件转发到微信（文件消息）；图片作为微信原生图片消息发送，在聊天中直接渲染显示。
 
 ### v1.7.41 — 2026-12-26
 - 个人微信渠道新增「进入同名微信群」：选择 Nexus 群聊后自动在微信里查找或创建同名微信群（面对面建群 + 改群名）并绑定；在微信端该群里（包括手机端发出的消息、只有自己的群）发消息即进入 Nexus 群触发智能体，回复发回同一个微信群。
