@@ -20,6 +20,7 @@ Inbound WeChat group messages are POSTed to the registered Nexus channel webhook
 import argparse
 import base64
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -70,6 +71,7 @@ class Bridge:
         self.last_error = ""
         self.recent_sends = []
         self.recent_files = []
+        self.recent_announcements = []
         self._stop = threading.Event()
         threading.Thread(target=self._monitor, daemon=True).start()
 
@@ -470,6 +472,9 @@ class Bridge:
             if r.returncode != 0:
                 self._log(f"setannouncement failed: {(r.stderr or r.stdout or '').strip()[:200]}")
                 return False
+            with self.lock:
+                self.recent_announcements.append({"text": str(text or ""), "ts": time.time()})
+                self.recent_announcements = [a for a in self.recent_announcements if time.time() - a["ts"] < 180]
             return True
         except Exception as e:
             self._log(f"setannouncement error: {e!r}")
@@ -540,6 +545,21 @@ class Bridge:
                 tmp.unlink()
             except Exception:
                 pass
+
+    def _is_announcement_echo(self, text):
+        """WeChat posts the new group announcement as a self message; don't feed it back as user input."""
+        now = time.time()
+        t = str(text or "").strip()
+        if not t:
+            return False
+        with self.lock:
+            for a in self.recent_announcements:
+                if now - a["ts"] >= 180:
+                    continue
+                at = a["text"].strip()
+                if at and (t == at or t in at or at in t):
+                    return True
+        return False
 
     def _is_file_echo(self, peer):
         now = time.time()
@@ -636,12 +656,62 @@ class Bridge:
             rc = proc.poll()
             self._log(f"reader exited rc={rc}")
 
+    def _download_attachment(self, m):
+        """Download an inbound WeChat image/file message so Nexus agents can read it."""
+        mtype = int(m.get("type") or 0)
+        if mtype not in (3, 49):
+            return None
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            return None
+        raw_text = str(m.get("text") or "")
+        if mtype == 49:
+            # Only real file messages (appmsg type 6 with appattach); links/cards stay placeholders.
+            if "<type>6</type>" not in raw_text and "<appattach" not in raw_text:
+                return None
+            title = ""
+            mt = re.search(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", raw_text, re.S)
+            if mt:
+                title = mt.group(1).strip()
+            name = title or f"wechat-file-{mid}.bin"
+            if "." not in Path(name).name:
+                mext = re.search(r"<fileext>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</fileext>", raw_text, re.S)
+                if mext and mext.group(1).strip():
+                    name = f"{name}.{mext.group(1).strip()}"
+        else:
+            name = f"wechat-image-{mid}.jpg"
+        name = Path(name.replace("\\", "/")).name
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip() or f"wechat-{mid}.bin"
+        inbox = self.state_path.parent / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        out = inbox / f"{secrets.token_hex(4)}-{name}"
+        try:
+            r = self._cli(["attachment", "--id", mid, "--output", str(out)], timeout=90)
+            if r.returncode != 0 or not out.exists() or out.stat().st_size == 0:
+                self._log(f"attachment download failed id={mid}: {(r.stderr or r.stdout or '').strip()[:160]}")
+                return None
+            data = out.read_bytes()
+            if not data or len(data) > 32 * 1024 * 1024:
+                return None
+            mime = mimetypes.guess_type(name)[0] or ("image/jpeg" if mtype == 3 else "application/octet-stream")
+            return {"name": name, "mime": mime, "size": len(data), "dataBase64": base64.b64encode(data).decode("ascii")}
+        except Exception as e:
+            self._log(f"attachment download error id={mid}: {e!r}")
+            return None
+        finally:
+            try:
+                out.unlink()
+            except Exception:
+                pass
+
     def _is_official_account(self, wxid):
         """Official/service accounts (公众号/服务号) push broadcasts; they are not chat participants."""
         if not wxid:
             return False
         wxid = str(wxid)
-        if wxid.startswith("gh_") or wxid == "filehelper" or wxid == self.self_username:
+        if wxid.startswith("gh_"):
+            return True
+        if wxid == "filehelper" or wxid == self.self_username:
             return False
         c = self.contacts_by_id.get(wxid) or {}
         try:
@@ -673,6 +743,8 @@ class Bridge:
             if not self.contacts_by_id:
                 self._load_directory()
             mtype = int(m.get("type") or 0)
+            if mtype != 1:
+                self._log(f"non-text message type={mtype} peer={peer} out={outgoing} id={m.get('id')} targets={len(targets)}")
             if outgoing and mtype != 1 and self._is_file_echo(peer):
                 return
             if is_group:
@@ -680,7 +752,7 @@ class Bridge:
                 if outgoing:
                     # Messages the user sends from their phone in a bound WeChat group (same account).
                     text = str(m.get("text") or "")
-                    if self._is_echo(peer, text):
+                    if self._is_echo(peer, text) or self._is_announcement_echo(text):
                         return
                     sender = self.self_username
                     name = self.self_name or "我"
@@ -690,11 +762,21 @@ class Bridge:
                         return
                     name = self._sender_name(peer, sender) or sender
                 if mtype != 1:
-                    payload = {
-                        "externalId": sender, "senderName": name,
-                        "content": PLACEHOLDER_TYPES.get(mtype, f"[消息类型{mtype}]"),
-                        "externalGroupId": external_group, "atBot": False, "trigger": "never",
-                    }
+                    att = self._download_attachment(m)
+                    if att:
+                        auto = outgoing
+                        payload = {
+                            "externalId": sender, "senderName": name,
+                            "content": f"[{'图片' if mtype == 3 else '文件'}] {att['name']}",
+                            "externalGroupId": external_group, "atBot": auto, "trigger": "auto" if auto else "mentioned",
+                            "files": [att],
+                        }
+                    else:
+                        payload = {
+                            "externalId": sender, "senderName": name,
+                            "content": PLACEHOLDER_TYPES.get(mtype, f"[消息类型{mtype}]"),
+                            "externalGroupId": external_group, "atBot": False, "trigger": "never",
+                        }
                 else:
                     text = str(m.get("text") or "")
                     at_bot = outgoing
@@ -725,11 +807,20 @@ class Bridge:
                 if peer == "filehelper":
                     name = "文件传输助手"
                 if mtype != 1:
-                    payload = {
-                        "externalId": sender, "senderName": name,
-                        "content": PLACEHOLDER_TYPES.get(mtype, f"[消息类型{mtype}]"),
-                        "externalGroupId": external_group, "atBot": False, "trigger": "never",
-                    }
+                    att = self._download_attachment(m)
+                    if att:
+                        payload = {
+                            "externalId": sender, "senderName": name,
+                            "content": f"[{'图片' if mtype == 3 else '文件'}] {att['name']}",
+                            "externalGroupId": external_group, "atBot": True, "trigger": "auto",
+                            "files": [att],
+                        }
+                    else:
+                        payload = {
+                            "externalId": sender, "senderName": name,
+                            "content": PLACEHOLDER_TYPES.get(mtype, f"[消息类型{mtype}]"),
+                            "externalGroupId": external_group, "atBot": False, "trigger": "never",
+                        }
                 else:
                     text = str(m.get("text") or "").strip()
                     if not text:

@@ -227,6 +227,21 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   assert.ok(!d.messages.some((m) => m.senderType === "agent" && m.content?.[0]?.text?.includes("Administrator")), "user-only mention must not trigger agents");
   assert.equal(calls.sent.length, baseline + 4);
 
+  // 5c) Files/images sent into the WeChat group are downloaded and attached so agents can read them.
+  const beforeFile = calls.sent.length;
+  const rFile = await webhook({
+    externalId: "wx_u1", senderName: "张三", content: "[文件] note.txt", externalGroupId: "room1@chatroom",
+    atBot: true, trigger: "auto", files: [{ name: "note.txt", mime: "text/plain", dataBase64: Buffer.from("文件里的秘密内容", "utf8").toString("base64") }],
+  });
+  assert.equal(rFile.status, 200, JSON.stringify(rFile.data));
+  d = await waitIdle();
+  const fileMsg = d.messages.find((m) => m.senderType === "channel_contact" && Array.isArray(m.content) && m.content.some((b) => b.type === "file" && b.name === "note.txt"));
+  assert.ok(fileMsg, JSON.stringify(d.messages.slice(-4)));
+  const fileReply = d.messages.filter((m) => m.senderType === "agent").slice(-1)[0];
+  assert.ok(fileReply && fileReply.content.some((b) => b.type === "text" && b.text.includes("文件里的秘密内容")), JSON.stringify(fileReply));
+  for (let i = 0; i < 30 && calls.sent.length < beforeFile + 1; i++) await sleep(100);
+  assert.ok(calls.sent.slice(beforeFile).some((s) => s.text.startsWith("[Echo（内置测试）] ")), JSON.stringify(calls.sent.slice(beforeFile)));
+
   // 6) Group with two agents: replies are prefixed with [agent name] and long replies are split into chunks.
   const echoB = await admin.api("POST", "/api/v1/admin/agents", { id: "echo-b", name: "EchoB", kind: "local", scope: "system", config: { adapter: "echo" } });
   assert.equal(echoB.status, 201, JSON.stringify(echoB.data));

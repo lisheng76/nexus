@@ -2,6 +2,14 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.45] - 2026-12-26
+
+### Fixed
+- WeChat bridge official-account filter: `gh_*` accounts were mistakenly treated as normal contacts, so their broadcasts still entered the Nexus group; `gh_` prefix and `verify_flag & 8` are now both filtered. Group-announcement echo messages also no longer trigger agents.
+
+### Added
+- Files and images sent into a bound WeChat group are downloaded by the bridge (`attachment`) and saved into the group owner's workspace as message file blocks, so Nexus agents can detect and read their contents. Files sent from the user's phone in the WeChat group trigger the group's agents like text messages.
+
 ## [1.7.44] - 2026-12-26
 
 ### Added
@@ -630,6 +638,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.45]: https://github.com/lisheng76/nexus/releases/tag/v1.7.45
 [1.7.44]: https://github.com/lisheng76/nexus/releases/tag/v1.7.44
 [1.7.43]: https://github.com/lisheng76/nexus/releases/tag/v1.7.43
 [1.7.42]: https://github.com/lisheng76/nexus/releases/tag/v1.7.42

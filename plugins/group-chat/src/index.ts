@@ -172,7 +172,7 @@ export class GroupChatService extends Service {
    * trigger: "auto" runs the group as usual (no @mention → all agents per mode), "mentioned" only runs
    * when the text @mentions a group agent (otherwise the message is only recorded), "never" only records.
    */
-  submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string, options?: { trigger?: "auto" | "mentioned" | "never" }): { message: any; queued: boolean; runId?: string } {
+  submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string, options?: { trigger?: "auto" | "mentioned" | "never"; files?: Array<{ path: string; name: string; mime: string; size: number }> }): { message: any; queued: boolean; runId?: string } {
     const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", groupId);
     if (!groupRow) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
     // Ensure the channel contact is a group member so it appears in the member list.
@@ -195,6 +195,13 @@ export class GroupChatService extends Service {
     const now = nowIso();
     const running = recordOnly ? false : this.activeRuns.has(groupId);
     const blocks: Block[] = [{ type: "text", text }];
+    for (const f of options?.files || []) {
+      if (!f || !f.path) continue;
+      blocks.push({
+        type: "file", id: `ws:${f.path}`, name: String(f.name || basename(f.path)),
+        mime: String(f.mime || mimeFor(f.path)), size: Number(f.size || 0), path: String(f.path),
+      });
+    }
     this.db.run(
       "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'channel_contact', ?, ?, ?, ?, ?)",
       msgId, groupId, contact.id, contact.name, JSON.stringify(blocks), running ? "queued" : "done", now,

@@ -8,13 +8,20 @@ import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
 }
+interface IncomingFile {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
 interface GroupsLike {
   submitExternalMessage(
     groupId: string,
     contact: { id: string; name: string },
     text: string,
     channelId?: string,
-    options?: { trigger?: "auto" | "mentioned" | "never" },
+    options?: { trigger?: "auto" | "mentioned" | "never"; files?: IncomingFile[] },
   ): { message: any; queued: boolean; runId?: string };
   onMessage(listener: (groupId: string, message: any) => void): () => void;
   onGroupEvent?(listener: (groupId: string, type: string, payload: Record<string, unknown>) => void): () => void;
@@ -47,6 +54,13 @@ async function readRaw(req: IncomingMessage, limit = 1024 * 1024): Promise<strin
     chunks.push(buf);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** WeChat inbound files are base64-encoded in the webhook JSON; allow up to 40MB. */
+async function readJsonLarge(req: IncomingMessage, limit = 40 * 1024 * 1024): Promise<any> {
+  const raw = await readRaw(req, limit);
+  if (!raw.trim()) return {};
+  return JSON.parse(raw);
 }
 
 /** Agent replies are Markdown; WeChat messages are plain text. */
@@ -290,13 +304,21 @@ export class ChannelsService extends Service {
       let content = "";
       let externalGroupId = "";
       let trigger: "auto" | "mentioned" | "never" = "auto";
+      let incomingFiles: Array<{ name: string; mime: string; dataBase64: string }> = [];
       if (ch.provider === "wechat") {
-        const body = await rc.readJson().catch(() => null);
+        const body = await readJsonLarge(rc.req).catch(() => null);
         if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON body required");
         externalId = String(body.externalId || "").trim();
         senderName = String(body.senderName || externalId).trim();
         content = String(body.content || "").trim();
         externalGroupId = String(body.externalGroupId || "").trim();
+        if (Array.isArray(body.files)) {
+          incomingFiles = body.files.filter(isRecord).map((f: any) => ({
+            name: String(f.name || "file.bin"),
+            mime: String(f.mime || "application/octet-stream"),
+            dataBase64: String(f.dataBase64 || ""),
+          })).filter((f) => !!f.dataBase64).slice(0, 5);
+        }
         if (body.trigger === "never") trigger = "never";
         else if (body.trigger === "auto" || body.atBot === true) trigger = "auto";
         else trigger = "mentioned";
@@ -355,7 +377,19 @@ export class ChannelsService extends Service {
         this.db.run("UPDATE channel_contacts SET display_name = ?, updated_at = ? WHERE id = ?", senderName, now, contact.id);
         contact.display_name = senderName;
       }
-      const result = groups.submitExternalMessage(String(group.id), { id: String(contact.id), name: String(contact.display_name) }, content, String(ch.id), { trigger });
+      // Save inbound WeChat files/images into the group owner's workspace so agents can read them.
+      const savedFiles: IncomingFile[] = [];
+      for (const f of incomingFiles) {
+        try {
+          const raw = Buffer.from(String(f.dataBase64).replace(/^data:[^,]*,/, ""), "base64");
+          if (!raw.length || raw.length > 32 * 1024 * 1024) continue;
+          const safeName = f.name.replace(/\\/g, "/").split("/").pop()!.replace(/[\0<>:"|?*]/g, "_").trim() || "file.bin";
+          const rel = `uploads/${Date.now()}-${safeName}`;
+          const saved = await this.files.saveUpload(String(group.owner_user_id), rel, raw);
+          savedFiles.push({ path: saved.path, name: safeName, mime: saved.mime || f.mime, size: saved.size });
+        } catch { /* skip unreadable attachment */ }
+      }
+      const result = groups.submitExternalMessage(String(group.id), { id: String(contact.id), name: String(contact.display_name) }, content, String(ch.id), { trigger, files: savedFiles });
       this.dispatchOutbound(String(group.id), result.message);
       if (ch.provider === "wecom") {
         rc.res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });

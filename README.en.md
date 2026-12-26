@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.44-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.45-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.45 — 2026-12-26
+- Fixed the WeChat bridge official-account filter: `gh_*` accounts were treated as normal contacts and still leaked broadcasts into the Nexus group; both the `gh_` prefix and `verify_flag & 8` are now filtered, and group-announcement echo messages no longer trigger agents.
+- Files and images sent into a WeChat group are downloaded by the bridge into the group owner's workspace as message file blocks so Nexus agents can detect and read them; files sent from the user's phone in the group trigger agents like text.
 
 ### v1.7.44 — 2026-12-26
 - WeChat groups now display the Nexus group roster: binding/entering posts a member list (agents + user members) and pins it as the WeChat group announcement; adding/removing agents or user members refreshes the announcement and posts an update.
