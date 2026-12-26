@@ -257,16 +257,62 @@ class Bridge:
     def groups(self):
         if not self.status()["loggedIn"]:
             raise ApiError(409, "微信未登录")
-        self._load_directory(force=True)
-        out = []
-        for c in self.directory.get("contacts") or []:
-            wid = str(c.get("username") or "")
-            if not wid.endswith("@chatroom"):
+        rooms = []
+        try:
+            r = self._cli(["rooms"], timeout=90)
+            for line in (r.stdout or "").splitlines():
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        data = json.loads(line)
+                        for x in (data.get("rooms") or []):
+                            if isinstance(x, dict) and x.get("id"):
+                                rooms.append({"id": str(x["id"]), "name": str(x.get("name") or x["id"])})
+                        break
+                    except Exception:
+                        pass
+        except Exception as e:
+            self._log(f"rooms command failed: {e!r}")
+        if not rooms:
+            self._load_directory(force=True)
+            for c in self.directory.get("contacts") or []:
+                wid = str(c.get("username") or "")
+                if wid.endswith("@chatroom"):
+                    rooms.append({"id": wid, "name": str(c.get("remark") or c.get("nickname") or wid)})
+        seen = {}
+        for r in rooms:
+            seen.setdefault(r["id"], r)
+        return sorted(seen.values(), key=lambda g: g["name"])
+
+    def create_group(self, name):
+        name = str(name or "").strip()
+        if not name:
+            raise ApiError(400, "name is required")
+        if not self.status()["loggedIn"]:
+            raise ApiError(409, "微信未登录")
+        last_err = ""
+        for _ in range(6):
+            try:
+                r = self._cli(["creategroup", "--name", name], timeout=60)
+            except Exception as e:
+                raise ApiError(502, f"创建微信群失败：{e!r}")
+            data = None
+            for line in (r.stdout or "").splitlines():
+                line = line.strip()
+                if line.startswith("{"):
+                    try:
+                        data = json.loads(line)
+                        break
+                    except Exception:
+                        pass
+            if r.returncode == 0 and isinstance(data, dict) and data.get("id"):
+                return {"id": str(data["id"]), "name": str(data.get("name") or name)}
+            last_err = (r.stderr or r.stdout or "").strip()[:200]
+            if "busy" in last_err:
+                time.sleep(1.0)
                 continue
-            name = str(c.get("remark") or c.get("nickname") or wid)
-            out.append({"id": wid, "name": name})
-        out.sort(key=lambda g: g["name"])
-        return out
+            break
+        raise ApiError(502, f"创建微信群失败：{last_err}")
 
     def send(self, group_id, text, channel_id=""):
         if not group_id or not text:
@@ -405,11 +451,17 @@ class Bridge:
                 self._load_directory()
             mtype = int(m.get("type") or 0)
             if is_group:
-                if outgoing:
-                    return
                 external_group = peer
-                sender = str(m.get("sender") or m.get("from") or "")
-                name = self._sender_name(peer, sender) or sender
+                if outgoing:
+                    # Messages the user sends from their phone in a bound WeChat group (same account).
+                    text = str(m.get("text") or "")
+                    if self._is_echo(peer, text):
+                        return
+                    sender = self.self_username
+                    name = self.self_name or "我"
+                else:
+                    sender = str(m.get("sender") or m.get("from") or "")
+                    name = self._sender_name(peer, sender) or sender
                 if mtype != 1:
                     payload = {
                         "externalId": sender, "senderName": name,
@@ -418,8 +470,8 @@ class Bridge:
                     }
                 else:
                     text = str(m.get("text") or "")
-                    at_bot = False
-                    if self.self_name and ("@" + self.self_name) in text:
+                    at_bot = outgoing
+                    if not outgoing and self.self_name and ("@" + self.self_name) in text:
                         at_bot = True
                         text = re.sub("@" + re.escape(self.self_name) + r"[\s\u2005]*", "", text, count=1)
                     text = text.strip()
@@ -563,6 +615,9 @@ def make_handler(bridge):
                     return self._send(200, {"ok": True})
                 if method == "GET" and path == "/groups":
                     return self._send(200, {"groups": bridge.groups()})
+                if method == "POST" and path == "/create-group":
+                    b = self._body()
+                    return self._send(200, bridge.create_group(str(b.get("name") or "")))
                 if method == "POST" and path == "/send":
                     b = self._body()
                     return self._send(200, {"ok": bridge.send(str(b.get("groupId") or ""), str(b.get("text") or ""), str(b.get("channelId") or ""))})

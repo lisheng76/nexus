@@ -236,6 +236,35 @@ export class ChannelsService extends Service {
       }
     });
 
+    http.post("/api/v1/channels/:id/wechat/enter-group", async (rc) => {
+      await this.requireAdmin(rc);
+      const ch = this.requireWechatChannel(rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const groupId = asString(body.groupId, "groupId", { min: 1, max: 100 });
+      const group = this.db.get<any>("SELECT id, title FROM group_sessions WHERE id = ?", groupId);
+      if (!group) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
+      const name = String(group.title || "Nexus群聊").trim() || "Nexus群聊";
+      // Reuse a WeChat group with the same name if it already exists; otherwise create one.
+      let wechatGroup: { id: string; name: string } | null = null;
+      try {
+        const list = await this.bridgeCall(ch, "GET", "/groups", undefined, 60000);
+        const existing = (Array.isArray(list?.groups) ? list.groups : []).find((g: any) => String(g?.name || "").trim() === name);
+        if (existing && existing.id) wechatGroup = { id: String(existing.id), name };
+      } catch { /* ignore: create below */ }
+      if (!wechatGroup) {
+        const created = await this.bridgeCall(ch, "POST", "/create-group", { name }, 90000);
+        if (!created?.id) throw new HttpError(502, "BRIDGE_ERROR", "微信桥接未返回新群 ID");
+        wechatGroup = { id: String(created.id), name: String(created.name || name) };
+      }
+      await this.registerWechatBinding(ch, wechatGroup.id);
+      this.db.run(
+        "INSERT INTO channel_group_bindings (channel_id, external_group_id, group_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(channel_id, external_group_id) DO UPDATE SET group_id = excluded.group_id",
+        ch.id, wechatGroup.id, groupId, nowIso(),
+      );
+      rc.sendJson(201, { wechatGroup, binding: { externalGroupId: wechatGroup.id, groupId } });
+    });
+
     http.post("/api/v1/channels/:id/webhook", async (rc) => {
       const ch = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", rc.params.id);
       if (!ch || Number(ch.enabled) === 0) throw new HttpError(404, "CHANNEL_NOT_FOUND", "Channel not found or disabled");

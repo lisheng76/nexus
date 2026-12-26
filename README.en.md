@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.40-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.41-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,10 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.41 — 2026-12-26
+- "进入同名微信群" in the personal WeChat channel: pick a Nexus group and the bridge finds or creates a same-name WeChat group (face-to-face group creation + rename) and binds it; messages sent in that WeChat group from the phone or other members trigger the Nexus agents and replies are posted back into the group.
+- WeChat group list (`rooms`) lists recent groups with names and Nexus-created groups first.
 
 ### v1.7.40 — 2026-12-26
 - Personal WeChat channel can bind directly to a Nexus group ("直接进入 Nexus 群") without selecting a WeChat group: private WeChat chats (文件传输助手 or any friend chat, including messages sent from the phone) are routed into the Nexus group and agent replies go back to the same conversation.

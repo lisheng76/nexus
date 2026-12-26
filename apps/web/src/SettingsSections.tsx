@@ -539,6 +539,17 @@ export function ChannelsTab() {
     try { await api(`/api/v1/channels/${ch.id}/bindings`, { method: "POST", body: JSON.stringify(b) }); setMsg("绑定已保存"); await load(); }
     catch (e) { setErr(errMessage(e)); }
   }
+  async function enterWechatGroup(ch: any) {
+    const b = bind[ch.id + ":enter"] || { groupId: "" };
+    if (!b.groupId) { setErr("请选择要进入的 Nexus 群聊"); return; }
+    setErr(""); setMsg("正在微信里创建/查找同名微信群…");
+    try {
+      const res = await api<any>(`/api/v1/channels/${ch.id}/wechat/enter-group`, { method: "POST", body: JSON.stringify({ groupId: b.groupId }) });
+      setMsg(`已进入微信群「${res.wechatGroup?.name || ""}」并绑定到 Nexus 群聊`);
+      groupsLoadedRef.current.add(ch.id); void fetchWxGroups(ch.id);
+      await load();
+    } catch (e) { setMsg(""); setErr(errMessage(e)); }
+  }
   async function addDirectBinding(ch: any) {
     const b = bind[ch.id + ":direct"] || { groupId: "" };
     if (!b.groupId) { setErr("请选择要直接进入的 Nexus 群聊"); return; }
@@ -663,7 +674,7 @@ export function ChannelsTab() {
                       <button type="button" className="danger small-btn" onClick={() => void wxLogout(ch)}>退出登录</button>
                       <button type="button" className="small-btn" onClick={() => { groupsLoadedRef.current.add(ch.id); void fetchWxGroups(ch.id); }}>刷新微信群</button>
                       <select value={bind[ch.id]?.externalGroupId || ""} onChange={(e) => setBind({ ...bind, [ch.id]: { ...(bind[ch.id] || { groupId: "" }), externalGroupId: e.target.value } })}>
-                        <option value="">{wg.loading ? "加载微信群…" : "选择微信群"}</option>
+                        <option value="">{wg.loading ? "加载微信群…" : (wg.list && wg.list.length ? "选择微信群" : "暂无微信群（先在微信群里发条消息再刷新）")}</option>
                         {(wg.list || []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
                       </select>
                       <select value={bind[ch.id]?.groupId || ""} onChange={(e) => setBind({ ...bind, [ch.id]: { ...(bind[ch.id] || { externalGroupId: "" }), groupId: e.target.value } })}>
@@ -673,6 +684,15 @@ export function ChannelsTab() {
                       <button type="button" onClick={() => void addBinding(ch)}>绑定</button>
                       {wg.error && <span className="chat-error small">{wg.error}</span>}
                     </div>
+                    <div className="small muted" style={{ marginTop: 8 }}>微信端进入同名群聊：选择 Nexus 群聊后点「进入同名微信群」，会自动在微信里创建与 Nexus 群同名的微信群并绑定（已存在同名群则直接绑定），之后在微信端进入该群即可交流。</div>
+                    <div className="inline-form wrap" style={{ marginTop: 4 }}>
+                      <select value={bind[ch.id + ":enter"]?.groupId || ""} onChange={(e) => setBind({ ...bind, [ch.id + ":enter"]: { externalGroupId: "", groupId: e.target.value } })}>
+                        <option value="">选择 Nexus 群聊</option>
+                        {groups.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
+                      </select>
+                      <button type="button" className="primary" onClick={() => void enterWechatGroup(ch)}>进入同名微信群</button>
+                    </div>
+                    <div className="small muted" style={{ marginTop: 8 }}>或绑定已有微信群（只列出近期有消息的群，先在群里发一条消息再点「刷新微信群」）：</div>
                     <div className="small muted" style={{ marginTop: 8 }}>不选微信群，直接进入 Nexus 群（在微信私聊或文件传输助手里发消息，即进入所选群聊与智能体对话）：</div>
                     <div className="inline-form wrap" style={{ marginTop: 4 }}>
                       <select value={bind[ch.id + ":direct"]?.groupId || ""} onChange={(e) => setBind({ ...bind, [ch.id + ":direct"]: { externalGroupId: "direct", groupId: e.target.value } })}>
