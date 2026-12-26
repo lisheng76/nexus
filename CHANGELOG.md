@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.47] - 2026-12-26
+
+### Fixed
+- Single-chat speaker button returned `internal server error` when the user's TTS provider was set to `cosyvoice` but CosyVoice was not installed/downloaded. Synthesis now falls back to edge-tts (with Baidu fallback) when the local CosyVoice engine is unavailable, and unexpected TTS errors are returned as structured JSON errors instead of a generic 500.
+
 ## [1.7.46] - 2026-12-26
 
 ### Fixed
@@ -643,6 +648,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.47]: https://github.com/lisheng76/nexus/releases/tag/v1.7.47
 [1.7.46]: https://github.com/lisheng76/nexus/releases/tag/v1.7.46
 [1.7.45]: https://github.com/lisheng76/nexus/releases/tag/v1.7.45
 [1.7.44]: https://github.com/lisheng76/nexus/releases/tag/v1.7.44

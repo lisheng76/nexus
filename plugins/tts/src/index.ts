@@ -354,7 +354,13 @@ export class TtsService extends Service {
       const prefs = this.getUserPreferences(user.id);
       const provider = typeof body.provider === "string" && body.provider ? body.provider : (prefs.ttsProvider || this.getConfig().defaultProvider);
       const voice = typeof body.voice === "string" && body.voice ? body.voice : (prefs.ttsVoice || "");
-      const audio = await this.synthesize(user.id, text, provider, voice);
+      let audio: { buffer: Buffer; mime: string; file: string };
+      try {
+        audio = await this.synthesize(user.id, text, provider, voice);
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(502, "TTS_FAILED", String((e as Error)?.message || e));
+      }
       rc.res.writeHead(200, {
         "content-type": audio.mime,
         "content-length": audio.buffer.length,
@@ -929,13 +935,29 @@ export class TtsService extends Service {
     } else if (provider === "cosyvoice") {
       const prefs = this.getUserVoicePrefs(userId);
       const modelId = prefs.localTtsModel || this.runtime.defaultModelId("cosyvoice");
-      const status = this.runtime.listModels().find((m) => m.id === modelId);
-      if (!status) throw new HttpError(400, "VOICE_MODEL_NOT_FOUND", `未知本地 TTS 模型：${modelId}`);
-      if (!status.downloaded) throw new HttpError(409, "VOICE_MODEL_NOT_DOWNLOADED", `本地 TTS 模型 ${modelId} 尚未下载，请先在“语音模型”设置中下载`);
-      const local = await this.runtime.synthesizeLocal("cosyvoice", modelId, speechText, voice || "中文女");
-      buffer = local.buffer;
-      mime = local.mime;
-      actualCacheFile = join(this.cacheDir, `${hash}.wav`);
+      try {
+        const status = this.runtime.listModels().find((m) => m.id === modelId);
+        if (!status) throw new HttpError(400, "VOICE_MODEL_NOT_FOUND", `未知本地 TTS 模型：${modelId}`);
+        if (!status.downloaded) throw new HttpError(409, "VOICE_MODEL_NOT_DOWNLOADED", `本地 TTS 模型 ${modelId} 尚未下载，请先在“语音模型”设置中下载`);
+        const local = await this.runtime.synthesizeLocal("cosyvoice", modelId, speechText, voice || "中文女");
+        buffer = local.buffer;
+        mime = local.mime;
+        actualCacheFile = join(this.cacheDir, `${hash}.wav`);
+      } catch (cosyErr) {
+        if (signal?.aborted) throw abortError();
+        // CosyVoice is optional; if it is not installed/downloaded, fall back to edge-tts so playback still works.
+        const fallbackVoice = /Neural$/.test(prefs.ttsVoice || "") ? prefs.ttsVoice : cfg.edgeTts.defaultVoice;
+        try {
+          return await this.synthesize(userId, text, "edge-tts", fallbackVoice, signal);
+        } catch (fallbackErr) {
+          if (signal?.aborted) throw abortError();
+          throw new HttpError(
+            502,
+            "TTS_FAILED",
+            `本地 CosyVoice 不可用（${String((cosyErr as Error)?.message || cosyErr)}）；备用语音合成失败：${String((fallbackErr as Error)?.message || fallbackErr)}`,
+          );
+        }
+      }
     } else if (provider === "openai-tts") {
       const key = cfg.openai.apiKeyEncrypted ? decryptSecret(cfg.openai.apiKeyEncrypted, this.masterKey) : "";
       const baseUrl = normalizeSpeechBase(cfg.openai.baseUrl) || "https://api.openai.com/v1";
