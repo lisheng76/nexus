@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.44] - 2026-12-26
+
+### Added
+- WeChat group member roster: binding/entering a WeChat group now posts a member list (Nexus agents and user members) and pins it as the WeChat group announcement (群公告). Adding or removing an agent/user member in Nexus refreshes the announcement and posts an update in the WeChat group.
+- `@成员名` selection works for both agents and Nexus user members in WeChat: `@智能体名` runs only that agent, `@用户名` addresses that user without triggering agents, and no `@` triggers all agents per the Nexus group mode.
+- Messages sent by Nexus user members in the group are now mirrored to the bound WeChat group with a `[用户名] ` prefix (agent replies keep `[智能体名] `).
+
 ## [1.7.43] - 2026-12-26
 
 ### Fixed
@@ -623,6 +630,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.44]: https://github.com/lisheng76/nexus/releases/tag/v1.7.44
 [1.7.43]: https://github.com/lisheng76/nexus/releases/tag/v1.7.43
 [1.7.42]: https://github.com/lisheng76/nexus/releases/tag/v1.7.42
 [1.7.41]: https://github.com/lisheng76/nexus/releases/tag/v1.7.41

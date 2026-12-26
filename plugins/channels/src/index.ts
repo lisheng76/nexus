@@ -17,6 +17,7 @@ interface GroupsLike {
     options?: { trigger?: "auto" | "mentioned" | "never" },
   ): { message: any; queued: boolean; runId?: string };
   onMessage(listener: (groupId: string, message: any) => void): () => void;
+  onGroupEvent?(listener: (groupId: string, type: string, payload: Record<string, unknown>) => void): () => void;
 }
 
 const PROVIDERS = new Set(["generic", "qq", "wecom", "wechat"]);
@@ -91,6 +92,7 @@ export class ChannelsService extends Service {
   private wechatForwarded = new Set<string>();
   private wechatTextSent = new Set<string>();
   private wechatFilesSent = new Set<string>();
+  private wechatRosterSent = new Set<string>();
 
   constructor(ctx: Context) {
     super(ctx, "channels");
@@ -366,6 +368,9 @@ export class ChannelsService extends Service {
     groups.onMessage((groupId, message) => {
       this.dispatchOutbound(groupId, message);
     });
+    groups.onGroupEvent?.((groupId, type) => {
+      if (type === "members_changed") void this.syncWechatRoster(groupId);
+    });
   }
 
   private get db(): SqliteDatabase {
@@ -437,25 +442,66 @@ export class ChannelsService extends Service {
     return (this.ctx as any).files;
   }
 
-  private groupAgentNames(groupId: string): string[] {
-    const rows = this.db.all<any>(
+  private groupRoster(groupId: string): { title: string; agents: string[]; users: string[] } {
+    const title = String(this.db.get<any>("SELECT title FROM group_sessions WHERE id = ?", groupId)?.title || "Nexus 群聊");
+    const agents = this.db.all<any>(
       "SELECT member_id, display_name FROM group_members WHERE group_id = ? AND member_type = 'agent' ORDER BY order_index ASC, added_at ASC",
       groupId,
-    );
-    return rows.map((r: any) => String(r.display_name || r.member_id || "")).filter(Boolean);
+    ).map((r: any) => String(r.display_name || r.member_id || "")).filter(Boolean);
+    const users = this.db.all<any>(
+      "SELECT member_id, display_name FROM group_members WHERE group_id = ? AND member_type = 'user' ORDER BY order_index ASC, added_at ASC",
+      groupId,
+    ).map((r: any) => String(r.display_name || r.member_id || "")).filter(Boolean);
+    return { title, agents, users };
   }
 
-  /** Post a short welcome message in the WeChat group listing its agents and how to @ them. */
+  private groupAgentNames(groupId: string): string[] {
+    return this.groupRoster(groupId).agents;
+  }
+
+  private wechatRosterText(groupId: string): string {
+    const { title, agents, users } = this.groupRoster(groupId);
+    const lines = [`Nexus 群聊「${title}」成员：`];
+    if (agents.length) lines.push(`智能体：${agents.join("、")}`);
+    if (users.length) lines.push(`用户：${users.join("、")}`);
+    return lines.join("\n");
+  }
+
+  private wechatRosterMessage(groupId: string): string {
+    const roster = this.wechatRosterText(groupId);
+    const example = this.groupRoster(groupId).agents[0] || "OpenCode";
+    return `${roster}\n在微信群输入 @成员名 可指定对话（如 @${example} 你好）；不 @ 时所有智能体按群模式回复。智能体生成的图片和文件也会发到本群。`;
+  }
+
+  /** Post a welcome message in the WeChat group listing its Nexus agents and user members, and pin the roster as the group announcement. */
   private async sendWechatIntro(ch: any, externalGroupId: string, groupId: string, groupTitle: string): Promise<void> {
     try {
-      const names = this.groupAgentNames(groupId);
-      const title = groupTitle || String(this.db.get<any>("SELECT title FROM group_sessions WHERE id = ?", groupId)?.title || "Nexus 群聊");
-      const example = names[0] || "OpenCode";
-      const text = `本群已接入 Nexus 群聊「${title}」。` +
-        (names.length ? `群内智能体：${names.join("、")}。` : "") +
-        `发送 @智能体名 可指定回复（如 @${example} 你好）；不 @ 时所有智能体按群模式回复。智能体生成的图片和文件也会发到本群。`;
+      const text = this.wechatRosterMessage(groupId);
       await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text, channelId: ch.id }, 20000);
+      try { await this.bridgeCall(ch, "POST", "/announcement", { groupId: externalGroupId, text: this.wechatRosterText(groupId), channelId: ch.id }, 15000); } catch { /* announcement is best-effort */ }
+      this.wechatRosterSent.add(`${ch.id}:${externalGroupId}:${text}`);
+      if (this.wechatRosterSent.size > 3000) this.wechatRosterSent.clear();
     } catch { /* intro is best-effort */ }
+  }
+
+  /** Keep the WeChat group's displayed member roster in sync when Nexus agents/users join or leave. */
+  private async syncWechatRoster(groupId: string): Promise<void> {
+    const bindings = this.db.all<any>("SELECT * FROM channel_group_bindings WHERE group_id = ?", groupId);
+    for (const b of bindings) {
+      const externalGroupId = String(b.external_group_id || "");
+      if (!externalGroupId.endsWith("@chatroom")) continue;
+      const ch = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ? AND enabled = 1", b.channel_id);
+      if (!ch || ch.provider !== "wechat") continue;
+      const text = this.wechatRosterMessage(groupId);
+      const key = `${ch.id}:${externalGroupId}:${text}`;
+      if (this.wechatRosterSent.has(key)) continue;
+      this.wechatRosterSent.add(key);
+      if (this.wechatRosterSent.size > 3000) this.wechatRosterSent.clear();
+      try {
+        await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text: `群成员已更新：\n${text}`, channelId: ch.id }, 20000);
+        try { await this.bridgeCall(ch, "POST", "/announcement", { groupId: externalGroupId, text: this.wechatRosterText(groupId), channelId: ch.id }, 15000); } catch { /* best-effort */ }
+      } catch { /* bridge offline: best effort */ }
+    }
   }
 
   private async sendWechatFile(ch: any, externalGroupId: string, groupId: string, messageId: string, block: any): Promise<void> {
@@ -478,11 +524,12 @@ export class ChannelsService extends Service {
   }
 
   private forwardToWechat(ch: any, externalGroupId: string, groupId: string, message: any): void {
-    if (!message || message.senderType !== "agent" || message.status !== "done") return;
+    if (!message || (message.senderType !== "agent" && message.senderType !== "user")) return;
+    if (message.status !== "done" && message.status !== "queued") return;
     const blocks = Array.isArray(message.content) ? message.content : [];
     const raw = blocks.filter((b: any) => b && b.type === "text").map((b: any) => String(b.text || "")).join("\n").trim();
     const plain = raw ? markdownToPlainText(raw) : "";
-    const agentName = message.senderName || message.agentId || "智能体";
+    const senderName = message.senderName || message.agentId || (message.senderType === "user" ? "用户" : "智能体");
     const textKey = `${ch.id}:${externalGroupId}:${message.id}`;
     const chunks = plain ? splitTextChunks(plain, 1500) : [];
     if (chunks.length && !this.wechatTextSent.has(textKey)) {
@@ -491,7 +538,7 @@ export class ChannelsService extends Service {
       void (async () => {
         for (let i = 0; i < chunks.length; i++) {
           try {
-            await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text: (i === 0 ? `[${agentName}] ` : "") + chunks[i], channelId: ch.id }, 20000);
+            await this.bridgeCall(ch, "POST", "/send", { groupId: externalGroupId, text: (i === 0 ? `[${senderName}] ` : "") + chunks[i], channelId: ch.id }, 20000);
           } catch {
             break; // bridge offline or WeChat send failed: best effort
           }

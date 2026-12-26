@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.43-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.44-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.44 — 2026-12-26
+- WeChat groups now display the Nexus group roster: binding/entering posts a member list (agents + user members) and pins it as the WeChat group announcement; adding/removing agents or user members refreshes the announcement and posts an update.
+- `@member` selection in WeChat works for agents and user members: `@AgentName` runs only that agent, `@UserName` addresses that user without triggering agents, and no `@` lets all agents reply per the group mode.
+- Nexus user member messages are mirrored to the bound WeChat group with a `[UserName] ` prefix (agent replies keep `[AgentName] `).
 
 ### v1.7.43 — 2026-12-26
 - Fixed the personal WeChat direct binding forwarding official/service-account broadcasts (People's Daily, CCTV News, etc.) into the Nexus group as members: the bridge now filters official accounts by `verify_flag & 8` / `gh_` prefix, and stray official-account members and placeholder messages were removed from the bound group.

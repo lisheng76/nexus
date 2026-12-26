@@ -684,7 +684,7 @@ export function ChannelsTab() {
                       <button type="button" onClick={() => void addBinding(ch)}>绑定</button>
                       {wg.error && <span className="chat-error small">{wg.error}</span>}
                     </div>
-                    <div className="small muted" style={{ marginTop: 8 }}>微信端进入同名群聊：选择 Nexus 群聊后点「进入同名微信群」，会自动在微信里创建与 Nexus 群同名的微信群并绑定（已存在同名群则直接绑定）。群里会收到成员列表说明；@智能体名 可指定回复，智能体回复带 [智能体名] 前缀，生成的图片直接显示、文件以文件消息发送。</div>
+                    <div className="small muted" style={{ marginTop: 8 }}>微信端进入同名群聊：选择 Nexus 群聊后点「进入同名微信群」，会自动在微信里创建与 Nexus 群同名的微信群并绑定（已存在同名群则直接绑定）。群里会收到并置顶（群公告）成员列表：智能体和其他用户成员都会列出，输入 @成员名 可指定与之对话；其他用户成员在 Nexus 群里的消息也会带 [用户名] 前缀显示到微信群，智能体回复带 [智能体名] 前缀，生成的图片直接显示、文件以文件消息发送。</div>
                     <div className="inline-form wrap" style={{ marginTop: 4 }}>
                       <select value={bind[ch.id + ":enter"]?.groupId || ""} onChange={(e) => setBind({ ...bind, [ch.id + ":enter"]: { externalGroupId: "", groupId: e.target.value } })}>
                         <option value="">选择 Nexus 群聊</option>

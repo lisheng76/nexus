@@ -54,7 +54,7 @@ function makeClient(base) {
 }
 
 test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger rules and plain-text agent replies", async (t) => {
-  const calls = { bindings: [], unbound: [], sent: [], logout: 0 };
+  const calls = { bindings: [], unbound: [], sent: [], announcements: [], logout: 0 };
   const mockPort = await freePort();
   const mock = http.createServer((req, res) => {
     const chunks = [];
@@ -70,6 +70,7 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
       if (req.method === "POST" && url === "/bindings") { calls.bindings.push(JSON.parse(bodyText)); return json(200, { ok: true }); }
       if (req.method === "POST" && url === "/unbind") { calls.unbound.push(JSON.parse(bodyText)); return json(200, { ok: true }); }
       if (req.method === "POST" && url === "/send") { calls.sent.push(JSON.parse(bodyText)); return json(200, { ok: true }); }
+      if (req.method === "POST" && url === "/announcement") { calls.announcements.push(JSON.parse(bodyText)); return json(200, { ok: true }); }
       if (req.method === "POST" && url === "/logout") { calls.logout++; return json(200, { ok: true }); }
       return json(404, { error: "not found" });
     });
@@ -143,11 +144,17 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   assert.equal(calls.bindings[0].externalGroupId, "room1@chatroom");
   assert.equal(calls.bindings[0].channelId, chId);
   assert.ok(calls.bindings[0].webhookUrl.startsWith(`http://127.0.0.1:${port}/api/v1/channels/${chId}/webhook?token=`), calls.bindings[0].webhookUrl);
-  // Binding a WeChat group posts a welcome message listing the group's agents.
+  // Binding a WeChat group posts a roster message (agents + user members) and pins the roster as group announcement.
   for (let i = 0; i < 20 && calls.sent.length < 1; i++) await sleep(100);
+  for (let i = 0; i < 20 && calls.announcements.length < 1; i++) await sleep(100);
   const baseline = calls.sent.length;
-  assert.ok(baseline >= 1 && calls.sent[0].text.includes("本群已接入"), JSON.stringify(calls.sent));
-  assert.ok(calls.sent[0].text.includes("Echo（内置测试）"), JSON.stringify(calls.sent));
+  assert.ok(baseline >= 1, JSON.stringify(calls.sent));
+  assert.ok(calls.sent[0].text.includes("Nexus 群聊「微信群桥接」成员"), JSON.stringify(calls.sent[0]));
+  assert.ok(calls.sent[0].text.includes("智能体：Echo（内置测试）"), JSON.stringify(calls.sent[0]));
+  assert.ok(calls.sent[0].text.includes("用户：Administrator"), JSON.stringify(calls.sent[0]));
+  assert.ok(calls.sent[0].text.includes("@Echo（内置测试）"), JSON.stringify(calls.sent[0]));
+  assert.equal(calls.announcements[0].groupId, "room1@chatroom");
+  assert.ok(calls.announcements[0].text.includes("用户：Administrator"), JSON.stringify(calls.announcements[0]));
 
   const detail = async () => (await admin.api("GET", `/api/v1/groups/${gid}`)).data;
   const waitIdle = async () => {
@@ -203,14 +210,22 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   assert.ok(d.messages.some((m) => m.senderType === "channel_contact" && m.content[0].text === "[图片]"));
   assert.equal(calls.sent.length, baseline + 2);
 
-  // 5) Human messages in the Nexus group are never forwarded to WeChat.
+  // 5) Nexus user member messages are shown in the WeChat group with a [user name] prefix; the agent reply follows.
   const human = await admin.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@Echo 来自 Nexus" });
   assert.equal(human.status, 201);
   await waitIdle();
-  for (let i = 0; i < 30 && calls.sent.length < baseline + 3; i++) await sleep(100);
-  // Exactly one new WeChat message: the agent reply. The human message itself is not forwarded.
-  assert.equal(calls.sent.length, baseline + 3, JSON.stringify(calls.sent.map((s) => s.text)));
-  assert.equal(calls.sent[baseline + 2].text, "[Echo（内置测试）] Echo: @Echo 来自 Nexus");
+  for (let i = 0; i < 40 && calls.sent.length < baseline + 4; i++) await sleep(100);
+  assert.equal(calls.sent.length, baseline + 4, JSON.stringify(calls.sent.map((s) => s.text)));
+  assert.equal(calls.sent[baseline + 2].text, "[Administrator] @Echo 来自 Nexus");
+  assert.equal(calls.sent[baseline + 3].text, "[Echo（内置测试）] Echo: @Echo 来自 Nexus");
+
+  // 5b) @mentioning a Nexus user member (no agent mentioned) does not run any agent.
+  const toUser = await webhook({ externalId: "wx_u1", senderName: "张三", content: "@Administrator 你好", externalGroupId: "room1@chatroom", atBot: true, trigger: "auto" });
+  assert.equal(toUser.status, 200);
+  await sleep(600);
+  d = await detail();
+  assert.ok(!d.messages.some((m) => m.senderType === "agent" && m.content?.[0]?.text?.includes("Administrator")), "user-only mention must not trigger agents");
+  assert.equal(calls.sent.length, baseline + 4);
 
   // 6) Group with two agents: replies are prefixed with [agent name] and long replies are split into chunks.
   const echoB = await admin.api("POST", "/api/v1/admin/agents", { id: "echo-b", name: "EchoB", kind: "local", scope: "system", config: { adapter: "echo" } });

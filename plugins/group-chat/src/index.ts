@@ -73,12 +73,11 @@ function rowToMember(r: any) {
     addedAt: String(r.added_at),
   };
 }
-/** True when the trigger text @mentions this agent (by display name, agent name or id). */
-function isAgentMentioned(text: string, member: any, agent?: AgentDefinition | null, alias?: string): boolean {
+function mentionsAnyName(text: string, rawNames: Array<string | null | undefined>): boolean {
   const hay = String(text || "").toLowerCase();
   if (!hay.includes("@")) return false;
   const names = new Set<string>();
-  for (const raw of [member?.displayName, agent?.name, member?.id, agent?.id, alias]) {
+  for (const raw of rawNames) {
     if (!raw) continue;
     const name = String(raw).trim();
     if (!name) continue;
@@ -96,6 +95,16 @@ function isAgentMentioned(text: string, member: any, agent?: AgentDefinition | n
     }
   }
   return false;
+}
+
+/** True when the trigger text @mentions this agent (by display name, agent name or id). */
+function isAgentMentioned(text: string, member: any, agent?: AgentDefinition | null, alias?: string): boolean {
+  return mentionsAnyName(text, [member?.displayName, agent?.name, member?.id, agent?.id, alias]);
+}
+
+/** True when the trigger text @mentions this Nexus user member (display name or username). */
+function isUserMentioned(text: string, member: any, user?: any): boolean {
+  return mentionsAnyName(text, [member?.displayName, user?.display_name, user?.username, member?.id]);
 }
 
 function rowToGroupMessage(r: any) {
@@ -153,6 +162,11 @@ export class GroupChatService extends Service {
     return members.filter((m: any) => isAgentMentioned(text, m, this.agents.getAgent(m.id), aliasByAgent.get(String(m.id))));
   }
 
+  private mentionedUsersFor(groupId: string, text: string): any[] {
+    const members = this.db.all<any>("SELECT * FROM group_members WHERE group_id = ? AND member_type = 'user' ORDER BY order_index ASC, added_at ASC", groupId).map(rowToMember);
+    return members.filter((m: any) => isUserMentioned(text, m, this.db.get<any>("SELECT id, username, display_name FROM users WHERE id = ?", m.id)));
+  }
+
   /**
    * Append a message from an external channel (e.g. WeChat) as a channel_contact member.
    * trigger: "auto" runs the group as usual (no @mention → all agents per mode), "mentioned" only runs
@@ -171,7 +185,12 @@ export class GroupChatService extends Service {
       );
     }
     const triggerMode = options?.trigger || "auto";
-    const recordOnly = triggerMode === "never" || (triggerMode === "mentioned" && !this.mentionedAgentsFor(groupId, text, String(groupRow.owner_user_id)).length);
+    const ownerUserId = String(groupRow.owner_user_id);
+    const mentionedAgents = this.mentionedAgentsFor(groupId, text, ownerUserId);
+    const mentionedUsers = this.mentionedUsersFor(groupId, text);
+    // A message that @mentions user member(s) only (no agent) is addressed to those users, so agents stay silent.
+    const addressedToUser = mentionedUsers.length > 0 && mentionedAgents.length === 0;
+    const recordOnly = triggerMode === "never" || (triggerMode === "mentioned" && !mentionedAgents.length) || addressedToUser;
     const msgId = newId("gmsg");
     const now = nowIso();
     const running = recordOnly ? false : this.activeRuns.has(groupId);
@@ -369,6 +388,7 @@ export class GroupChatService extends Service {
       if (type === "user" && memberId === group.ownerUserId) throw new HttpError(400, "OWNER_CANNOT_LEAVE", "Group owner cannot be removed");
       const res = this.db.run("DELETE FROM group_members WHERE group_id = ? AND member_type = ? AND member_id = ?", group.id, type, memberId);
       if (res.changes === 0) throw new HttpError(404, "MEMBER_NOT_FOUND", "Member not found");
+      if (type === "agent" || type === "user") this.emitGroupEvent(group.id, "members_changed", { groupId: group.id });
       rc.sendJson(200, { group: this.getGroupDetail(user, group.id) });
     });
 
@@ -548,6 +568,7 @@ export class GroupChatService extends Service {
       "INSERT INTO group_members (group_id, member_type, member_id, display_name, config_json, order_index, added_at) VALUES (?, ?, ?, ?, '{}', ?, ?)",
       groupId, type, id, displayName, order, now,
     );
+    if (type === "agent" || type === "user") this.emitGroupEvent(groupId, "members_changed", { groupId });
     return rowToMember(this.db.get<any>("SELECT * FROM group_members WHERE group_id = ? AND member_type = ? AND member_id = ?", groupId, type, id));
   }
 
@@ -700,12 +721,13 @@ export class GroupChatService extends Service {
       const aliasUserId = trigger && trigger.sender_type === "user" && trigger.sender_id ? String(trigger.sender_id) : actor.id;
       const aliasRows = this.db.all<any>("SELECT agent_id, alias FROM user_agent_settings WHERE user_id = ? AND alias != ''", aliasUserId);
       const aliasByAgent = new Map<string, string>(aliasRows.map((r: any) => [String(r.agent_id), String(r.alias)]));
-      // @mentioned agents reply when any are mentioned; without @mentions all agents reply according to the group mode.
+      // @mentioned agents reply when any are mentioned; @user-only messages stay with users; otherwise all agents reply per mode.
       const mentionedAgents = allAgentMembers.filter((m: any) => isAgentMentioned(promptTrigger, m, this.agents.getAgent(m.id), aliasByAgent.get(String(m.id))));
+      const mentionedUsers = members.filter((m: any) => m.type === "user").filter((m: any) => isUserMentioned(promptTrigger, m, this.db.get<any>("SELECT id, username, display_name FROM users WHERE id = ?", m.id)));
       const targetIds = options?.targetAgentIds?.length ? new Set(options.targetAgentIds) : null;
       const agentMembers = targetIds
         ? allAgentMembers.filter((m: any) => targetIds.has(String(m.id)))
-        : (mentionedAgents.length ? mentionedAgents : allAgentMembers);
+        : (mentionedAgents.length ? mentionedAgents : (mentionedUsers.length ? [] : allAgentMembers));
       const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
       let triggerContext = "";
       if (trigger) {

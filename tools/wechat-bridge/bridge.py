@@ -853,6 +853,12 @@ def make_handler(bridge):
                 if method == "POST" and path == "/send":
                     b = self._body()
                     return self._send(200, {"ok": bridge.send(str(b.get("groupId") or ""), str(b.get("text") or ""), str(b.get("channelId") or ""))})
+                if method == "POST" and path == "/send-rich":
+                    b = self._body()
+                    return self._send(200, {"ok": bridge.send_rich(str(b.get("groupId") or ""), str(b.get("text") or ""), str(b.get("header") or ""), str(b.get("channelId") or ""))})
+                if method == "POST" and path == "/announcement":
+                    b = self._body()
+                    return self._send(200, {"ok": bridge.set_announcement(str(b.get("groupId") or ""), str(b.get("text") or ""))})
                 if method == "POST" and path == "/bindings":
                     b = self._body()
                     bridge.add_binding(str(b.get("externalGroupId") or ""), str(b.get("channelId") or ""), str(b.get("webhookUrl") or ""))
