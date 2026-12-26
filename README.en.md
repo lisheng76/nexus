@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.36-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.37-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,9 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.37 — 2026-12-26
+- Fixed the gateway crashing during realtime calls when a local speech recognition / synthesis worker exited: only that request fails now, the unusable worker is stopped and a fresh one is started for the next request.
 
 ### v1.7.36 — 2026-12-25
 - Two or more people can meet without an agent. Online members can accept invitations on any page and enable video after joining.

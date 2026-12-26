@@ -545,6 +545,8 @@ export class VoiceRuntime {
     child.stderr.on("data", (d) => { entry.stderr += d.toString("utf8"); if (entry.stderr.length > 8000) entry.stderr = entry.stderr.slice(-8000); });
     const failAll = (err: Error) => {
       entry.alive = false;
+      // The worker is unusable from here on; stop it so a broken-pipe worker cannot linger.
+      try { child.kill(); } catch { /* already gone */ }
       if (!settledReady) { settledReady = true; rejectReady(err); }
       for (const p of entry.pending.values()) {
         clearTimeout(p.timer);
@@ -555,6 +557,9 @@ export class VoiceRuntime {
     };
     child.on("error", (e) => failAll(new Error(`无法启动本地语音引擎：${e.message}`)));
     child.on("close", (code) => failAll(new Error(`本地语音引擎已退出 (${code ?? "?"}): ${entry.stderr.trim().slice(-400)}`)));
+    // A worker that exits closes its stdin pipe; the resulting async EPIPE must fail the pending call
+    // instead of surfacing as an unhandled 'error' event, which would crash the whole gateway.
+    child.stdin.on("error", (e) => failAll(new Error(`本地语音引擎连接已断开: ${e.message}`)));
     this.workers.set(key, entry);
     const readyTimer = setTimeout(() => {
       if (!settledReady) failAll(new Error(`本地语音引擎加载超时：${engine}`));
@@ -579,7 +584,12 @@ export class VoiceRuntime {
       }, timeoutMs);
       entry.pending.set(id, { resolve: resolveCall, reject: rejectCall, timer });
       try {
-        entry.child.stdin.write(JSON.stringify({ id, action, ...payload }) + "\n");
+        entry.child.stdin.write(JSON.stringify({ id, action, ...payload }) + "\n", (err) => {
+          if (!err) return;
+          clearTimeout(timer);
+          entry.pending.delete(id);
+          rejectCall(err instanceof Error ? err : new Error(String(err)));
+        });
       } catch (e) {
         clearTimeout(timer);
         entry.pending.delete(id);

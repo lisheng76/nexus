@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.36-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.37-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.37 — 2026-12-26
+- 修复实时通话中本地语音识别/合成工作进程退出时网关整体崩溃的问题：现在只让当前这一次请求失败，停掉失效的工作进程，下一次请求自动重新启动。
 
 ### v1.7.36 — 2026-12-25
 - 两名或更多用户可发起纯人群通话。在线成员在任意页面点“同意”即可加入，摄像头默认关闭。
