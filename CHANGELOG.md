@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.79] - 2026-12-27
+
+### Changed
+- Workspace file manager: added a separator line between the ??? toolbar (breadcrumb + 4 buttons) and the file list, centered in the gap with balanced spacing above and below.
+
 ## [1.7.78] - 2026-12-27
 
 ### Changed
@@ -832,6 +837,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.79]: https://github.com/lisheng76/nexus/releases/tag/v1.7.79
 [1.7.78]: https://github.com/lisheng76/nexus/releases/tag/v1.7.78
 [1.7.77]: https://github.com/lisheng76/nexus/releases/tag/v1.7.77
 [1.7.76]: https://github.com/lisheng76/nexus/releases/tag/v1.7.76
