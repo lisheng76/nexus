@@ -728,9 +728,11 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                   <span className="title">{s.title || "新会话"}</span>
                   {s.archived && <span className="tag session-archived-tag">已归档</span>}
                   {s.shared && <span className="session-shared-mark" title="已分享" aria-label="已分享">🔗</span>}
-                  {s.running && <span className="running-dot" title="运行中" aria-label="运行中" />}
                 </span>
-                <span className="muted small">{agentLabelOf(agents.find((a) => a.id === s.agentId), s.agentName || s.agentId)}</span>
+                <span className="muted small session-agent-row">
+                  {s.running && <span className="running-dot" title="运行中" aria-label="运行中" />}
+                  {agentLabelOf(agents.find((a) => a.id === s.agentId), s.agentName || s.agentId)}
+                </span>
               </button>
               <button type="button" className="chat-session-more" title="会话操作" aria-label="会话操作" onClick={(e) => openSessionMenu(e, s)}>⋯</button>
             </div>
