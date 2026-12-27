@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.49-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.50-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.50 — 2026-12-26
+- 修复微信群生成文件渲染：修复语音消息发送（`uploadvoice` 响应 BaseResponse 在字段 10，失败时回退文件消息）；桥接 `/send-file` 请求体上限从 1MB 提升到 45MB、Nexus 转发上限提升到 20MB，较大图片/视频/音频不再被丢弃；回复里 Markdown 图片/文件链接引用的工作区文件（如复用的 sine.png）也会转发到微信渲染。
 
 ### v1.7.49 — 2026-12-26
 - 微信「直接进入 Nexus 群」下所有私聊消息（包括别人发来的和你自己从手机发的文件传输助手/好友私聊）都只记录到绑定群，不触发智能体也不自动回复；智能体只在绑定的微信群（群聊）里回复。

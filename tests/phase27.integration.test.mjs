@@ -54,7 +54,7 @@ function makeClient(base) {
 }
 
 test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger rules and plain-text agent replies", async (t) => {
-  const calls = { bindings: [], unbound: [], sent: [], announcements: [], logout: 0 };
+  const calls = { bindings: [], unbound: [], sent: [], announcements: [], files: [], logout: 0 };
   const mockPort = await freePort();
   const mock = http.createServer((req, res) => {
     const chunks = [];
@@ -71,6 +71,7 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
       if (req.method === "POST" && url === "/unbind") { calls.unbound.push(JSON.parse(bodyText)); return json(200, { ok: true }); }
       if (req.method === "POST" && url === "/send") { calls.sent.push(JSON.parse(bodyText)); return json(200, { ok: true }); }
       if (req.method === "POST" && url === "/announcement") { calls.announcements.push(JSON.parse(bodyText)); return json(200, { ok: true }); }
+      if (req.method === "POST" && url === "/send-file") { calls.files.push(JSON.parse(bodyText)); return json(200, { ok: true }); }
       if (req.method === "POST" && url === "/logout") { calls.logout++; return json(200, { ok: true }); }
       return json(404, { error: "not found" });
     });
@@ -265,6 +266,16 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   assert.ok(sent.every((s) => s.groupId === "room2@chatroom"));
   assert.ok(sent.every((s) => s.text.length <= 1520), `chunks should be split: ${sent.map((s) => s.text.length)}`);
   assert.ok(sent.length >= 6, `two 3200-char replies should split into at least 6 chunks: ${sent.length}`);
+
+  // 6b) Workspace files referenced by Markdown links/images in a reply are forwarded to WeChat too.
+  const up = await admin.api("POST", "/api/v1/files/upload", { name: "ref-test.png", path: "ref-test.png", dataBase64: Buffer.from("fake-png-bytes").toString("base64") });
+  assert.equal(up.status, 201, JSON.stringify(up.data));
+  const beforeRefFiles = calls.files.length;
+  const refMsg = await admin.api("POST", `/api/v1/groups/${gid}/messages`, { content: "看这个 ![图](ref-test.png)" });
+  assert.equal(refMsg.status, 201, JSON.stringify(refMsg.data));
+  await waitIdle();
+  for (let i = 0; i < 40 && calls.files.length <= beforeRefFiles; i++) await sleep(100);
+  assert.ok(calls.files.slice(beforeRefFiles).some((f) => f.name === "ref-test.png" && f.groupId === "room1@chatroom"), JSON.stringify(calls.files.map((f) => f.name)));
 
   // 7) General channel settings: edit, disable/enable, unbind, delete (bridge is kept in sync).
   const patched = await admin.api("PATCH", `/api/v1/channels/${chId}`, { name: "改名后的微信", enabled: false });

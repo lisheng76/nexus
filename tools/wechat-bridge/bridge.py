@@ -531,6 +531,9 @@ class Bridge:
                         pass
             elif is_audio:
                 r = self._send_voice(target, tmp)
+                if r is not None and r.returncode != 0:
+                    self._log(f"sendvoice failed, falling back to file: {(r.stderr or r.stdout or '').strip()[:200]}")
+                    r = None
             if r is None:
                 r = self._cli(["send", "--to", target, "--file", str(tmp)], timeout=90)
             if r.returncode != 0:
@@ -743,8 +746,6 @@ class Bridge:
             if not self.contacts_by_id:
                 self._load_directory()
             mtype = int(m.get("type") or 0)
-            if mtype != 1:
-                self._log(f"non-text message type={mtype} peer={peer} out={outgoing} id={m.get('id')} targets={len(targets)}")
             if outgoing and mtype != 1 and self._is_file_echo(peer):
                 return
             if is_group:
@@ -912,7 +913,7 @@ def make_handler(bridge):
                 n = int(self.headers.get("content-length") or 0)
             except ValueError:
                 n = 0
-            if n > 1024 * 1024:
+            if n > 45 * 1024 * 1024:
                 raise ApiError(413, "payload too large")
             raw = self.rfile.read(n) if n > 0 else b""
             if not raw:

@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.50] - 2026-12-26
+
+### Fixed
+- WeChat media rendering for generated files: fixed native voice-message sending (`uploadvoice` response parses `BaseResponse` from field 10; failed audio now falls back to a file message), raised the bridge `/send-file` body limit from 1 MB to 45 MB and Nexus forwarding limit to 20 MB so larger images/videos/audio are not dropped, and Markdown links/images in replies now forward referenced workspace files (e.g. reused `sine.png`) to WeChat even when the file was not modified in that run.
+
 ## [1.7.49] - 2026-12-26
 
 ### Fixed
@@ -658,6 +663,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.50]: https://github.com/lisheng76/nexus/releases/tag/v1.7.50
 [1.7.49]: https://github.com/lisheng76/nexus/releases/tag/v1.7.49
 [1.7.48]: https://github.com/lisheng76/nexus/releases/tag/v1.7.48
 [1.7.47]: https://github.com/lisheng76/nexus/releases/tag/v1.7.47

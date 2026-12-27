@@ -550,7 +550,7 @@ export class ChannelsService extends Service {
       if (!ownerId || !this.files?.resolveSafe) return;
       const abs = await this.files.resolveSafe(ownerId, relPath);
       const data = await readFile(abs);
-      if (!data.length || data.length > 15 * 1024 * 1024) return;
+      if (!data.length || data.length > 20 * 1024 * 1024) return;
       const name = String(block?.name || relPath.split("/").pop() || "file");
       const mime = String(block?.mime || "application/octet-stream");
       await this.bridgeCall(ch, "POST", "/send-file", { groupId: externalGroupId, name, mime, dataBase64: data.toString("base64"), channelId: ch.id }, 60000);
@@ -580,7 +580,36 @@ export class ChannelsService extends Service {
       })();
     }
     const files = blocks.filter((b: any) => b && b.type === "file" && b.path);
+    const sentPaths = new Set<string>(files.map((f: any) => String(f.path).replace(/\\/g, "/").replace(/^\.\//, "")));
     for (const f of files) void this.sendWechatFile(ch, externalGroupId, groupId, String(message.id), f);
+    // Also forward workspace files referenced by Markdown links/images in the reply (e.g. sine.png reused from earlier runs).
+    const referenced: string[] = [];
+    const linkRe = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+    for (const b of blocks) {
+      if (!b || b.type !== "text") continue;
+      let m: RegExpExecArray | null;
+      linkRe.lastIndex = 0;
+      while ((m = linkRe.exec(String(b.text || "")))) {
+        let target = String(m[1] || "").trim();
+        if (!target || /^(?:https?:|data:|mailto:|#)/i.test(target) || target.startsWith("//")) continue;
+        target = target.split(/[?#]/)[0].replace(/^file:\/\//i, "");
+        try { target = decodeURIComponent(target); } catch { /* keep raw */ }
+        target = target.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+        if (!target || sentPaths.has(target)) continue;
+        sentPaths.add(target);
+        referenced.push(target);
+      }
+    }
+    for (const rel of referenced) {
+      void (async () => {
+        try {
+          const ownerId = String(this.db.get<any>("SELECT owner_user_id FROM group_sessions WHERE id = ?", groupId)?.owner_user_id || "");
+          if (!ownerId || !this.files?.workspaceFileInfo) return;
+          const info = await this.files.workspaceFileInfo(ownerId, rel);
+          await this.sendWechatFile(ch, externalGroupId, groupId, String(message.id), { path: info.path, name: info.name, mime: info.mime });
+        } catch { /* referenced path is not a workspace file */ }
+      })();
+    }
   }
 
   private dispatchOutbound(groupId: string, message: any): void {

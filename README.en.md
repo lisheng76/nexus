@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.49-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.50-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,9 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.50 — 2026-12-26
+- Fixed WeChat rendering of generated files: native voice messages now send correctly (`uploadvoice` parses `BaseResponse` from field 10; failures fall back to a file message); bridge `/send-file` body limit raised from 1 MB to 45 MB and Nexus forwarding limit to 20 MB so larger images/videos/audio are not dropped; Markdown links/images in replies now forward referenced workspace files (e.g. reused `sine.png`) to WeChat.
 
 ### v1.7.49 — 2026-12-26
 - Under the WeChat "direct" binding, all private messages (both from other people and the user's own outgoing phone messages in File Transfer Helper/friend chats) are only recorded in the bound Nexus group and never trigger agents or auto-replies. Agents reply only in bound WeChat group chats.

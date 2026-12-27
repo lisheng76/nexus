@@ -221,10 +221,10 @@ index 0000000..ea95830
 +}
 diff --git a/internal/native/media.go b/internal/native/media.go
 new file mode 100644
-index 0000000..638cf29
+index 0000000..f60843c
 --- /dev/null
 +++ b/internal/native/media.go
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,168 @@
 +package native
 +
 +import (
@@ -375,8 +375,20 @@ index 0000000..638cf29
 +		if err != nil {
 +			return err
 +		}
-+		if err = requireSuccess(resp); err != nil {
++		// UploadVoiceResponse puts BaseResponse at field 10 (not field 1 like most responses).
++		baseResp, err := optionalBytes(resp, 10)
++		if err != nil {
 +			return err
++		}
++		if len(baseResp) == 0 {
++			return errors.New("uploadvoice response missing base response")
++		}
++		code, err := getInt(baseResp, 1)
++		if err != nil {
++			return err
++		}
++		if code != 0 {
++			return fmt.Errorf("native API status %d", int32(code))
 +		}
 +	}
 +	return nil
