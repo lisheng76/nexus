@@ -48,7 +48,6 @@ interface ActiveRun {
   messageId: string;
   agentId: string;
   seq: number;
-  steerMessageId?: string | null;
 }
 
 const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
@@ -478,10 +477,11 @@ export class ChatService extends Service {
       const msgId = newId("msg");
       const now = nowIso();
       const activeRun = this.activeRuns.get(session.id) || null;
+      const queued = !!activeRun;
       this.db.transaction(() => {
         this.db.run(
-          "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, created_at) VALUES (?, ?, ?, 'user', ?, 'sent', ?, ?)",
-          msgId, session.id, user.id, JSON.stringify(blocks), session.agentId, now,
+          "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?, ?)",
+          msgId, session.id, user.id, JSON.stringify(blocks), queued ? "queued" : "sent", session.agentId, now,
         );
         for (const b of blocks) {
           if (b.type === "file") this.db.run("UPDATE chat_attachments SET message_id = ? WHERE id = ?", msgId, b.id);
@@ -496,13 +496,11 @@ export class ChatService extends Service {
         }
       });
       const message = rowToMessage(this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", msgId));
-      if (activeRun) {
-        // Steering: do not queue. Abort the in-flight run and immediately restart it with the
-        // new message included, so the agent replies to the combined context in one response.
-        activeRun.steerMessageId = msgId;
-        this.emitEvent(session.id, activeRun.runId, "steer", { message });
-        try { activeRun.controller.abort(); } catch { /* ignore */ }
-        rc.sendJson(202, { message, queued: false, steered: true });
+      if (queued) {
+        // Append to the running task: let the current task finish (previous reply is kept), then
+        // immediately run the appended message with the completed conversation as context.
+        this.emitEvent(session.id, activeRun?.runId || "queue", "queued", { message });
+        rc.sendJson(202, { message, queued: true, steered: false });
         return;
       }
       const runId = newId("run");
@@ -937,10 +935,6 @@ export class ChatService extends Service {
       const syncFiles = senderBlocks
         .filter((b): b is Extract<ContentBlock, { type: "file" }> => b.type === "file" && typeof b.path === "string" && !!b.path)
         .map((b) => b.path);
-      const isSteerSuperseded = () => {
-        const active = this.activeRuns.get(sessionId);
-        return !!active && active.runId === runId && !!active.steerMessageId;
-      };
 
       const runInSessionWorkspace = async () => {
         const prep = await this.files.withWorkspaceLock(user.id, async () => {
@@ -1005,14 +999,6 @@ export class ChatService extends Service {
       };
 
       const { result, generated } = await runInSessionWorkspace();
-      if (isSteerSuperseded()) {
-        // Superseded by a steering message: hide the cancelled partial reply so the user only sees
-        // the previous message(s) plus the new message answered together in one combined reply.
-        this.db.run("UPDATE chat_messages SET active = 0 WHERE id = ?", assistantId);
-        flushDeltas();
-        this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status: "steered", error: null });
-        return;
-      }
       const content: ContentBlock[] = [];
       if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });
       if (result.text) content.push({ type: "text", text: result.text });
@@ -1032,11 +1018,6 @@ export class ChatService extends Service {
     } catch (err) {
       flushDeltas();
       const message = String((err as Error)?.message || err);
-      if (isSteerSuperseded()) {
-        this.db.run("UPDATE chat_messages SET active = 0 WHERE id = ?", assistantId);
-        this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status: "steered", error: null });
-        return;
-      }
       const existing = this.db.get<any>("SELECT id FROM chat_messages WHERE id = ?", assistantId);
       if (!existing) {
         try {
@@ -1063,22 +1044,7 @@ export class ChatService extends Service {
       pendingThinking = "";
       this.promptOverrides.delete(userMessageId);
       const active = this.activeRuns.get(sessionId);
-      let steerMessageId: string | null = null;
-      if (active && active.runId === runId) {
-        steerMessageId = active.steerMessageId || null;
-        this.activeRuns.delete(sessionId);
-      }
-      if (steerMessageId) {
-        const steerRow = this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", steerMessageId);
-        const sessionRow = this.db.get<any>("SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?", sessionId, user.id);
-        if (steerRow && sessionRow) {
-          const nextRunId = newId("run");
-          const nextCtrl = new AbortController();
-          this.activeRuns.set(sessionId, { runId: nextRunId, controller: nextCtrl, messageId: "", agentId: String(sessionRow.agent_id), seq: 0 });
-          void this.executeRun(sessionId, user, String(sessionRow.agent_id), steerMessageId, nextRunId, nextCtrl);
-          return;
-        }
-      }
+      if (active && active.runId === runId) this.activeRuns.delete(sessionId);
       this.maybeStartNextQueued(sessionId, user);
     }
   }

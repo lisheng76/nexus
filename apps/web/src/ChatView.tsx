@@ -81,7 +81,7 @@ const MessageRow = memo(function MessageRow({ msg, agentName, onSpeak, onUndo, o
       <div className="chat-msg user">
         <div className="chat-bubble user-bubble">
           {msg.content.map((b, i) => <BlockView key={i} b={b} />)}
-          {msg.status === "queued" && <div className="queued-tag">排队中（当前回复完成后自动发送）</div>}
+          {msg.status === "queued" && <div className="queued-tag">已追加（当前任务完成后继续执行）</div>}
         </div>
         <div className="reply-actions user-reply-actions">
           <CopyButton text={blocksPlainText(msg.content)} title="复制消息" />
@@ -837,7 +837,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   placeholder={callLocked ? "当前会话正在实时通话中，请先挂断" : "输入消息…（/ 命令，# 文件）"}
-                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "运行中继续发送将直接并入当前回复，不再排队"}
+                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "运行中继续发送将追加到当前任务之后执行"}
                   rows={1}
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {

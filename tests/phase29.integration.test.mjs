@@ -44,7 +44,7 @@ function makeClient(base) {
   };
 }
 
-test("Phase 29: steering running agents in single chat and group chat without queueing", async (t) => {
+test("Phase 29: appended messages during running chat/group tasks complete both tasks in order", async (t) => {
   const port = await freePort();
   const dataDir = await mkdtemp(join(tmpdir(), "nexus-phase29-"));
   const base = `http://127.0.0.1:${port}`;
@@ -73,32 +73,35 @@ test("Phase 29: steering running agents in single chat and group chat without qu
   });
   assert.equal(agent.status, 201, JSON.stringify(agent.data));
 
-  // Single chat: steer even when config says steer:false (no queue)
+  // Single chat: first task finishes, then the appended message runs with the completed context
   const sid = (await admin.api("POST", "/api/v1/chat/sessions", { agentId: "slow-steer-all" })).data.session.id;
   assert.equal((await admin.api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "chat-first" })).status, 201);
   await sleep(80);
   const chatSecond = await admin.api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "chat-second" });
   assert.equal(chatSecond.status, 202, JSON.stringify(chatSecond.data));
-  assert.equal(chatSecond.data.queued, false);
-  assert.equal(chatSecond.data.steered, true);
+  assert.equal(chatSecond.data.queued, true);
+  assert.equal(chatSecond.data.steered, false);
   let chatDetail;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 80; i++) {
     await sleep(200);
     chatDetail = (await admin.api("GET", `/api/v1/chat/sessions/${sid}`)).data;
-    if (!chatDetail.running && chatDetail.messages.some((m) => m.role === "assistant" && m.status === "done")) break;
+    if (!chatDetail.running && chatDetail.messages.filter((m) => m.role === "assistant" && m.status === "done").length >= 2) break;
   }
   assert.ok(!chatDetail.running, JSON.stringify(chatDetail));
-  const chatDone = chatDetail.messages.find((m) => m.role === "assistant" && m.status === "done");
-  const chatText = chatDone.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
-  assert.match(chatText, /SLOW:chat-second/);
-  assert.match(chatText, /chat-first/);
+  const chatDone = chatDetail.messages.filter((m) => m.role === "assistant" && m.status === "done");
+  assert.equal(chatDone.length, 2);
+  const chatFirstText = chatDone[0].content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  const chatSecondText = chatDone[1].content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  assert.match(chatFirstText, /SLOW:chat-first/);
+  assert.match(chatSecondText, /SLOW:chat-second/);
+  assert.match(chatSecondText, /chat-first/);
   assert.ok(!chatDetail.messages.some((m) => m.role === "assistant" && m.status === "aborted"));
-  assert.equal(chatDetail.messages.filter((m) => m.role === "assistant").length, 1);
+  assert.equal(chatDetail.messages.filter((m) => m.role === "assistant").length, 2);
   assert.equal(chatDetail.messages.filter((m) => m.role === "user").length, 2);
 
-  // Group chat: steer aborts the running batch and restarts with both messages merged even when shareContext is off
+  // Group chat: current batch finishes, then the appended message runs as a follow-up batch with context
   const created = await admin.api("POST", "/api/v1/groups", {
-    title: "Steer Group", mode: "sequential", shareContext: false,
+    title: "Append Group", mode: "sequential", shareContext: false,
     members: [{ type: "agent", id: "slow-steer-all" }],
   });
   assert.equal(created.status, 201, JSON.stringify(created.data));
@@ -108,20 +111,23 @@ test("Phase 29: steering running agents in single chat and group chat without qu
   await sleep(100);
   const gSecond = await admin.api("POST", `/api/v1/groups/${gid}/messages`, { content: "group-second" });
   assert.equal(gSecond.status, 202, JSON.stringify(gSecond.data));
-  assert.equal(gSecond.data.queued, false);
-  assert.equal(gSecond.data.steered, true);
+  assert.equal(gSecond.data.queued, true);
+  assert.equal(gSecond.data.steered, false);
   let gDetail;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 80; i++) {
     await sleep(200);
     gDetail = (await admin.api("GET", `/api/v1/groups/${gid}`)).data;
-    if (!gDetail.running && gDetail.messages.some((m) => m.senderType === "agent" && m.status === "done")) break;
+    if (!gDetail.running && gDetail.messages.filter((m) => m.senderType === "agent" && m.status === "done").length >= 2) break;
   }
   assert.ok(!gDetail.running, JSON.stringify(gDetail));
-  const gDone = gDetail.messages.find((m) => m.senderType === "agent" && m.status === "done");
-  const gText = (gDone.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
-  assert.match(gText, /group-second/);
-  assert.match(gText, /group-first/);
+  const gDone = gDetail.messages.filter((m) => m.senderType === "agent" && m.status === "done");
+  assert.equal(gDone.length, 2);
+  const gFirstText = (gDone[0].content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  const gSecondText = (gDone[1].content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  assert.match(gFirstText, /group-first/);
+  assert.match(gSecondText, /group-second/);
+  assert.match(gSecondText, /group-first/);
   assert.ok(!gDetail.messages.some((m) => m.senderType === "agent" && m.status === "aborted"));
-  assert.equal(gDetail.messages.filter((m) => m.senderType === "agent").length, 1);
+  assert.equal(gDetail.messages.filter((m) => m.senderType === "agent").length, 2);
   assert.equal(gDetail.messages.filter((m) => m.senderType === "user").length, 2);
 });

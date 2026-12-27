@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.61] - 2026-12-27
+
+### Changed
+- Appended messages in single chat and group chat no longer abort the running task: the current task finishes and keeps its reply, then the appended message(s) run immediately with the completed conversation as context, so both the previous task and the appended task complete in order. Applies to all adapters (legacy `steer` config no longer aborts) and external group messages.
+- Updated the appended-message indicator to ?????????????????? in chat and group chat.
+
+### Added
+- Updated `phase2` and `phase29` integration tests to assert both tasks complete in order with no cancelled/aborted replies.
+
 ## [1.7.60] - 2026-12-27
 
 ### Fixed
@@ -727,6 +736,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.61]: https://github.com/lisheng76/nexus/releases/tag/v1.7.61
 [1.7.60]: https://github.com/lisheng76/nexus/releases/tag/v1.7.60
 [1.7.59]: https://github.com/lisheng76/nexus/releases/tag/v1.7.59
 [1.7.58]: https://github.com/lisheng76/nexus/releases/tag/v1.7.58

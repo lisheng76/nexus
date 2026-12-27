@@ -239,48 +239,49 @@ test("Phase 2: friends, group chat (agents + users + channel webhook), providers
   assert.equal(slowSteer.status, 201);
   assert.equal((await admin.api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["echo", "slow-queue", "slow-steer"] })).status, 200);
 
-  // Steer for all agents: even a config with steer:false no longer queues; the second message
-  // aborts the first run and immediately restarts with both messages in context.
+  // Appended message while running: let the first task complete, then run the appended message
+  // with the completed conversation as context (both tasks finish, nothing is cancelled).
   const qs = (await alice.api("POST", "/api/v1/chat/sessions", { agentId: "slow-queue" })).data.session.id;
   assert.equal((await alice.api("POST", `/api/v1/chat/sessions/${qs}/messages`, { content: "first" })).status, 201);
   await sleep(80);
   const q2 = await alice.api("POST", `/api/v1/chat/sessions/${qs}/messages`, { content: "second" });
   assert.equal(q2.status, 202);
-  assert.equal(q2.data.queued, false);
-  assert.equal(q2.data.steered, true);
+  assert.equal(q2.data.queued, true);
+  assert.equal(q2.data.steered, false);
   let qmsg;
   for (let i = 0; i < 80; i++) {
     await sleep(250);
     const d = (await alice.api("GET", `/api/v1/chat/sessions/${qs}`)).data;
     if (!d.running) {
-      const assists = d.messages.filter((m) => m.role === "assistant");
-      if (assists.some((m) => m.status === "done" && m.content.some((b) => b.type === "text" && b.text.includes("SLOW:second")))) { qmsg = assists; break; }
+      const assists = d.messages.filter((m) => m.role === "assistant" && m.status === "done");
+      if (assists.length >= 2) { qmsg = assists; break; }
     }
   }
-  assert.ok(qmsg && qmsg.length >= 1);
-  const qdone = qmsg.find((m) => m.status === "done");
-  const qdoneText = qdone.content.find((b) => b.type === "text").text;
-  assert.match(qdoneText, /SLOW:second/);
-  assert.match(qdoneText, /first/);
+  assert.ok(qmsg && qmsg.length >= 2);
+  assert.match(qmsg[0].content.find((b) => b.type === "text").text, /SLOW:first/);
+  assert.match(qmsg[1].content.find((b) => b.type === "text").text, /SLOW:second/);
   assert.ok(!qmsg.some((m) => m.status === "aborted"));
 
-  // Steer: steer-capable agent aborts first run and restarts with the new message
+  // Same for steer:true: both tasks must complete (no abort/cancel).
   const ss = (await alice.api("POST", "/api/v1/chat/sessions", { agentId: "slow-steer" })).data.session.id;
   assert.equal((await alice.api("POST", `/api/v1/chat/sessions/${ss}/messages`, { content: "first" })).status, 201);
   await sleep(80);
   const s2 = await alice.api("POST", `/api/v1/chat/sessions/${ss}/messages`, { content: "second" });
   assert.equal(s2.status, 202);
-  assert.equal(s2.data.steered, true);
+  assert.equal(s2.data.queued, true);
+  assert.equal(s2.data.steered, false);
   let smsg;
   for (let i = 0; i < 80; i++) {
     await sleep(250);
     const d = (await alice.api("GET", `/api/v1/chat/sessions/${ss}`)).data;
     if (!d.running) {
-      const assists = d.messages.filter((m) => m.role === "assistant");
-      if (assists.some((m) => m.status === "done" && m.content.some((b) => b.type === "text" && b.text.includes("SLOW:second")))) { smsg = assists; break; }
+      const assists = d.messages.filter((m) => m.role === "assistant" && m.status === "done");
+      if (assists.length >= 2) { smsg = assists; break; }
     }
   }
-  assert.ok(smsg && smsg.some((m) => m.content.some((b) => b.type === "text" && b.text.includes("SLOW:second"))));
-  assert.ok(smsg.some((m) => m.status === "done" && m.content.some((b) => b.type === "text" && b.text.includes("first"))));
+  assert.ok(smsg && smsg.length >= 2);
+  assert.match(smsg[0].content.find((b) => b.type === "text").text, /SLOW:first/);
+  assert.match(smsg[1].content.find((b) => b.type === "text").text, /SLOW:second/);
+  assert.match(smsg[1].content.find((b) => b.type === "text").text, /first/);
   assert.ok(!smsg.some((m) => m.status === "aborted"));
 });
