@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.63] - 2026-12-27
+
+### Fixed
+- Realtime calls: while an agent is replying (active turn, streaming, TTS playback, or an active agent run on the call's chat/group), the time no longer counts toward the idle timeout; the call's last-activity timestamp is refreshed during the reply.
+
 ## [1.7.62] - 2026-12-27
 
 ### Changed
@@ -741,6 +746,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.63]: https://github.com/lisheng76/nexus/releases/tag/v1.7.63
 [1.7.62]: https://github.com/lisheng76/nexus/releases/tag/v1.7.62
 [1.7.61]: https://github.com/lisheng76/nexus/releases/tag/v1.7.61
 [1.7.60]: https://github.com/lisheng76/nexus/releases/tag/v1.7.60

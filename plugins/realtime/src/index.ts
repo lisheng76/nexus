@@ -2002,9 +2002,14 @@ export class RealtimeService extends Service {
         const call = row as CallRow;
         const started = Date.parse(call.started_at || "") || now;
         const last = Date.parse(call.last_activity_at || "") || started;
+        // While the agent is replying (turn active, including TTS playback, or an agent run on the
+        // call's chat/group is still active), do not count time toward the idle timeout.
+        const agentReplying = this.activeTurns.has(call.id)
+          || (call.scope === "chat" ? this.chat.hasActiveRun(call.target_id) : this.groups.hasActiveRun(call.target_id));
+        if (agentReplying) this.touchCall(call.id);
         if (cfg.maxCallMinutes > 0 && now - started > cfg.maxCallMinutes * 60 * 1000) {
           await this.endCallInternal(call, "max_duration");
-        } else if (cfg.idleMinutes > 0 && now - last > cfg.idleMinutes * 60 * 1000) {
+        } else if (!agentReplying && cfg.idleMinutes > 0 && now - last > cfg.idleMinutes * 60 * 1000) {
           await this.endCallInternal(call, "idle_timeout");
         }
       }
