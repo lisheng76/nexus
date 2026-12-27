@@ -384,10 +384,19 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
             </select>
           </label>
           <label>默认音色 / 声音
-            <input list="voice-options" value={personal.ttsVoice} onChange={(e) => setPersonal({ ...personal, ttsVoice: e.target.value })} placeholder="如 zh-CN-XiaoxiaoNeural / alloy / 中文女" />
-            <datalist id="voice-options">
-              {voices.map((v) => <option key={`${v.provider}:${v.id}`} value={v.id}>{v.label}</option>)}
-            </datalist>
+            <select value={personal.ttsVoice} onChange={(e) => setPersonal({ ...personal, ttsVoice: e.target.value })}>
+              <option value="">跟随供应商默认</option>
+              {personal.ttsVoice && !voices.some((v) => v.id === personal.ttsVoice) && (
+                <option value={personal.ttsVoice}>{personal.ttsVoice}（当前自定义）</option>
+              )}
+              {providerOptions.map((provider) => (
+                <optgroup key={provider} label={provider === "edge-tts" ? "Edge TTS" : provider === "openai-tts" ? "OpenAI 兼容 TTS" : provider === "cosyvoice" ? "CosyVoice" : provider}>
+                  {voices.filter((v) => v.provider === provider).map((v) => (
+                    <option key={`${v.provider}:${v.id}`} value={v.id}>{v.label || v.id}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
           </label>
           <label>默认语音识别方案
             <select value={personal.sttProvider} onChange={(e) => setPersonal({ ...personal, sttProvider: e.target.value })}>
