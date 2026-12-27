@@ -279,6 +279,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           htmlPreviewDoc={mode === "remote" && isText ? draft : undefined}
           previewUrl={isText ? undefined : (previewUrl || undefined)}
           onShare={shareSelected}
+          onClose={() => { setSelected(""); setContent(""); setDraft(""); setPreviewUrl(""); }}
         />
       )}
     </div>

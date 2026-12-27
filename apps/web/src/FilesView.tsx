@@ -205,6 +205,7 @@ function WorkspaceFiles() {
           rawUrl={rawUrl || undefined}
           previewUrl={!isText ? rawUrl : undefined}
           onShare={shareFile}
+          onClose={() => { setSelected(""); setContent(""); setDraft(""); }}
           error={error}
           msg={msg}
           onClearError={() => setError("")}

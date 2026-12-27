@@ -276,6 +276,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .files-toolbar .crumbs { flex-wrap: nowrap; flex-shrink: 0; }
 .files-toolbar-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .files-toolbar-actions button, .files-toolbar-actions .attach-btn { padding: 5px 7px; font-size: 0.76rem; white-space: nowrap; }
+.files-panel-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.files-panel-title h3 { min-width: 0; overflow-wrap: anywhere; }
+.panel-close-btn { flex: none; width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; font-size: 0.8rem; line-height: 1; }
 .crumbs button { padding: 3px 6px; font-size: 0.78rem; background: transparent; border: 0; color: var(--accent); }
 .files-table tr.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .files-row-actions { white-space: nowrap; }

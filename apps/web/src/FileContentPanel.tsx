@@ -17,6 +17,7 @@ export type FileContentPanelProps = {
   htmlPreviewDoc?: string;
   previewUrl?: string;
   onShare?: () => Promise<string | null>;
+  onClose?: () => void;
   error?: string;
   msg?: string;
   onClearError?: () => void;
@@ -25,7 +26,7 @@ export type FileContentPanelProps = {
 
 export default function FileContentPanel({
   path, name, isText, content, draft, onDraftChange, onSave, saving,
-  downloadHref, onDownload, rawUrl, htmlPreviewDoc, previewUrl, onShare,
+  downloadHref, onDownload, rawUrl, htmlPreviewDoc, previewUrl, onShare, onClose,
   error, msg, onClearError, onClearMsg,
 }: FileContentPanelProps) {
   const [preview, setPreview] = useState(false);
@@ -74,7 +75,12 @@ export default function FileContentPanel({
       {path && (
         <>
           <div className="card-head">
-            <h3>{path}</h3>
+            <div className="files-panel-title">
+              <h3>{path}</h3>
+              {onClose && (
+                <button type="button" className="panel-close-btn" title="关闭面板" aria-label="关闭面板" onClick={onClose}>✕</button>
+              )}
+            </div>
             <div className="actions">
               {isWebFile && (rawUrl || htmlPreviewDoc !== undefined) && (
                 <button type="button" onClick={() => setPreview((v) => !v)}>{preview ? "返回编辑" : "预览"}</button>
