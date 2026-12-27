@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./api";
 import FilePreview from "./FilePreview";
 import HostFilesView from "./HostFilesView";
+import { copyText } from "./clipboard";
 
 type FileEntry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
 type Snapshot = { id: string; label: string; fileCount: number; totalBytes: number; createdAt: string };
@@ -42,6 +43,9 @@ function WorkspaceFiles() {
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [showSnapshots, setShowSnapshots] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [shareUrl, setShareUrl] = useState("");
+  const [shareBusy, setShareBusy] = useState(false);
 
   const load = useCallback(async (dir: string) => {
     try {
@@ -57,6 +61,7 @@ function WorkspaceFiles() {
 
   async function openEntry(ent: FileEntry) {
     setError(""); setMsg("");
+    setPreview(false); setShareUrl("");
     if (ent.type === "dir") {
       setSelected("");
       await load(ent.path);
@@ -116,8 +121,22 @@ function WorkspaceFiles() {
     } catch (e) { setError(errMessage(e)); }
   }
 
+  async function shareFile() {
+    if (!selected || shareBusy) return;
+    setShareBusy(true); setError(""); setMsg("");
+    try {
+      const res = await api<{ token: string; shareUrl: string }>("/api/v1/files/share", { method: "POST", body: JSON.stringify({ path: selected }) });
+      const url = `${window.location.origin}${res.shareUrl}`;
+      setShareUrl(url);
+      const ok = await copyText(url);
+      setMsg(ok ? "分享链接已复制" : "已生成分享链接");
+    } catch (e) { setError(errMessage(e)); }
+    finally { setShareBusy(false); }
+  }
+
   const crumbs = path ? path.split("/") : [];
   const rawUrl = selected ? `/api/v1/files/raw?path=${encodeURIComponent(selected)}` : "";
+  const isWebFile = !!selected && /\.(html?|xhtml)$/i.test(selected);
 
   return (
     <div className="files-layout">
@@ -168,11 +187,22 @@ function WorkspaceFiles() {
             <div className="card-head">
               <h3>{selected}</h3>
               <div className="actions">
+                {isWebFile && <button type="button" onClick={() => setPreview((v) => !v)}>{preview ? "返回编辑" : "预览"}</button>}
+                {isWebFile && <button type="button" onClick={() => void shareFile()} disabled={shareBusy}>{shareBusy ? "生成中…" : "分享"}</button>}
                 <a className="button-link" href={`${rawUrl}${rawUrl.includes("?") ? "&" : "?"}download=1`}>下载</a>
                 {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
               </div>
             </div>
-            {isText && <textarea className="file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />}
+            {shareUrl && (
+              <div className="inline-form wrap">
+                <input readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} style={{ minWidth: 280, flex: 1 }} />
+                <button type="button" onClick={() => { void (async () => { const ok = await copyText(shareUrl); setMsg(ok ? "分享链接已复制" : "复制失败，请手动复制"); })(); }}>复制链接</button>
+                <a className="button-link" href={shareUrl} target="_blank" rel="noreferrer">打开链接</a>
+                <button type="button" onClick={() => { setShareUrl(""); setMsg(""); }}>关闭</button>
+              </div>
+            )}
+            {isWebFile && preview && <iframe className="file-preview-html files-html-preview" sandbox="" src={rawUrl} title={selected} />}
+            {isText && !(isWebFile && preview) && <textarea className="file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />}
             {!isText && <FilePreview block={{ id: "", name: selected.split("/").pop() || selected, mime: "", size: 0, path: selected }} url={rawUrl} />}
           </>
         )}
@@ -188,9 +218,9 @@ export default function FilesView({ user }: { user: { role: string } }) {
   return (
     <div className="stack">
       <div className="tabs compact">
-        <button type="button" className={mode === "workspace" ? "active" : ""} onClick={() => setMode("workspace")}>?????</button>
-        {isManager && <button type="button" className={mode === "local" ? "active" : ""} onClick={() => setMode("local")}>????</button>}
-        {role === "superadmin" && <button type="button" className={mode === "remote" ? "active" : ""} onClick={() => setMode("remote")}>????</button>}
+        <button type="button" className={mode === "workspace" ? "active" : ""} onClick={() => setMode("workspace")}>工作区文件</button>
+        {isManager && <button type="button" className={mode === "local" ? "active" : ""} onClick={() => setMode("local")}>本机文件</button>}
+        {role === "superadmin" && <button type="button" className={mode === "remote" ? "active" : ""} onClick={() => setMode("remote")}>设备文件</button>}
       </div>
       {mode === "workspace" && <WorkspaceFiles />}
       {mode === "local" && isManager && <HostFilesView mode="local" />}

@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.64] - 2026-12-27
+
+### Fixed
+- File manager top tabs now show proper labels (????? / ???? / ????) instead of question marks.
+- Workspace web files (`.html`/`.htm`/`.xhtml`): clicking one now provides Preview and Share buttons; Preview renders the page in a sandboxed iframe, Share generates an anonymous read-only link (copied to clipboard) served with a sandbox CSP header. Sharing can be revoked via DELETE `/api/v1/files/share`.
+
+### Added
+- Workspace file share API (`POST/DELETE /api/v1/files/share`, anonymous `GET /api/v1/share/file/:token`) and integration test coverage in `phase29`.
+
 ## [1.7.63] - 2026-12-27
 
 ### Fixed
@@ -746,6 +755,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.64]: https://github.com/lisheng76/nexus/releases/tag/v1.7.64
 [1.7.63]: https://github.com/lisheng76/nexus/releases/tag/v1.7.63
 [1.7.62]: https://github.com/lisheng76/nexus/releases/tag/v1.7.62
 [1.7.61]: https://github.com/lisheng76/nexus/releases/tag/v1.7.61

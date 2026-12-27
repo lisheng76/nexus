@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, 
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
-import { HttpError, asString, isRecord, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
+import { HttpError, asString, isRecord, newId, nowIso, randomToken, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
 declare module "@deepseek-ai/cordis" {
@@ -122,6 +122,9 @@ export class FilesService extends Service {
   constructor(ctx: Context) {
     super(ctx, "files");
     const http = ctx.http as HttpServer;
+    try {
+      this.db.run("CREATE TABLE IF NOT EXISTS file_shares (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL)");
+    } catch { /* ignore */ }
     http.get("/api/v1/files", async (rc) => {
       const user = await this.requireUser(rc);
       const rel = normalizeRelPath(rc.query.get("path") || "");
@@ -202,6 +205,54 @@ export class FilesService extends Service {
       if (buf.length > MAX_UPLOAD_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "Upload exceeds 32MB limit");
       const res = await this.saveUpload(user.id, rel, buf);
       rc.sendJson(201, res);
+    });
+    // ---- Workspace file sharing (anonymous read-only link, safe for generated web pages) ----
+    http.post("/api/v1/files/share", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const rel = normalizeRelPath(body.path, { allowEmpty: false });
+      const abs = await this.resolveSafe(user.id, rel);
+      const st = await stat(abs).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      const existing = this.db.get<any>("SELECT token FROM file_shares WHERE user_id = ? AND path = ?", user.id, rel);
+      let token = existing?.token ? String(existing.token) : "";
+      if (!token) {
+        token = randomToken(18);
+        this.db.run("INSERT INTO file_shares (token, user_id, path, created_at) VALUES (?, ?, ?, ?)", token, user.id, rel, nowIso());
+      }
+      try { this.audit?.log(user, "file.share", "workspace_file", rel, { shared: true }); } catch { /* audit optional */ }
+      rc.sendJson(200, { token, shareUrl: `/api/v1/share/file/${token}` });
+    });
+    http.delete("/api/v1/files/share", async (rc) => {
+      const user = await this.requireUser(rc);
+      const rel = normalizeRelPath(rc.query.get("path") || "", { allowEmpty: false });
+      this.db.run("DELETE FROM file_shares WHERE user_id = ? AND path = ?", user.id, rel);
+      try { this.audit?.log(user, "file.share", "workspace_file", rel, { shared: false }); } catch { /* audit optional */ }
+      rc.sendJson(200, { ok: true });
+    });
+    http.get("/api/v1/share/file/:token", async (rc) => {
+      const token = String(rc.params.token || "").trim();
+      const row = token ? this.db.get<any>("SELECT * FROM file_shares WHERE token = ?", token) : null;
+      if (!row) throw new HttpError(404, "SHARE_NOT_FOUND", "Share link not found");
+      const rel = normalizeRelPath(row.path, { allowEmpty: false });
+      const abs = await this.resolveSafe(String(row.user_id), rel);
+      const st = await stat(abs).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      const mime = mimeFor(rel);
+      const headers: Record<string, string | number> = {
+        "content-type": mime,
+        "content-length": st.size,
+        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(basename(rel))}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+      };
+      // Sandbox shared HTML so it can run its own scripts/forms in an opaque origin without
+      // gaining access to Nexus cookies, storage or same-origin APIs.
+      if (/html|xhtml/i.test(mime)) headers["content-security-policy"] = "sandbox allow-scripts allow-forms allow-popups allow-modals";
+      rc.res.writeHead(200, headers);
+      createReadStream(abs).pipe(rc.res);
     });
     // ---- Host filesystem access: admin (local machine, protected Nexus dir) / superadmin (all) ----
     http.get("/api/v1/fs/roots", async (rc) => {

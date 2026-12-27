@@ -130,4 +130,18 @@ test("Phase 29: appended messages during running chat/group tasks complete both 
   assert.ok(!gDetail.messages.some((m) => m.senderType === "agent" && m.status === "aborted"));
   assert.equal(gDetail.messages.filter((m) => m.senderType === "agent").length, 2);
   assert.equal(gDetail.messages.filter((m) => m.senderType === "user").length, 2);
+
+  // Workspace web file sharing: anonymous link serves HTML with a sandbox CSP header
+  const webPath = "shared-page.html";
+  assert.equal((await admin.api("POST", "/api/v1/files/write", { path: webPath, content: "<!doctype html><h1>Shared Page</h1>" })).status, 200);
+  const shared = await admin.api("POST", "/api/v1/files/share", { path: webPath });
+  assert.equal(shared.status, 200, JSON.stringify(shared.data));
+  assert.ok(shared.data.shareUrl.startsWith("/api/v1/share/file/"));
+  const anon = await fetch(base + shared.data.shareUrl);
+  assert.equal(anon.status, 200);
+  assert.match(anon.headers.get("content-type") || "", /text\/html/);
+  assert.match(anon.headers.get("content-security-policy") || "", /sandbox/);
+  assert.match(await anon.text(), /Shared Page/);
+  assert.equal((await admin.api("DELETE", `/api/v1/files/share?path=${encodeURIComponent(webPath)}`)).status, 200);
+  assert.equal((await fetch(base + shared.data.shareUrl)).status, 404);
 });
