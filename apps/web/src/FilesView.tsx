@@ -119,6 +119,19 @@ function WorkspaceFiles() {
     catch (e) { setError(errMessage(e)); }
   }
 
+  async function rename(ent: FileEntry) {
+    const name = prompt("新名称", ent.name);
+    if (!name || !name.trim() || name.trim() === ent.name) return;
+    setError(""); setMsg("");
+    try {
+      const to = ent.path.slice(0, ent.path.length - ent.name.length) + name.trim();
+      await api("/api/v1/files/move", { method: "POST", body: JSON.stringify({ from: ent.path, to }) });
+      if (selected === ent.path) { setSelected(""); setContent(""); setDraft(""); setPreview(false); setShareUrl(""); setFullscreen(false); }
+      setMsg("已重命名");
+      await load(path);
+    } catch (e) { setError(errMessage(e)); }
+  }
+
   async function remove(ent: FileEntry) {
     if (!confirm(`删除 ${ent.path}？`)) return;
     try {
@@ -180,6 +193,7 @@ function WorkspaceFiles() {
                 <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
                 <td className="files-row-actions">
                   <a className="button-link small-link-btn" href={`/api/v1/files/download?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"}>下载</a>{" "}
+                  <button type="button" className="small-btn" onClick={() => void rename(ent)}>重命名</button>{" "}
                   <button type="button" className="danger small-btn" onClick={() => void remove(ent)}>删除</button>
                 </td>
               </tr>
