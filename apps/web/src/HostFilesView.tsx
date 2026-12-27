@@ -263,22 +263,24 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           </tbody>
         </table>
       </section>
-      <FileContentPanel
-        path={selected}
-        name={selected.split(/[\\/]/).pop() || selected}
-        isText={isText}
-        content={content}
-        draft={draft}
-        onDraftChange={setDraft}
-        onSave={() => void save()}
-        saving={busy}
-        downloadHref={mode === "local" && selected ? `${apiBase("download")}?path=${encodeURIComponent(selected)}` : undefined}
-        onDownload={mode === "remote" && selectedEntry ? () => void downloadEntry(selectedEntry) : undefined}
-        rawUrl={mode === "local" ? (rawUrl || undefined) : undefined}
-        htmlPreviewDoc={mode === "remote" && isText ? draft : undefined}
-        previewUrl={isText ? undefined : (previewUrl || undefined)}
-        onShare={selected ? shareSelected : undefined}
-      />
+      {selected && (
+        <FileContentPanel
+          path={selected}
+          name={selected.split(/[\\/]/).pop() || selected}
+          isText={isText}
+          content={content}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSave={() => void save()}
+          saving={busy}
+          downloadHref={mode === "local" ? `${apiBase("download")}?path=${encodeURIComponent(selected)}` : undefined}
+          onDownload={mode === "remote" && selectedEntry ? () => void downloadEntry(selectedEntry) : undefined}
+          rawUrl={mode === "local" ? (rawUrl || undefined) : undefined}
+          htmlPreviewDoc={mode === "remote" && isText ? draft : undefined}
+          previewUrl={isText ? undefined : (previewUrl || undefined)}
+          onShare={shareSelected}
+        />
+      )}
     </div>
   );
 }

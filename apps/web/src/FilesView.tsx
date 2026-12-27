@@ -142,7 +142,10 @@ function WorkspaceFiles() {
   const rawUrl = selected ? `/api/v1/files/raw?path=${encodeURIComponent(selected)}` : "";
 
   return (
-    <div className="files-layout">
+    <div className="stack files-workspace">
+      {!selected && error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
+      {!selected && msg && <div className="banner ok">{msg}<button className="small-btn" type="button" onClick={() => setMsg("")}>关闭</button></div>}
+      <div className={`files-layout${selected ? "" : " no-preview"}`}>
       <section className="card files-list-card">
         <div className="card-head">
           <div className="crumbs">
@@ -188,24 +191,27 @@ function WorkspaceFiles() {
           </tbody>
         </table>
       </section>
-      <FileContentPanel
-        path={selected}
-        name={selected.split("/").pop() || selected}
-        isText={isText}
-        content={content}
-        draft={draft}
-        onDraftChange={setDraft}
-        onSave={() => void save()}
-        saving={busy}
-        downloadHref={selected ? `/api/v1/files/download?path=${encodeURIComponent(selected)}` : undefined}
-        rawUrl={rawUrl || undefined}
-        previewUrl={selected && !isText ? rawUrl : undefined}
-        onShare={shareFile}
-        error={error}
-        msg={msg}
-        onClearError={() => setError("")}
-        onClearMsg={() => setMsg("")}
-      />
+      {selected && (
+        <FileContentPanel
+          path={selected}
+          name={selected.split("/").pop() || selected}
+          isText={isText}
+          content={content}
+          draft={draft}
+          onDraftChange={setDraft}
+          onSave={() => void save()}
+          saving={busy}
+          downloadHref={`/api/v1/files/download?path=${encodeURIComponent(selected)}`}
+          rawUrl={rawUrl || undefined}
+          previewUrl={!isText ? rawUrl : undefined}
+          onShare={shareFile}
+          error={error}
+          msg={msg}
+          onClearError={() => setError("")}
+          onClearMsg={() => setMsg("")}
+        />
+      )}
+      </div>
     </div>
   );
 }
