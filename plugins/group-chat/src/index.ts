@@ -811,6 +811,10 @@ export class GroupChatService extends Service {
           return snap.id;
         })
         .catch(() => null);
+      const isSteerSuperseded = () => {
+        const active = this.activeRuns.get(group.id);
+        return !!active && active.runId === runId && !!active.steerMessageId;
+      };
       const runOne = async (member: any) => {
         if (controller.signal.aborted) return;
         const agent = this.agents.getAgent(member.id);
@@ -917,6 +921,11 @@ export class GroupChatService extends Service {
         } catch (e) {
           deltaFinished = true;
           if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+          if (isSteerSuperseded()) {
+            this.db.run("UPDATE group_messages SET active = 0 WHERE id = ?", msgId);
+            this.emitGroupEvent(group.id, "member_end", { runId, groupId: group.id, agentId: agent.id, messageId: msgId, status: "steered" });
+            return;
+          }
           throw e;
         }
         flushDeltas();
@@ -925,6 +934,14 @@ export class GroupChatService extends Service {
         if (result.nativeSessionId) {
           const newCfg = { ...(member.config || {}), nativeSessionId: result.nativeSessionId };
           this.db.run("UPDATE group_members SET config_json = ? WHERE group_id = ? AND member_type = 'agent' AND member_id = ?", JSON.stringify(newCfg), group.id, agent.id);
+        }
+        if (isSteerSuperseded()) {
+          // Superseded by a steering message: hide the cancelled partial reply so the group only
+          // shows the combined reply to the earlier message(s) plus the new one.
+          this.db.run("UPDATE group_messages SET active = 0 WHERE id = ?", msgId);
+          this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", nowIso(), group.id);
+          this.emitGroupEvent(group.id, "member_end", { runId, groupId: group.id, agentId: agent.id, messageId: msgId, status: "steered" });
+          return;
         }
         const content: Block[] = [];
         if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });

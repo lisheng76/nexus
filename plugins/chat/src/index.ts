@@ -937,6 +937,10 @@ export class ChatService extends Service {
       const syncFiles = senderBlocks
         .filter((b): b is Extract<ContentBlock, { type: "file" }> => b.type === "file" && typeof b.path === "string" && !!b.path)
         .map((b) => b.path);
+      const isSteerSuperseded = () => {
+        const active = this.activeRuns.get(sessionId);
+        return !!active && active.runId === runId && !!active.steerMessageId;
+      };
 
       const runInSessionWorkspace = async () => {
         const prep = await this.files.withWorkspaceLock(user.id, async () => {
@@ -1001,6 +1005,14 @@ export class ChatService extends Service {
       };
 
       const { result, generated } = await runInSessionWorkspace();
+      if (isSteerSuperseded()) {
+        // Superseded by a steering message: hide the cancelled partial reply so the user only sees
+        // the previous message(s) plus the new message answered together in one combined reply.
+        this.db.run("UPDATE chat_messages SET active = 0 WHERE id = ?", assistantId);
+        flushDeltas();
+        this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status: "steered", error: null });
+        return;
+      }
       const content: ContentBlock[] = [];
       if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });
       if (result.text) content.push({ type: "text", text: result.text });
@@ -1020,6 +1032,11 @@ export class ChatService extends Service {
     } catch (err) {
       flushDeltas();
       const message = String((err as Error)?.message || err);
+      if (isSteerSuperseded()) {
+        this.db.run("UPDATE chat_messages SET active = 0 WHERE id = ?", assistantId);
+        this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status: "steered", error: null });
+        return;
+      }
       const existing = this.db.get<any>("SELECT id FROM chat_messages WHERE id = ?", assistantId);
       if (!existing) {
         try {

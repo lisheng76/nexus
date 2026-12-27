@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.60] - 2026-12-27
+
+### Fixed
+- Chat and group steering now merges the appended message with the previously sent message(s) as combined context and shows only the combined reply: the superseded partial assistant reply is hidden (not left as an aborted/cancelled bubble), while both user messages stay visible and are answered together.
+
 ## [1.7.59] - 2026-12-27
 
 ### Changed
@@ -722,6 +727,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.60]: https://github.com/lisheng76/nexus/releases/tag/v1.7.60
 [1.7.59]: https://github.com/lisheng76/nexus/releases/tag/v1.7.59
 [1.7.58]: https://github.com/lisheng76/nexus/releases/tag/v1.7.58
 [1.7.57]: https://github.com/lisheng76/nexus/releases/tag/v1.7.57

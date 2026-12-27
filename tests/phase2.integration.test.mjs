@@ -262,7 +262,7 @@ test("Phase 2: friends, group chat (agents + users + channel webhook), providers
   const qdoneText = qdone.content.find((b) => b.type === "text").text;
   assert.match(qdoneText, /SLOW:second/);
   assert.match(qdoneText, /first/);
-  assert.ok(qmsg.some((m) => m.status === "aborted"));
+  assert.ok(!qmsg.some((m) => m.status === "aborted"));
 
   // Steer: steer-capable agent aborts first run and restarts with the new message
   const ss = (await alice.api("POST", "/api/v1/chat/sessions", { agentId: "slow-steer" })).data.session.id;
@@ -281,5 +281,6 @@ test("Phase 2: friends, group chat (agents + users + channel webhook), providers
     }
   }
   assert.ok(smsg && smsg.some((m) => m.content.some((b) => b.type === "text" && b.text.includes("SLOW:second"))));
-  assert.ok(smsg.some((m) => m.status === "aborted"));
+  assert.ok(smsg.some((m) => m.status === "done" && m.content.some((b) => b.type === "text" && b.text.includes("first"))));
+  assert.ok(!smsg.some((m) => m.status === "aborted"));
 });

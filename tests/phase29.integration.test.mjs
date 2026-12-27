@@ -92,7 +92,9 @@ test("Phase 29: steering running agents in single chat and group chat without qu
   const chatText = chatDone.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
   assert.match(chatText, /SLOW:chat-second/);
   assert.match(chatText, /chat-first/);
-  assert.ok(chatDetail.messages.some((m) => m.role === "assistant" && m.status === "aborted"));
+  assert.ok(!chatDetail.messages.some((m) => m.role === "assistant" && m.status === "aborted"));
+  assert.equal(chatDetail.messages.filter((m) => m.role === "assistant").length, 1);
+  assert.equal(chatDetail.messages.filter((m) => m.role === "user").length, 2);
 
   // Group chat: steer aborts the running batch and restarts with both messages merged even when shareContext is off
   const created = await admin.api("POST", "/api/v1/groups", {
@@ -119,5 +121,7 @@ test("Phase 29: steering running agents in single chat and group chat without qu
   const gText = (gDone.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
   assert.match(gText, /group-second/);
   assert.match(gText, /group-first/);
-  assert.ok(gDetail.messages.some((m) => m.senderType === "agent" && m.status === "aborted"));
+  assert.ok(!gDetail.messages.some((m) => m.senderType === "agent" && m.status === "aborted"));
+  assert.equal(gDetail.messages.filter((m) => m.senderType === "agent").length, 1);
+  assert.equal(gDetail.messages.filter((m) => m.senderType === "user").length, 2);
 });
