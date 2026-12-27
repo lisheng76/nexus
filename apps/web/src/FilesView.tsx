@@ -188,13 +188,16 @@ function WorkspaceFiles() {
           <tbody>
             {entries.map((ent) => (
               <tr key={ent.path} className={selected === ent.path ? "selected" : ""}>
-                <td><button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button></td>
+                <td>
+                  <button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button>
+                  <div className="file-row-date muted small">{new Date(ent.mtimeMs).toLocaleString()}</div>
+                </td>
                 <td className="muted">{ent.type === "dir" ? "目录" : fmtSize(ent.size)}</td>
                 <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
                 <td className="files-row-actions">
-                  <a className="button-link small-link-btn" href={`/api/v1/files/download?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"}>下载</a>{" "}
-                  <button type="button" className="small-btn" onClick={() => void rename(ent)}>重命名</button>{" "}
-                  <button type="button" className="danger small-btn" onClick={() => void remove(ent)}>删除</button>
+                  <a className="button-link small-link-btn icon-btn" href={`/api/v1/files/download?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</a>
+                  <button type="button" className="small-btn icon-btn" title="重命名" aria-label="重命名" onClick={() => void rename(ent)}>✎</button>
+                  <button type="button" className="danger small-btn icon-btn" title="删除" aria-label="删除" onClick={() => void remove(ent)}>🗑</button>
                 </td>
               </tr>
             ))}

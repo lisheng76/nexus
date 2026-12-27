@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.68] - 2026-12-27
+
+### Changed
+- File manager rows now show the file/folder date as small text under the name on mobile, and use compact icon buttons (download / rename / delete) instead of text buttons.
+
 ## [1.7.67] - 2026-12-27
 
 ### Changed
@@ -775,6 +780,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.68]: https://github.com/lisheng76/nexus/releases/tag/v1.7.68
 [1.7.67]: https://github.com/lisheng76/nexus/releases/tag/v1.7.67
 [1.7.66]: https://github.com/lisheng76/nexus/releases/tag/v1.7.66
 [1.7.65]: https://github.com/lisheng76/nexus/releases/tag/v1.7.65

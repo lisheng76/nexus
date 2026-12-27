@@ -201,15 +201,18 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           <tbody>
             {entries.map((ent) => (
               <tr key={ent.path} className={selected === ent.path ? "selected" : ""}>
-                <td><button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button></td>
+                <td>
+                  <button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button>
+                  <div className="file-row-date muted small">{new Date(ent.mtimeMs).toLocaleString()}</div>
+                </td>
                 <td className="muted">{ent.type === "dir" ? "目录" : fmtSize(ent.size)}</td>
                 <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
                 <td className="files-row-actions">
                   {mode === "local"
-                    ? <a className="button-link small-link-btn" href={`${apiBase("download")}?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"}>下载</a>
-                    : <button className="small-btn" type="button" onClick={() => void downloadEntry(ent)} title={ent.type === "dir" ? "打包下载" : "下载"}>下载</button>}{" "}
-                  <button className="small-btn" type="button" onClick={() => void rename(ent)}>重命名</button>{" "}
-                  <button className="danger small-btn" type="button" onClick={() => void remove(ent)}>删除</button>
+                    ? <a className="button-link small-link-btn icon-btn" href={`${apiBase("download")}?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</a>
+                    : <button className="small-btn icon-btn" type="button" onClick={() => void downloadEntry(ent)} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</button>}
+                  <button className="small-btn icon-btn" type="button" onClick={() => void rename(ent)} title="重命名" aria-label="重命名">✎</button>
+                  <button className="danger small-btn icon-btn" type="button" onClick={() => void remove(ent)} title="删除" aria-label="删除">🗑</button>
                 </td>
               </tr>
             ))}
