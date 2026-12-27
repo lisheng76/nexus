@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.53] - 2026-12-26
+
+### Added
+- `scripts/renew-public-tls.py`: renews the Let's Encrypt IP certificate (`shortlived` profile) for the public endpoint `https://82.157.11.229:8090` via HTTP-01 on server 1 (10.144.144.1) over SSH key auth, deploys it to `data/tls/le-*.pem`, and restarts the local gateway only when the certificate changes. Scheduled daily as Windows task `NexusTlsRenew` (03:30).
+- Public endpoint now serves a trusted Let's Encrypt certificate with SAN `IP:82.157.11.229`, so both `http://82.157.11.229:8090/` and `https://82.157.11.229:8090/` work in browsers/WeChat (previously HTTPS used a self-signed certificate rejected by WeChat).
+
 ## [1.7.52] - 2026-12-26
 
 ### Changed
@@ -677,6 +683,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.53]: https://github.com/lisheng76/nexus/releases/tag/v1.7.53
 [1.7.52]: https://github.com/lisheng76/nexus/releases/tag/v1.7.52
 [1.7.51]: https://github.com/lisheng76/nexus/releases/tag/v1.7.51
 [1.7.50]: https://github.com/lisheng76/nexus/releases/tag/v1.7.50

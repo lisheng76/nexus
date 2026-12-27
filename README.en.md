@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.52-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.53-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,9 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.53 — 2026-12-26
+- Public `https://82.157.11.229:8090/` now uses a trusted Let's Encrypt IP certificate (SAN `IP:82.157.11.229`), so both `http://` and `https://` work in WeChat; added `scripts/renew-public-tls.py` and daily task `NexusTlsRenew` to renew/deploy/restart automatically.
 
 ### v1.7.52 — 2026-12-26
 - Workspace file management and `#` file pickers now sort by modification time, newest first, so newly generated/modified files appear at the top.
