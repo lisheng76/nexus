@@ -46,6 +46,13 @@ function WorkspaceFiles() {
   const [preview, setPreview] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
   const [shareBusy, setShareBusy] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFullscreen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
 
   const load = useCallback(async (dir: string) => {
     try {
@@ -61,7 +68,7 @@ function WorkspaceFiles() {
 
   async function openEntry(ent: FileEntry) {
     setError(""); setMsg("");
-    setPreview(false); setShareUrl("");
+    setPreview(false); setShareUrl(""); setFullscreen(false);
     if (ent.type === "dir") {
       setSelected("");
       await load(ent.path);
@@ -178,7 +185,7 @@ function WorkspaceFiles() {
           </tbody>
         </table>
       </section>
-      <section className="card files-preview-card">
+      <section className={`card files-preview-card${fullscreen ? " content-panel-fullscreen" : ""}`}>
         {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
         {msg && <div className="banner ok">{msg}</div>}
         {!selected && <div className="muted pad">选择文件查看或编辑</div>}
@@ -191,6 +198,7 @@ function WorkspaceFiles() {
                 {isWebFile && <button type="button" onClick={() => void shareFile()} disabled={shareBusy}>{shareBusy ? "生成中…" : "分享"}</button>}
                 <a className="button-link" href={`${rawUrl}${rawUrl.includes("?") ? "&" : "?"}download=1`}>下载</a>
                 {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
+                <button type="button" onClick={() => setFullscreen((v) => !v)}>{fullscreen ? "退出全屏" : "全屏"}</button>
               </div>
             </div>
             {shareUrl && (
@@ -216,7 +224,7 @@ export default function FilesView({ user }: { user: { role: string } }) {
   const isManager = role === "superadmin" || role === "admin";
   const [mode, setMode] = useState<"workspace" | "local" | "remote">("workspace");
   return (
-    <div className="stack">
+    <div className="stack files-page">
       <div className="tabs compact">
         <button type="button" className={mode === "workspace" ? "active" : ""} onClick={() => setMode("workspace")}>工作区文件</button>
         {isManager && <button type="button" className={mode === "local" ? "active" : ""} onClick={() => setMode("local")}>本机文件</button>}

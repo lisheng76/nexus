@@ -38,6 +38,13 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
   const [previewUrl, setPreviewUrl] = useState("");
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFullscreen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
 
   const apiBase = useCallback((suffix: string) => {
     if (mode === "local") return `/api/v1/fs/${suffix}`;
@@ -75,7 +82,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
   useEffect(() => { if (mode === "remote" && deviceId) { setPath(""); setEntries([]); setSelected(""); setPreviewUrl(""); void loadRoots(); } }, [deviceId]);
 
   async function openEntry(ent: Entry) {
-    setErr(""); setMsg("");
+    setErr(""); setMsg(""); setFullscreen(false);
     if (ent.type === "dir") { setSelected(""); setPreviewUrl(""); await loadList(ent.path); return; }
     setSelected(ent.path);
     setIsText(isTextName(ent.name));
@@ -152,7 +159,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
   const rawUrl = selected && mode === "local" ? apiBase(`raw?path=${encodeURIComponent(selected)}`) : "";
 
   return (
-    <div className="stack">
+    <div className="stack host-files-page">
       {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
       {msg && <div className="banner ok">{msg}</div>}
       {mode === "remote" && (
@@ -185,12 +192,13 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
         </table>
       </section>
       {selected && (
-        <section className="card">
+        <section className={`card host-file-preview-card${fullscreen ? " content-panel-fullscreen" : ""}`}>
           <div className="card-head">
             <h3>{selected}</h3>
             <div className="actions">
               {rawUrl && <a className="button-link" href={`${rawUrl}&download=1`}>下载</a>}
               {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
+              <button type="button" onClick={() => setFullscreen((v) => !v)}>{fullscreen ? "退出全屏" : "全屏"}</button>
             </div>
           </div>
           {isText && <textarea className="file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />}

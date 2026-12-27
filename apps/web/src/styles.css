@@ -274,6 +274,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .file-editor { flex: 1; min-height: 320px; width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 0.82rem; line-height: 1.5; }
 .image-preview { max-width: 100%; max-height: 60vh; border-radius: 8px; display: block; margin-top: 8px; }
 .snapshot-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; padding: 8px; background: var(--panel2); border-radius: 8px; }
+.files-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.files-page > .tabs { flex-shrink: 0; }
+.host-files-page { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 
 /* Composer suggestion menu */
 .suggest-menu { position: absolute; left: 10px; right: 10px; bottom: 100%; margin-bottom: 3px; z-index: 40; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18); max-height: 230px; overflow: auto; padding: 3px; display: flex; flex-direction: column; gap: 1px; }
@@ -720,4 +723,37 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
   .call-bubble { max-width: 94%; font-size: 0.84rem; }
   .voice-models-grid { grid-template-columns: 1fr; }
   .call-entry-bar { padding: 5px 8px; }
+}
+
+/* Fullscreen content preview/editor panel */
+.content-panel-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  padding-top: calc(12px + env(safe-area-inset-top));
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: max(12px, env(safe-area-inset-right));
+  background: var(--panel);
+}
+.content-panel-fullscreen .file-editor { flex: 1; min-height: 0; height: auto; font-size: 16px; }
+.content-panel-fullscreen .files-html-preview { flex: 1; min-height: 0; height: auto; }
+.content-panel-fullscreen .file-preview { flex: 1; min-height: 0; overflow: auto; }
+@media (max-width: 760px) {
+  .files-page > .tabs { flex-wrap: wrap; }
+  .files-layout { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .host-files-page { overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 8px; }
+  .content-panel-fullscreen { padding: 10px; padding-top: calc(10px + env(safe-area-inset-top)); padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .content-panel-fullscreen .file-editor { font-size: 16px; }
 }

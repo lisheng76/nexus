@@ -2,6 +2,14 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.65] - 2026-12-27
+
+### Added
+- File manager content panel now has a Fullscreen button (and Esc to exit), available for workspace files and local/device files.
+
+### Fixed
+- Mobile file manager: the content preview/editor panel and the ???? / ???? pages can scroll vertically again.
+
 ## [1.7.64] - 2026-12-27
 
 ### Fixed
@@ -755,6 +763,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.65]: https://github.com/lisheng76/nexus/releases/tag/v1.7.65
 [1.7.64]: https://github.com/lisheng76/nexus/releases/tag/v1.7.64
 [1.7.63]: https://github.com/lisheng76/nexus/releases/tag/v1.7.63
 [1.7.62]: https://github.com/lisheng76/nexus/releases/tag/v1.7.62
