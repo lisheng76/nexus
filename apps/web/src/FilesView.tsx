@@ -147,19 +147,19 @@ function WorkspaceFiles() {
       {!selected && msg && <div className="banner ok">{msg}<button className="small-btn" type="button" onClick={() => setMsg("")}>关闭</button></div>}
       <div className={`files-layout${selected ? "" : " no-preview"}`}>
       <section className="card files-list-card">
-        <div className="card-head">
+        <div className="files-toolbar">
           <div className="crumbs">
             <button type="button" className={!path ? "active" : ""} onClick={() => { setSelected(""); void load(""); }}>工作区</button>
             {crumbs.map((c, i) => (
               <span key={i}><span className="muted">/</span> <button type="button" onClick={() => { setSelected(""); void load(crumbs.slice(0, i + 1).join("/")); }}>{c}</button></span>
             ))}
           </div>
-        </div>
-        <div className="inline-form wrap">
-          <label className="attach-btn">上传文件<input type="file" multiple hidden onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} /></label>
-          <button type="button" onClick={mkdir}>新建文件夹</button>
-          <button type="button" onClick={() => { setShowSnapshots((v) => !v); void loadSnapshots(); }}>快照 ({snapshots.length})</button>
-          <button type="button" onClick={() => void load(path)}>刷新</button>
+          <div className="files-toolbar-actions">
+            <label className="attach-btn">上传文件<input type="file" multiple hidden onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} /></label>
+            <button type="button" onClick={mkdir}>新建文件夹</button>
+            <button type="button" onClick={() => { setShowSnapshots((v) => !v); void loadSnapshots(); }}>快照 ({snapshots.length})</button>
+            <button type="button" onClick={() => void load(path)}>刷新</button>
+          </div>
         </div>
         {showSnapshots && (
           <div className="snapshot-list">
