@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.47-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.48-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.48 — 2026-12-26
+- 修复微信「直接进入 Nexus 群」下别人私聊发给登录微信的消息会自动触发智能体回复的问题：现在他人私聊消息只记录到绑定群，不触发智能体也不自动回复；群聊消息仍正常回复（含 @ 指定智能体），你自己在微信私聊/文件传输助手里发的消息仍可作为直接输入。
 
 ### v1.7.47 — 2026-12-26
 - 修复单聊点击小喇叭报 `internal server error`：用户 TTS 方案设为 `cosyvoice` 但本机未安装/未下载 CosyVoice 时，现在会自动回退到 edge-tts（再失败则百度备用合成）；其他 TTS 异常也返回结构化 JSON 错误提示而非通用 500。

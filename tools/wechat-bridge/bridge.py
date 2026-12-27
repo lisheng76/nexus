@@ -812,7 +812,8 @@ class Bridge:
                         payload = {
                             "externalId": sender, "senderName": name,
                             "content": f"[{'图片' if mtype == 3 else '文件'}] {att['name']}",
-                            "externalGroupId": external_group, "atBot": True, "trigger": "auto",
+                            "externalGroupId": external_group, "atBot": outgoing,
+                            "trigger": "auto" if outgoing else "never",
                             "files": [att],
                         }
                     else:
@@ -827,13 +828,15 @@ class Bridge:
                         return
                     payload = {
                         "externalId": sender, "senderName": name, "content": text,
-                        "externalGroupId": external_group, "atBot": True, "trigger": "auto",
+                        "externalGroupId": external_group, "atBot": outgoing,
+                        "trigger": "auto" if outgoing else "never",
                     }
-                with self.lock:
-                    dp = self.state.setdefault("direct_peer", {})
-                    for cid in targets:
-                        dp[str(cid)] = peer
-                    self._save_state()
+                if outgoing:
+                    with self.lock:
+                        dp = self.state.setdefault("direct_peer", {})
+                        for cid in targets:
+                            dp[str(cid)] = peer
+                        self._save_state()
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             for channel_id, webhook_url in targets.items():
                 try:
