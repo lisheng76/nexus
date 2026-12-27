@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.58] - 2026-12-27
+
+### Fixed
+- Chat/group TTS playback no longer fails with "play() can only be initiated by a user gesture": the audio context is now unlocked synchronously in the speaker click handler, and synthesized audio is decoded and played through Web Audio after synthesis, keeping pause/resume behavior.
+
 ## [1.7.57] - 2026-12-27
 
 ### Changed
@@ -707,6 +712,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.58]: https://github.com/lisheng76/nexus/releases/tag/v1.7.58
 [1.7.57]: https://github.com/lisheng76/nexus/releases/tag/v1.7.57
 [1.7.56]: https://github.com/lisheng76/nexus/releases/tag/v1.7.56
 [1.7.55]: https://github.com/lisheng76/nexus/releases/tag/v1.7.55
