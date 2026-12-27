@@ -251,8 +251,8 @@ export default function FilesView({ user }: { user: { role: string } }) {
         {role === "superadmin" && <button type="button" className={mode === "remote" ? "active" : ""} onClick={() => setMode("remote")}>设备文件</button>}
       </div>
       {mode === "workspace" && <WorkspaceFiles />}
-      {mode === "local" && isManager && <HostFilesView mode="local" />}
-      {mode === "remote" && role === "superadmin" && <HostFilesView mode="remote" />}
+      {mode === "local" && isManager && <HostFilesView key="local" mode="local" />}
+      {mode === "remote" && role === "superadmin" && <HostFilesView key="remote" mode="remote" />}
     </div>
   );
 }

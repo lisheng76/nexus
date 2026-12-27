@@ -888,9 +888,7 @@ export class FilesService extends Service {
     const dirEntries = await readdir(abs, { withFileTypes: true });
     const out: FileEntry[] = [];
     for (const ent of dirEntries) {
-      if (ent.name === ".nexus") continue;
       if (ent.isSymbolicLink()) continue;
-      if (ent.isDirectory() && isSkippedDir(abs, ent.name)) continue;
       const childRel = rel ? `${rel}/${ent.name}` : ent.name;
       let info;
       try {

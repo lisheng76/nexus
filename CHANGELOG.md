@@ -2,6 +2,12 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.69] - 2026-12-27
+
+### Fixed
+- File manager local vs remote views: keyed HostFilesView by mode and rewrote device/root loading so ???? always shows the local filesystem and ???? always shows the selected remote device (no state leaking between tabs).
+- Workspace file listing is now complete: directories previously hidden (e.g. `.venv_map`, `node_modules`, `.git`, `.nexus`) are shown in workspace file management.
+
 ## [1.7.68] - 2026-12-27
 
 ### Changed
@@ -780,6 +786,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.69]: https://github.com/lisheng76/nexus/releases/tag/v1.7.69
 [1.7.68]: https://github.com/lisheng76/nexus/releases/tag/v1.7.68
 [1.7.67]: https://github.com/lisheng76/nexus/releases/tag/v1.7.67
 [1.7.66]: https://github.com/lisheng76/nexus/releases/tag/v1.7.66

@@ -46,11 +46,13 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [fullscreen]);
 
-  const apiBase = useCallback((suffix: string) => {
+  const apiBaseFor = useCallback((suffix: string, devId: string) => {
     if (mode === "local") return `/api/v1/fs/${suffix}`;
-    if (!deviceId) throw new Error("请先选择远程设备");
-    return `/api/v1/federation/devices/${encodeURIComponent(deviceId)}/fs/${suffix}`;
-  }, [mode, deviceId]);
+    if (!devId) throw new Error("请先选择远程设备");
+    return `/api/v1/federation/devices/${encodeURIComponent(devId)}/fs/${suffix}`;
+  }, [mode]);
+
+  const apiBase = useCallback((suffix: string) => apiBaseFor(suffix, deviceId), [apiBaseFor, deviceId]);
 
   const loadList = useCallback(async (target?: string) => {
     try {
@@ -62,24 +64,63 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
     } catch (e) { setErr(errMessage(e)); }
   }, [apiBase, path]);
 
-  const loadRoots = useCallback(async () => {
+  // Mode-specific bootstrap (the component is keyed by mode in FilesView, so state never leaks between local/remote).
+  useEffect(() => {
+    let cancelled = false;
     setErr("");
-    try {
-      if (mode === "remote") {
-        const d = await api<{ devices: any[] }>("/api/v1/federation/devices");
-        const list = (d.devices || []).filter((x: any) => x.online !== false);
-        setDevices(list);
-        if (list.length && !deviceId) { setDeviceId(list[0].id); return; }
-        if (!list.length) { setEntries([]); setPath(""); return; }
-      }
-      const r = await api<{ roots: Array<{ name: string; path: string }> }>(apiBase("roots"));
-      setRoots(r.roots || []);
-      if ((r.roots || []).length && !path) void loadList(r.roots[0].path);
-    } catch (e) { setErr(errMessage(e)); }
-  }, [mode, deviceId, apiBase, loadList, path]);
+    setRoots([]); setEntries([]); setPath(""); setSelected(""); setPreviewUrl(""); setContent(""); setDraft("");
+    if (mode === "local") {
+      void (async () => {
+        try {
+          const r = await api<{ roots: Array<{ name: string; path: string }> }>(apiBaseFor("roots", ""));
+          if (cancelled) return;
+          setRoots(r.roots || []);
+          if ((r.roots || []).length) {
+            const target = r.roots[0].path;
+            const res = await api<{ path: string; entries: Entry[] }>(apiBaseFor(`list?path=${encodeURIComponent(target)}`, ""));
+            if (cancelled) return;
+            setEntries(res.entries || []);
+            setPath(res.path || target);
+          }
+        } catch (e) { if (!cancelled) setErr(errMessage(e)); }
+      })();
+    } else {
+      void (async () => {
+        try {
+          const d = await api<{ devices: any[] }>("/api/v1/federation/devices");
+          if (cancelled) return;
+          const list = (d.devices || []).filter((x: any) => x.online !== false);
+          setDevices(list);
+          if (list.length) setDeviceId(list[0].id);
+          else { setDeviceId(""); setEntries([]); setPath(""); }
+        } catch (e) { if (!cancelled) setErr(errMessage(e)); }
+      })();
+    }
+    return () => { cancelled = true; };
+  }, [mode, apiBaseFor]);
 
-  useEffect(() => { void loadRoots(); }, [mode, deviceId]);
-  useEffect(() => { if (mode === "remote" && deviceId) { setPath(""); setEntries([]); setSelected(""); setPreviewUrl(""); void loadRoots(); } }, [deviceId]);
+  // Remote device selected/changed: load that device's roots and first directory.
+  useEffect(() => {
+    if (mode !== "remote" || !deviceId) return;
+    let cancelled = false;
+    setErr("");
+    setRoots([]); setEntries([]); setPath(""); setSelected(""); setPreviewUrl(""); setContent(""); setDraft("");
+    void (async () => {
+      try {
+        const r = await api<{ roots: Array<{ name: string; path: string }> }>(apiBaseFor("roots", deviceId));
+        if (cancelled) return;
+        setRoots(r.roots || []);
+        if ((r.roots || []).length) {
+          const target = r.roots[0].path;
+          const res = await api<{ path: string; entries: Entry[] }>(apiBaseFor(`list?path=${encodeURIComponent(target)}`, deviceId));
+          if (cancelled) return;
+          setEntries(res.entries || []);
+          setPath(res.path || target);
+        }
+      } catch (e) { if (!cancelled) setErr(errMessage(e)); }
+    })();
+    return () => { cancelled = true; };
+  }, [mode, deviceId, apiBaseFor]);
 
   async function openEntry(ent: Entry) {
     setErr(""); setMsg(""); setFullscreen(false);
