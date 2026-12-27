@@ -238,7 +238,8 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
         <button type="button" onClick={() => void mkdir()}>新建文件夹</button>
         <button type="button" onClick={() => void loadList()}>刷新</button>
       </div>
-      <section className="card">
+      <div className={`files-layout${selected ? "" : " no-preview"}`}>
+      <section className="card files-list-card">
         <table className="table files-table">
           <thead><tr><th>名称</th><th>类型 / 大小</th><th>修改时间</th><th></th></tr></thead>
           <tbody>
@@ -282,6 +283,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           onClose={() => { setSelected(""); setContent(""); setDraft(""); setPreviewUrl(""); }}
         />
       )}
+      </div>
     </div>
   );
 }
