@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.51] - 2026-12-26
+
+### Changed
+- Chat/group response speed optimizations:
+  - Single-chat and group-chat stream deltas are batched server-side (50 ms / 256 chars) and client-side (50 ms flush), dramatically reducing SQLite `chat_events` writes and SSE frames; single chat now emits batched `text_delta`/`thinking_delta` instead of one DB insert per token.
+  - Pre-run workspace snapshots now run concurrently with the agent instead of blocking first token (single chat), and group runs share one pre-run snapshot across all agents instead of serializing a snapshot per agent.
+  - Context trimming: single-chat history loads only the latest messages with a 16k-char total budget (4k per message, max 24), file context is capped at 16k chars, and group shared history/file context is capped at 8k/12k chars and correctly loads the latest 50 messages.
+  - Frontend: live streaming updates are throttled; message rows are memoized so old messages are not re-rendered per token; `run_end` no longer refetches session detail, rollbacks, workspace files and session list every run (chat/group rely on SSE `message` events and merge generated files locally; group reconnects reload detail to catch up).
+
 ## [1.7.50] - 2026-12-26
 
 ### Fixed
@@ -663,6 +672,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.51]: https://github.com/lisheng76/nexus/releases/tag/v1.7.51
 [1.7.50]: https://github.com/lisheng76/nexus/releases/tag/v1.7.50
 [1.7.49]: https://github.com/lisheng76/nexus/releases/tag/v1.7.49
 [1.7.48]: https://github.com/lisheng76/nexus/releases/tag/v1.7.48

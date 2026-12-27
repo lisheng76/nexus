@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import { blocksPlainText, blocksSpeechText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
 import RichText from "./RichText";
@@ -45,6 +45,45 @@ function BlockView({ b, groupId }: { b: Block; groupId: string }) {
   return null;
 }
 
+const GroupMessageRow = memo(function GroupMessageRow({
+  msg, groupId, agentName, isOwner, speechKey, speechStatus, onSpeak, onFork, onRollback,
+}: {
+  msg: GroupMessage; groupId: string; agentName: string; isOwner: boolean;
+  speechKey: string | null; speechStatus: string | null;
+  onSpeak: (key: string, text: string) => void;
+  onFork: (msg: GroupMessage) => void;
+  onRollback: (msg: GroupMessage) => void;
+}) {
+  const mine = speechKey === msg.id;
+  const paused = mine && speechStatus === "paused";
+  const active = mine && (speechStatus === "playing" || speechStatus === "loading");
+  return (
+    <div className={`chat-msg ${msg.senderType === "user" ? "user" : "assistant"}`}>
+      {msg.senderType !== "user" && <div className="chat-msg-head">{msg.senderType === "agent" ? "🤖" : "📨"} {agentName}{msg.status === "streaming" && <span className="badge">生成中…</span>}</div>}
+      <div className={`chat-bubble ${msg.senderType === "user" ? "user-bubble" : "ai-bubble"}`}>
+        {msg.content.map((b, i) => <BlockView key={i} b={b} groupId={groupId} />)}
+        {!msg.content.length && msg.status === "streaming" && <div className="muted">等待智能体响应…</div>}
+        {msg.error && <div className="chat-error">{msg.error}</div>}
+        {msg.senderType === "agent" && (
+          <div className="reply-actions">
+            <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读回复"} onClick={() => onSpeak(msg.id, blocksSpeechText(msg.content))}>{paused ? "🔇" : "🔊"}</button>
+            <CopyButton text={blocksPlainText(msg.content)} />
+            <span className="msg-time" title={new Date(msg.createdAt).toLocaleString()}>{formatMessageTime(msg.createdAt)}</span>
+          </div>
+        )}
+      </div>
+      {msg.senderType === "user" && (
+        <div className="reply-actions user-reply-actions">
+          <CopyButton text={blocksPlainText(msg.content)} title="复制消息" />
+          <button type="button" className="act-btn" title="从此消息创建新群聊会话" onClick={() => onFork(msg)}>⑂</button>
+          {isOwner && <button type="button" className="act-btn" title="撤回该消息及之后内容并恢复文件版本" onClick={() => onRollback(msg)}>↩</button>}
+          <span className="msg-time" title={new Date(msg.createdAt).toLocaleString()}>{formatMessageTime(msg.createdAt)}</span>
+        </div>
+      )}
+    </div>
+  );
+});
+
 const MEMBER_ICON: Record<string, string> = { agent: "🤖", user: "👤", channel_contact: "📨" };
 const MEMBER_TYPE: Record<string, string> = { agent: "智能体", user: "好友用户", channel_contact: "渠道联系人" };
 
@@ -82,6 +121,14 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
   const selectedRef = useRef("");
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const actionsRef = useRef({
+    speak: async (_key: string, _text: string) => {},
+    forkFromMessage: async (_msg: GroupMessage) => {},
+    rollback: async (_msg: GroupMessage) => {},
+  });
+  const onSpeakStable = useCallback((key: string, text: string) => { void actionsRef.current.speak(key, text); }, []);
+  const onForkStable = useCallback((msg: GroupMessage) => { void actionsRef.current.forkFromMessage(msg); }, []);
+  const onRollbackStable = useCallback((msg: GroupMessage) => { void actionsRef.current.rollback(msg); }, []);
   const speech = useSpeechState();
 
   useEffect(() => {
@@ -156,6 +203,32 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
     if (!selectedId) return;
     void loadDetail(selectedId);
     void refreshGroupFiles();
+    let pending: Record<string, { messageId: string; text: string; thinking: string }> = {};
+    let flushTimer: number | null = null;
+    const flushLive = () => {
+      if (flushTimer !== null) { window.clearTimeout(flushTimer); flushTimer = null; }
+      const entries = Object.entries(pending);
+      if (!entries.length) return;
+      pending = {};
+      setLive((cur) => {
+        const next = { ...cur };
+        for (const [agentId, p] of entries) {
+          const l = next[agentId];
+          if (!l || l.messageId !== p.messageId) continue;
+          next[agentId] = { ...l, text: l.text + p.text, thinking: l.thinking + p.thinking };
+        }
+        return next;
+      });
+    };
+    const scheduleLive = () => {
+      if (flushTimer !== null) return;
+      flushTimer = window.setTimeout(() => { flushTimer = null; flushLive(); }, 50);
+    };
+    const clearLiveBuffer = () => {
+      if (flushTimer !== null) { window.clearTimeout(flushTimer); flushTimer = null; }
+      pending = {};
+    };
+    let connectedOnce = false;
     const es = new EventSource(`/api/v1/groups/${selectedId}/events`);
     esRef.current = es;
     es.onmessage = (ev) => {
@@ -164,15 +237,28 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       try { data = JSON.parse(ev.data); } catch { return; }
       if (data.groupId && data.groupId !== selectedId) return;
       const t = String(data.type || "");
-      if (t === "hello") { if (typeof data.running === "boolean") setRunning(data.running); }
-      else if (t === "run_start") { setRunning(true); }
+      if (t === "hello") {
+        if (typeof data.running === "boolean") setRunning(data.running);
+        // Group SSE has no replay log; after an automatic reconnect reload the detail to catch up.
+        if (connectedOnce) { void loadDetail(selectedId); void refreshGroupFiles(); }
+        connectedOnce = true;
+      }
+      else if (t === "run_start") { clearLiveBuffer(); setRunning(true); }
       else if (t === "member_start") {
+        delete pending[data.agentId];
         setLive((cur) => ({ ...cur, [data.agentId]: { messageId: data.messageId, agentId: data.agentId, agentName: data.agentName, text: "", thinking: "", tools: [] } }));
       } else if (t === "thinking_delta") {
-        setLive((cur) => { const l = cur[data.agentId]; if (!l || l.messageId !== data.messageId) return cur; return { ...cur, [data.agentId]: { ...l, thinking: l.thinking + data.delta } }; });
+        const p = pending[data.agentId] || (pending[data.agentId] = { messageId: data.messageId, text: "", thinking: "" });
+        p.messageId = data.messageId;
+        p.thinking += String(data.delta || "");
+        scheduleLive();
       } else if (t === "text_delta") {
-        setLive((cur) => { const l = cur[data.agentId]; if (!l || l.messageId !== data.messageId) return cur; return { ...cur, [data.agentId]: { ...l, text: l.text + data.delta } }; });
+        const p = pending[data.agentId] || (pending[data.agentId] = { messageId: data.messageId, text: "", thinking: "" });
+        p.messageId = data.messageId;
+        p.text += String(data.delta || "");
+        scheduleLive();
       } else if (t === "tool_start" || t === "tool_end") {
+        flushLive();
         setLive((cur) => {
           const l = cur[data.agentId]; if (!l) return cur;
           const tools = [...l.tools];
@@ -181,32 +267,45 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
           return { ...cur, [data.agentId]: { ...l, tools } };
         });
       } else if (t === "message" && data.message) {
+        delete pending[data.message.agentId || data.message.senderId];
         setDetail((cur) => {
           if (!cur) return cur;
           if (cur.messages.some((m) => m.id === data.message.id)) return { ...cur, messages: cur.messages.map((m) => m.id === data.message.id ? data.message : m) };
           return { ...cur, messages: [...cur.messages, data.message] };
         });
+        const files = Array.isArray(data.message.content)
+          ? data.message.content.filter((b: any) => b && b.type === "file" && b.path).map((b: any) => ({ name: String(b.name || b.path), path: String(b.path), size: Number(b.size || 0) }))
+          : [];
+        if (files.length) {
+          setWorkspaceFiles((cur) => {
+            const map = new Map(cur.map((f) => [f.path, f]));
+            for (const f of files) map.set(f.path, { ...map.get(f.path), ...f });
+            return Array.from(map.values()).sort((a, b) => a.path.localeCompare(b.path));
+          });
+        }
         if (data.message.senderType === "agent") {
           setLive((cur) => { const next = { ...cur }; delete next[data.message.agentId || data.message.senderId]; return next; });
         }
       } else if (t === "member_end") {
+        delete pending[data.agentId];
         setLive((cur) => { const next = { ...cur }; delete next[data.agentId]; return next; });
       } else if (t === "error") {
         setError(String(data.error || "群聊执行失败"));
       } else if (t === "files_synced") {
         const files: string[] = Array.isArray(data.files) ? data.files.map(String) : [];
         if (files.length) setMsg(`文件已生成并同步到所有群成员工作区（已纳入版本管理）：${files.join("、")}`);
-        void refreshGroupFiles();
       } else if (t === "run_end") {
-        setRunning(false); setLive({}); void loadGroups(); void loadDetail(selectedId); void refreshGroupFiles();
+        clearLiveBuffer();
+        setRunning(false); setLive({});
       }
     };
     return () => {
+      clearLiveBuffer();
       es.close();
       if (esRef.current === es) esRef.current = null;
       stopSpeech();
     };
-  }, [selectedId, loadDetail, loadGroups, refreshGroupFiles]);
+  }, [selectedId, loadDetail, refreshGroupFiles]);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [detail?.messages, live]);
   useEffect(() => {
@@ -383,6 +482,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       setMsg("已恢复撤回前的分支和文件版本"); await loadDetail(selectedId); void refreshGroupFiles();
     } catch (e) { setError(errMessage(e)); }
   }
+  actionsRef.current = { speak, forkFromMessage, rollback };
 
   const latestRollback = rollbacks.find((r) => !r.revertedAt);
 
@@ -487,36 +587,20 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
               <div className="banner warn">已撤回到历史节点（原分支已保留）<button className="small-btn" type="button" onClick={() => restoreRollback(latestRollback.id)}>恢复撤回前分支</button></div>
             )}
             <div className="chat-thread">
-              {detail.messages.map((m) => {
-                const mine = speech.key === m.id;
-                const paused = mine && speech.status === "paused";
-                const active = mine && (speech.status === "playing" || speech.status === "loading");
-                return (
-                  <div key={m.id} className={`chat-msg ${m.senderType === "user" ? "user" : "assistant"}`}>
-                    {m.senderType !== "user" && <div className="chat-msg-head">{m.senderType === "agent" ? "🤖" : "📨"} {m.senderType === "agent" ? (agentAlias(m.agentId || m.senderId) || m.senderName) : m.senderName}{m.status === "streaming" && <span className="badge">生成中…</span>}</div>}
-                    <div className={`chat-bubble ${m.senderType === "user" ? "user-bubble" : "ai-bubble"}`}>
-                      {m.content.map((b, i) => <BlockView key={i} b={b} groupId={detail.group.id} />)}
-                      {!m.content.length && m.status === "streaming" && <div className="muted">等待智能体响应…</div>}
-                      {m.error && <div className="chat-error">{m.error}</div>}
-                      {m.senderType === "agent" && (
-                        <div className="reply-actions">
-                          <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读回复"} onClick={() => void speak(m.id, blocksSpeechText(m.content))}>{paused ? "🔇" : "🔊"}</button>
-                          <CopyButton text={blocksPlainText(m.content)} />
-                          <span className="msg-time" title={new Date(m.createdAt).toLocaleString()}>{formatMessageTime(m.createdAt)}</span>
-                        </div>
-                      )}
-                    </div>
-                    {m.senderType === "user" && (
-                      <div className="reply-actions user-reply-actions">
-                        <CopyButton text={blocksPlainText(m.content)} title="复制消息" />
-                        <button type="button" className="act-btn" title="从此消息创建新群聊会话" onClick={() => void forkFromMessage(m)}>⑂</button>
-                        {isOwner && <button type="button" className="act-btn" title="撤回该消息及之后内容并恢复文件版本" onClick={() => void rollback(m)}>↩</button>}
-                        <span className="msg-time" title={new Date(m.createdAt).toLocaleString()}>{formatMessageTime(m.createdAt)}</span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {detail.messages.map((m) => (
+                <GroupMessageRow
+                  key={m.id}
+                  msg={m}
+                  groupId={detail.group.id}
+                  agentName={m.senderType === "agent" ? (agentAlias(m.agentId || m.senderId) || m.senderName) : m.senderName}
+                  isOwner={isOwner}
+                  speechKey={speech.key}
+                  speechStatus={speech.status}
+                  onSpeak={onSpeakStable}
+                  onFork={onForkStable}
+                  onRollback={onRollbackStable}
+                />
+              ))}
               {Object.values(live).map((l) => (
                 <div key={l.messageId} className="chat-msg assistant">
                   <div className="chat-msg-head">🤖 {agentAlias(l.agentId) || l.agentName}{running && <span className="badge">生成中…</span>}</div>

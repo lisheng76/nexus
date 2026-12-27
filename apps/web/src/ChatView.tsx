@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError, api } from "./api";
 import { blocksPlainText, blocksSpeechText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
@@ -74,7 +74,7 @@ function BlockView({ b }: { b: ContentBlock }) {
   return null;
 }
 
-function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMessage; agentName: (id: string) => string; onSpeak: (key: string, text: string) => void; onUndo: (msg: ChatMessage) => void; onFork: (msg: ChatMessage) => void }) {
+const MessageRow = memo(function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMessage; agentName: string; onSpeak: (key: string, text: string) => void; onUndo: (msg: ChatMessage) => void; onFork: (msg: ChatMessage) => void }) {
   const speech = useSpeechState();
   if (msg.role === "user") {
     return (
@@ -97,7 +97,7 @@ function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMess
   const active = mine && (speech.status === "playing" || speech.status === "loading");
   return (
     <div className="chat-msg assistant">
-      <div className="chat-msg-head">{agentName(msg.agentId || "")}{msg.status === "streaming" && <span className="badge">生成中…</span>}</div>
+      <div className="chat-msg-head">{agentName}{msg.status === "streaming" && <span className="badge">生成中…</span>}</div>
       <div className="chat-bubble ai-bubble">
         {msg.content.map((b, i) => <BlockView key={i} b={b} />)}
         {!msg.content.length && msg.status === "streaming" && <div className="muted">等待智能体响应…</div>}
@@ -113,7 +113,7 @@ function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMess
       </div>
     </div>
   );
-}
+});
 
 type ChatPreferences = { promptSuggestionsEnabled?: boolean; promptSuggestionsCount?: number };
 
@@ -150,6 +150,14 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
   const suppressEnterUntilRef = useRef(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const actionsRef = useRef({
+    speak: async (_key: string, _text: string) => {},
+    rollback: async (_msg: ChatMessage) => {},
+    forkFromMessage: async (_msg: ChatMessage) => {},
+  });
+  const onSpeakStable = useCallback((key: string, text: string) => { void actionsRef.current.speak(key, text); }, []);
+  const onUndoStable = useCallback((msg: ChatMessage) => { void actionsRef.current.rollback(msg); }, []);
+  const onForkStable = useCallback((msg: ChatMessage) => { void actionsRef.current.forkFromMessage(msg); }, []);
 
   const refreshWorkspaceFiles = useCallback(async () => {
     try {
@@ -211,6 +219,28 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
     }
     if (!selectedId) return;
     let cancelled = false;
+    let pendingText = "";
+    let pendingThinking = "";
+    let flushTimer: number | null = null;
+    let gotFinalMessage = false;
+    const flushLive = () => {
+      if (flushTimer !== null) { window.clearTimeout(flushTimer); flushTimer = null; }
+      if (!pendingText && !pendingThinking) return;
+      const dText = pendingText;
+      const dThinking = pendingThinking;
+      pendingText = "";
+      pendingThinking = "";
+      setLive((cur) => cur ? { ...cur, text: cur.text + dText, thinking: cur.thinking + dThinking } : cur);
+    };
+    const scheduleLive = () => {
+      if (flushTimer !== null) return;
+      flushTimer = window.setTimeout(() => { flushTimer = null; flushLive(); }, 50);
+    };
+    const clearLiveBuffer = () => {
+      if (flushTimer !== null) { window.clearTimeout(flushTimer); flushTimer = null; }
+      pendingText = "";
+      pendingThinking = "";
+    };
     (async () => {
       try {
         const res = await api<{ session: ChatSession; messages: ChatMessage[]; running: boolean }>(`/api/v1/chat/sessions/${selectedId}`);
@@ -233,13 +263,18 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
       if (t === "hello") {
         if (typeof data.running === "boolean") setRunning(data.running);
       } else if (t === "run_start") {
+        clearLiveBuffer();
+        gotFinalMessage = false;
         setRunning(true);
         setLive({ messageId: data.assistantMessageId, text: "", thinking: "", tools: [] });
       } else if (t === "thinking_delta") {
-        setLive((cur) => cur && cur.messageId === data.messageId ? { ...cur, thinking: cur.thinking + data.delta } : cur);
+        pendingThinking += String(data.delta || "");
+        scheduleLive();
       } else if (t === "text_delta") {
-        setLive((cur) => cur && cur.messageId === data.messageId ? { ...cur, text: cur.text + data.delta } : cur);
+        pendingText += String(data.delta || "");
+        scheduleLive();
       } else if (t === "tool_start" || t === "tool_end") {
+        flushLive();
         setLive((cur) => {
           if (!cur) return cur;
           const tools = [...cur.tools];
@@ -252,23 +287,38 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
           return { ...cur, tools };
         });
       } else if (t === "message") {
-        if (data.message) setMessages((cur) => cur.some((m) => m.id === data.message.id) ? cur.map((m) => m.id === data.message.id ? data.message : m) : [...cur, data.message]);
+        clearLiveBuffer();
+        gotFinalMessage = true;
+        if (data.message) {
+          setMessages((cur) => cur.some((m) => m.id === data.message.id) ? cur.map((m) => m.id === data.message.id ? data.message : m) : [...cur, data.message]);
+          const files = Array.isArray(data.message.content)
+            ? data.message.content.filter((b: any) => b && b.type === "file" && b.path).map((b: any) => ({ name: String(b.name || b.path), path: String(b.path), size: Number(b.size || 0) }))
+            : [];
+          if (files.length) {
+            setWorkspaceFiles((cur) => {
+              const map = new Map(cur.map((f) => [f.path, f]));
+              for (const f of files) map.set(f.path, { ...map.get(f.path), ...f });
+              return Array.from(map.values()).sort((a, b) => a.path.localeCompare(b.path));
+            });
+          }
+        }
       } else if (t === "queued" && data.message) {
         setMessages((cur) => cur.some((m) => m.id === data.message.id) ? cur : [...cur, data.message]);
       } else if (t === "error") {
         setError(String(data.error || "智能体执行失败"));
       } else if (t === "run_end") {
+        clearLiveBuffer();
         setRunning(false);
         setLive(null);
-        refreshSessions();
-        void refreshWorkspaceFiles();
-        api<{ messages: ChatMessage[]; running: boolean }>(`/api/v1/chat/sessions/${selectedId}`).then((r) => {
-          if (selectedRef.current === selectedId) {
-            setMessages(r.messages);
-            setRunning(r.running);
-          }
-        }).catch(() => {});
-        api<{ rollbacks: any[] }>(`/api/v1/chat/sessions/${selectedId}/rollbacks`).then((r) => { if (selectedRef.current === selectedId) setRollbacks(r.rollbacks); }).catch(() => {});
+        setSessions((cur) => cur.map((s) => s.id === selectedId ? { ...s, updatedAt: new Date().toISOString(), running: false } : s));
+        if (data.status === "error" && !gotFinalMessage) {
+          api<{ messages: ChatMessage[]; running: boolean }>(`/api/v1/chat/sessions/${selectedId}`).then((r) => {
+            if (selectedRef.current === selectedId) {
+              setMessages(r.messages);
+              setRunning(r.running);
+            }
+          }).catch(() => {});
+        }
       }
     };
     es.onerror = () => {
@@ -276,11 +326,12 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
     };
     return () => {
       cancelled = true;
+      clearLiveBuffer();
       es.close();
       stopSpeech();
       if (esRef.current === es) esRef.current = null;
     };
-  }, [selectedId, refreshSessions, refreshWorkspaceFiles]);
+  }, [selectedId]);
 
   useEffect(() => { void refreshSessions(); void refreshWorkspaceFiles(); }, [refreshSessions, refreshWorkspaceFiles]);
   useEffect(() => {
@@ -609,6 +660,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
       void refreshWorkspaceFiles();
     } catch (e) { setError(errMessage(e)); }
   }
+  actionsRef.current = { speak, rollback, forkFromMessage };
 
   function focusCaret(pos: number) {
     requestAnimationFrame(() => {
@@ -718,7 +770,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
         {selectedId && (
           <>
             <div className="chat-thread">
-              {messages.map((m) => <MessageRow key={m.id} msg={m} agentName={(id) => agentLabelOf(agents.find((a) => a.id === id), id || "智能体")} onSpeak={(key, t) => void speak(key, t)} onUndo={(msg) => void rollback(msg)} onFork={(msg) => void forkFromMessage(msg)} />)}
+              {messages.map((m) => <MessageRow key={m.id} msg={m} agentName={agentLabelOf(agents.find((a) => a.id === (m.agentId || "")), m.agentId || "智能体")} onSpeak={onSpeakStable} onUndo={onUndoStable} onFork={onForkStable} />)}
               {live && (
                 <div className="chat-msg assistant">
                   <div className="chat-msg-head">{agentLabelOf(agents.find((a) => a.id === activeAgentId), "智能体")}{running && <span className="badge">生成中…</span>}</div>

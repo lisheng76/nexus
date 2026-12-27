@@ -738,12 +738,16 @@ export class GroupChatService extends Service {
       const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
       let triggerContext = "";
       if (trigger) {
+        let fileBudget = 12000;
         for (const b of parseBlocks(trigger.content_json)) {
           if (b.type === "file" && String(b.id || "").startsWith("ws:")) {
+            if (fileBudget <= 0) break;
             try {
-              const content = await this.files.readContextText(groupRow.owner_user_id, b.path);
-              if (content) triggerContext += `\n<file path="${b.path}">\n${content}\n</file>`;
-              else triggerContext += `\n<file path="${b.path}" note="binary-or-too-large" />`;
+              const content = await this.files.readContextText(groupRow.owner_user_id, b.path, Math.min(8000, fileBudget));
+              if (content) {
+                triggerContext += `\n<file path="${b.path}">\n${content}\n</file>`;
+                fileBudget -= content.length;
+              } else triggerContext += `\n<file path="${b.path}" note="binary-or-too-large" />`;
             } catch { /* ignore */ }
           }
         }
@@ -754,8 +758,18 @@ export class GroupChatService extends Service {
         this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
         return;
       }
-      const prior = this.db.all<any>("SELECT * FROM group_messages WHERE group_id = ? AND active = 1 AND id != ? ORDER BY created_at ASC, rowid ASC LIMIT 50", group.id, triggerMessageId);
+      const prior = this.db.all<any>(
+        "SELECT * FROM (SELECT rowid AS _rid, * FROM group_messages WHERE group_id = ? AND active = 1 AND id != ? ORDER BY created_at DESC, rowid DESC LIMIT 50) ORDER BY created_at ASC, _rid ASC",
+        group.id, triggerMessageId,
+      );
       const share = Number(groupRow.share_context) !== 0;
+      // One pre-run snapshot shared by all agents in this run, taken concurrently with agent execution.
+      const runSnapshotPromise = this.files.withWorkspaceLock(ownerId, () => this.files.createSnapshot(ownerId, `before group ${runId}`), controller.signal)
+        .then((snap) => {
+          this.db.run("UPDATE group_messages SET snapshot_id = ? WHERE run_id = ? AND sender_type = 'agent' AND snapshot_id IS NULL", snap.id, runId);
+          return snap.id;
+        })
+        .catch(() => null);
       const runOne = async (member: any) => {
         if (controller.signal.aborted) return;
         const agent = this.agents.getAgent(member.id);
@@ -770,12 +784,36 @@ export class GroupChatService extends Service {
           msgId, group.id, agent.id, agent.name, agent.id, runId, now,
         );
         this.emitGroupEvent(group.id, "member_start", { runId, groupId: group.id, agentId: agent.id, agentName: agent.name, messageId: msgId });
-        let snapshotId: string | null = null;
-        try {
-          const snap = await this.files.withWorkspaceLock(ownerId, () => this.files.createSnapshot(ownerId, `before group ${msgId}`), controller.signal);
-          snapshotId = snap.id;
-          this.db.run("UPDATE group_messages SET snapshot_id = ? WHERE id = ?", snapshotId, msgId);
-        } catch { /* ignore snapshot errors */ }
+        let deltaFinished = false;
+        let flushTimer: NodeJS.Timeout | null = null;
+        let pendingText = "";
+        let pendingThinking = "";
+        let lastFlushAt = Date.now();
+        const flushDeltas = () => {
+          if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+          if (deltaFinished) return;
+          if (pendingThinking) {
+            const delta = pendingThinking;
+            pendingThinking = "";
+            this.emitGroupEvent(group.id, "thinking_delta", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, delta });
+          }
+          if (pendingText) {
+            const delta = pendingText;
+            pendingText = "";
+            this.emitGroupEvent(group.id, "text_delta", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, delta });
+          }
+          lastFlushAt = Date.now();
+        };
+        const scheduleFlush = () => {
+          if (flushTimer || deltaFinished) return;
+          const delay = Math.max(0, 50 - (Date.now() - lastFlushAt));
+          flushTimer = setTimeout(() => { flushTimer = null; flushDeltas(); }, delay);
+          if (flushTimer.unref) flushTimer.unref();
+        };
+        const emitNonDelta = (type: string, payload: Record<string, unknown>) => {
+          flushDeltas();
+          this.emitGroupEvent(group.id, type, payload);
+        };
         let prompt = promptTrigger + contextSuffix;
         if (share) {
           // Bound the shared history so small-context models (e.g. 32k local models) are not overflowed.
@@ -800,18 +838,20 @@ export class GroupChatService extends Service {
         const onEvent = (ev: AgentStreamEvent) => {
           if (ev.type === "thinking_delta") {
             thinkingTools.thinking += ev.delta;
-            this.emitGroupEvent(group.id, "thinking_delta", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, delta: ev.delta });
+            pendingThinking += ev.delta;
+            if (pendingThinking.length >= 256) flushDeltas(); else scheduleFlush();
           } else if (ev.type === "text_delta") {
             thinkingTools.text += ev.delta;
-            this.emitGroupEvent(group.id, "text_delta", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, delta: ev.delta });
+            pendingText += ev.delta;
+            if (pendingText.length >= 256) flushDeltas(); else scheduleFlush();
           } else if (ev.type === "tool_start") {
             thinkingTools.tools.set(ev.id, { id: ev.id, name: ev.name, args: ev.args });
-            this.emitGroupEvent(group.id, "tool_start", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: ev.name, args: ev.args });
+            emitNonDelta("tool_start", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: ev.name, args: ev.args });
           } else if (ev.type === "tool_end") {
             const t = thinkingTools.tools.get(ev.id) || { id: ev.id, name: ev.name, args: {} };
             t.output = ev.output; t.isError = ev.isError;
             thinkingTools.tools.set(ev.id, t);
-            this.emitGroupEvent(group.id, "tool_end", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: t.name || ev.name, output: ev.output, isError: ev.isError });
+            emitNonDelta("tool_end", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: t.name || ev.name, output: ev.output, isError: ev.isError });
           }
         };
         let cfgNa: Record<string, unknown> = {};
@@ -820,17 +860,27 @@ export class GroupChatService extends Service {
         const triggerFiles = parseBlocks(trigger?.content_json)
           .filter((b): b is Extract<Block, { type: "file" }> => b.type === "file" && typeof b.path === "string" && !!b.path)
           .map((b) => b.path);
-        const result = await this.agents.run(agent, {
-          prompt,
-          cwd: prep.ws.root,
-          userId: actor.id,
-          nativeSessionId,
-          history: [],
-          syncFiles: triggerFiles,
-          signal: controller.signal,
-          onEvent,
-          workspaceId: groupKey,
-        });
+        let result;
+        try {
+          result = await this.agents.run(agent, {
+            prompt,
+            cwd: prep.ws.root,
+            userId: actor.id,
+            nativeSessionId,
+            history: [],
+            syncFiles: triggerFiles,
+            signal: controller.signal,
+            onEvent,
+            workspaceId: groupKey,
+          });
+        } catch (e) {
+          deltaFinished = true;
+          if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+          throw e;
+        }
+        flushDeltas();
+        deltaFinished = true;
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
         if (result.nativeSessionId) {
           const newCfg = { ...(member.config || {}), nativeSessionId: result.nativeSessionId };
           this.db.run("UPDATE group_members SET config_json = ? WHERE group_id = ? AND member_type = 'agent' AND member_id = ?", JSON.stringify(newCfg), group.id, agent.id);
@@ -842,6 +892,7 @@ export class GroupChatService extends Service {
         if (!content.length && result.error) content.push({ type: "text", text: "" });
         const status = result.stopReason === "stop" ? "done" : result.stopReason === "aborted" ? "aborted" : "error";
         const error = result.stopReason === "error" ? result.error || "智能体执行失败" : null;
+        const snapshotId = await runSnapshotPromise;
         this.db.run(
           "UPDATE group_messages SET content_json = ?, status = ?, error = ?, snapshot_id = COALESCE(snapshot_id, ?) WHERE id = ?",
           JSON.stringify(content), status, error, snapshotId, msgId,

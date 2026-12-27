@@ -668,9 +668,9 @@ export class ChatService extends Service {
   private async generateSuggestions(user: UserPublic, session: any): Promise<{ suggestions: string[]; source: "llm" | "fallback" }> {
     const agent = this.agents.getAgent(session.agentId) || null;
     const rows = this.db.all<any>(
-      "SELECT role, content_json FROM chat_messages WHERE session_id = ? AND active = 1 AND ((role = 'user' AND status IN ('sent','done','error','aborted')) OR (role = 'assistant' AND status IN ('done','error','aborted'))) ORDER BY created_at ASC, rowid ASC LIMIT 200",
+      "SELECT role, content_json FROM chat_messages WHERE session_id = ? AND active = 1 AND ((role = 'user' AND status IN ('sent','done','error','aborted')) OR (role = 'assistant' AND status IN ('done','error','aborted'))) ORDER BY created_at DESC, rowid DESC LIMIT 8",
       session.id,
-    );
+    ).reverse();
     const recent = rows.slice(-8).map((r) => {
       const text = parseBlocks(r.content_json)
         .map((b) => {
@@ -803,13 +803,17 @@ export class ChatService extends Service {
     const files = blocks.filter((b) => b.type === "file") as Array<Extract<ContentBlock, { type: "file" }>>;
     if (!files.length) return text;
     const lines: string[] = [];
+    let budget = 16000;
     for (const f of files) {
       if (String(f.id || "").startsWith("ws:")) {
         lines.push(`- 工作区文件 ${f.path} (${f.mime}, ${f.size} bytes)：${f.name}`);
+        if (budget <= 0) continue;
         try {
-          const content = await this.files.readContextText(userId, f.path);
-          if (content) lines.push(`<file path="${f.path}">\n${content}\n</file>`);
-          else lines.push(`（该文件为二进制或过大，未内联内容，可读取工作区路径 ${f.path}）`);
+          const content = await this.files.readContextText(userId, f.path, Math.min(8000, budget));
+          if (content) {
+            lines.push(`<file path="${f.path}">\n${content}\n</file>`);
+            budget -= content.length;
+          } else lines.push(`（该文件为二进制或过大，未内联内容，可读取工作区路径 ${f.path}）`);
         } catch { /* ignore unreadable context file */ }
       } else {
         lines.push(`- ${f.path} (${f.mime}, ${f.size} bytes) 用户上传的附件：${f.name}`);
@@ -819,15 +823,19 @@ export class ChatService extends Service {
   }
 
   private buildHistory(sessionId: string, excludeMessageId: string): AgentHistoryMessage[] {
+    // Only load the most recent messages (DESC) and cap the total context budget; older turns are
+    // intentionally dropped so long chats don't inflate the prompt and slow down first-token latency.
     const rows = this.db.all<any>(
-      "SELECT * FROM chat_messages WHERE session_id = ? AND id != ? AND active = 1 AND ((role = 'user' AND status IN ('sent','done','error','aborted')) OR (role = 'assistant' AND status IN ('done','error','aborted'))) ORDER BY created_at ASC, rowid ASC",
+      "SELECT * FROM chat_messages WHERE session_id = ? AND id != ? AND active = 1 AND ((role = 'user' AND status IN ('sent','done','error','aborted')) OR (role = 'assistant' AND status IN ('done','error','aborted'))) ORDER BY created_at DESC, rowid DESC LIMIT 40",
       sessionId, excludeMessageId,
     );
     const out: AgentHistoryMessage[] = [];
+    let budget = 16000;
     for (const r of rows) {
+      if (out.length >= 24 || budget <= 0) break;
       if (r.role !== "user" && r.role !== "assistant") continue;
       // Keep conversational text and file references; omit hidden thinking/tool payloads.
-      const text = parseBlocks(r.content_json)
+      let text = parseBlocks(r.content_json)
         .map((b) => {
           if (b.type === "text") return b.text || "";
           if (b.type === "file") return String(b.id || "").startsWith("ws:") ? `[工作区文件: ${b.path}]` : `[附件: ${b.name}]`;
@@ -837,14 +845,47 @@ export class ChatService extends Service {
         .join("\n")
         .trim();
       if (!text) continue;
-      out.push({ role: r.role, content: text.length > 8000 ? `${text.slice(0, 8000)}…` : text });
+      const limit = Math.min(4000, budget);
+      if (text.length > limit) text = `${text.slice(0, limit)}…`;
+      budget -= text.length;
+      out.push({ role: r.role, content: text });
     }
-    return out.slice(-40);
+    return out.reverse();
   }
 
   private async executeRun(sessionId: string, user: UserPublic, agentId: string, userMessageId: string, runId: string, controller: AbortController): Promise<void> {
     const assistantId = newId("msg");
     const now = nowIso();
+    let deltaFinished = false;
+    let flushTimer: NodeJS.Timeout | null = null;
+    let pendingText = "";
+    let pendingThinking = "";
+    let lastFlushAt = Date.now();
+    const flushDeltas = () => {
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+      if (deltaFinished) return;
+      if (pendingThinking) {
+        const delta = pendingThinking;
+        pendingThinking = "";
+        this.emitEvent(sessionId, runId, "thinking_delta", { messageId: assistantId, delta });
+      }
+      if (pendingText) {
+        const delta = pendingText;
+        pendingText = "";
+        this.emitEvent(sessionId, runId, "text_delta", { messageId: assistantId, delta });
+      }
+      lastFlushAt = Date.now();
+    };
+    const scheduleFlush = () => {
+      if (flushTimer || deltaFinished) return;
+      const delay = Math.max(0, 50 - (Date.now() - lastFlushAt));
+      flushTimer = setTimeout(() => { flushTimer = null; flushDeltas(); }, delay);
+      if (flushTimer.unref) flushTimer.unref();
+    };
+    const emitNonDelta = (type: string, payload: Record<string, unknown>) => {
+      flushDeltas();
+      this.emitEvent(sessionId, runId, type, payload);
+    };
     try {
       const sessionRow = this.db.get<any>("SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?", sessionId, user.id);
       if (!sessionRow) throw new Error("Session not found");
@@ -862,6 +903,7 @@ export class ChatService extends Service {
         assistantId, sessionId, user.id, agentId, runId, now,
       );
       this.db.run("UPDATE chat_messages SET status = 'sent' WHERE id = ? AND status = 'queued'", userMessageId);
+      const promptPromise = this.buildPrompt(user.id, blocks);
       this.emitEvent(sessionId, runId, "run_start", { runId, sessionId, userMessageId, assistantMessageId: assistantId, agentId });
 
       let snapshotId: string | null = null;
@@ -874,22 +916,24 @@ export class ChatService extends Service {
             "INSERT INTO chat_agent_state (session_id, agent_id, native_session_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(session_id, agent_id) DO UPDATE SET native_session_id = excluded.native_session_id, updated_at = excluded.updated_at",
             sessionId, agentId, ev.nativeSessionId, nowIso(),
           );
-          this.emitEvent(sessionId, runId, "session", { messageId: assistantId, nativeSessionId: ev.nativeSessionId });
+          emitNonDelta("session", { messageId: assistantId, nativeSessionId: ev.nativeSessionId });
         } else if (ev.type === "thinking_delta") {
           thinking += ev.delta;
-          this.emitEvent(sessionId, runId, "thinking_delta", { messageId: assistantId, delta: ev.delta });
+          pendingThinking += ev.delta;
+          if (pendingThinking.length >= 256) flushDeltas(); else scheduleFlush();
         } else if (ev.type === "text_delta") {
           text += ev.delta;
-          this.emitEvent(sessionId, runId, "text_delta", { messageId: assistantId, delta: ev.delta });
+          pendingText += ev.delta;
+          if (pendingText.length >= 256) flushDeltas(); else scheduleFlush();
         } else if (ev.type === "tool_start") {
           tools.set(ev.id, { id: ev.id, name: ev.name, args: ev.args });
-          this.emitEvent(sessionId, runId, "tool_start", { messageId: assistantId, id: ev.id, name: ev.name, args: ev.args });
+          emitNonDelta("tool_start", { messageId: assistantId, id: ev.id, name: ev.name, args: ev.args });
         } else if (ev.type === "tool_end") {
           const t = tools.get(ev.id) || { id: ev.id, name: ev.name, args: {} };
           t.output = ev.output;
           t.isError = ev.isError;
           tools.set(ev.id, t);
-          this.emitEvent(sessionId, runId, "tool_end", { messageId: assistantId, id: ev.id, name: t.name || ev.name, output: ev.output, isError: ev.isError });
+          emitNonDelta("tool_end", { messageId: assistantId, id: ev.id, name: t.name || ev.name, output: ev.output, isError: ev.isError });
         }
       };
 
@@ -907,25 +951,29 @@ export class ChatService extends Service {
             nativeSessionId = null;
             this.db.run("DELETE FROM chat_agent_state WHERE session_id = ? AND agent_id = ?", sessionId, agentId);
           }
-          try {
-            const snap = await this.files.createSnapshot(user.id, `before ${assistantId}`);
-            snapshotId = snap.id;
-            this.db.run("UPDATE chat_messages SET snapshot_id = ? WHERE id = ?", snapshotId, assistantId);
-          } catch {
-            /* snapshot failure should not block chat */
-          }
           const baseline = await this.files.scanWorkspaceStateByRoot(ws.root);
-          let prompt = await this.buildPrompt(user.id, blocks);
-          const override = this.promptOverrides.get(userMessageId);
-          if (override !== undefined) {
-            this.promptOverrides.delete(userMessageId);
-            prompt = override;
-          }
-          return { root: ws.root, baseline, prompt };
+          return { root: ws.root, baseline };
         }, controller.signal);
 
+        let prompt = await promptPromise;
+        const override = this.promptOverrides.get(userMessageId);
+        if (override !== undefined) {
+          this.promptOverrides.delete(userMessageId);
+          prompt = override;
+        }
+        // The agent works in an isolated session workspace and only merges into the owner workspace
+        // after it finishes, so the pre-run snapshot can run concurrently with the agent instead of
+        // blocking first-token latency.
+        const snapshotPromise = this.files.withWorkspaceLock(user.id, () => this.files.createSnapshot(user.id, `before ${assistantId}`))
+          .then((snap) => {
+            snapshotId = snap.id;
+            this.db.run("UPDATE chat_messages SET snapshot_id = ? WHERE id = ?", snapshotId, assistantId);
+            return snapshotId;
+          })
+          .catch(() => null);
+
         const result = await this.agents.run(agent, {
-          prompt: prep.prompt,
+          prompt,
           cwd: prep.root,
           userId: user.id,
           nativeSessionId,
@@ -935,6 +983,7 @@ export class ChatService extends Service {
           onEvent,
           workspaceId: sessionId,
         });
+        await snapshotPromise;
 
         if (result.nativeSessionId) {
           this.db.run(
@@ -971,9 +1020,11 @@ export class ChatService extends Service {
       );
       this.db.run("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", nowIso(), sessionId);
       const finalMessage = rowToMessage(this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", assistantId));
+      flushDeltas();
       this.emitEvent(sessionId, runId, "message", { message: finalMessage });
       this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status, error });
     } catch (err) {
+      flushDeltas();
       const message = String((err as Error)?.message || err);
       const existing = this.db.get<any>("SELECT id FROM chat_messages WHERE id = ?", assistantId);
       if (!existing) {
@@ -988,9 +1039,17 @@ export class ChatService extends Service {
       } else {
         this.db.run("UPDATE chat_messages SET status = 'error', error = ? WHERE id = ?", message, assistantId);
       }
+      try {
+        const errorRow = this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", assistantId);
+        if (errorRow) this.emitEvent(sessionId, runId, "message", { message: rowToMessage(errorRow) });
+      } catch { /* ignore */ }
       this.emitEvent(sessionId, runId, "error", { messageId: assistantId, error: message });
       this.emitEvent(sessionId, runId, "run_end", { runId, messageId: assistantId, status: "error", error: message });
     } finally {
+      deltaFinished = true;
+      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+      pendingText = "";
+      pendingThinking = "";
       this.promptOverrides.delete(userMessageId);
       const active = this.activeRuns.get(sessionId);
       let steerMessageId: string | null = null;
