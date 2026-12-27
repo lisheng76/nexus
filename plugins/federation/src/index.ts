@@ -188,6 +188,9 @@ export class FederationService extends Service {
   constructor(ctx: Context) {
     super(ctx, "federation");
     this.ensureLocalDevice();
+    try {
+      this.db.run("CREATE TABLE IF NOT EXISTS remote_file_shares (token TEXT PRIMARY KEY, device_id TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL)");
+    } catch { /* ignore */ }
     const http = ctx.http as HttpServer;
     this.registerRoutes(http);
     this.registerPeerRoutes(http);
@@ -425,6 +428,45 @@ export class FederationService extends Service {
     peerFsProxy("POST", "delete", true);
     peerFsProxy("POST", "move", true);
     peerFsProxy("POST", "upload", true);
+
+    http.post("/api/v1/federation/devices/:id/fs/share", async (rc) => {
+      const actor = await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const path = String(body.path || "").trim();
+      if (!path) throw new HttpError(400, "VALIDATION_ERROR", "path is required");
+      const existing = this.db.get<any>("SELECT token FROM remote_file_shares WHERE device_id = ? AND path = ?", dev.id, path);
+      let token = existing?.token ? String(existing.token) : "";
+      if (!token) {
+        token = randomToken(18);
+        this.db.run("INSERT INTO remote_file_shares (token, device_id, path, created_at) VALUES (?, ?, ?, ?)", token, dev.id, path, nowIso());
+      }
+      this.audit?.log(actor, "federation.fs.share", "device_file", `${dev.id}:${path}`, { deviceId: dev.id, path });
+      rc.sendJson(200, { token, shareUrl: `/api/v1/share/remote-file/${token}` });
+    });
+    http.get("/api/v1/share/remote-file/:token", async (rc) => {
+      const token = String(rc.params.token || "").trim();
+      const row = token ? this.db.get<any>("SELECT * FROM remote_file_shares WHERE token = ?", token) : null;
+      if (!row) throw new HttpError(404, "SHARE_NOT_FOUND", "Share link not found");
+      const dev = this.getDevice(String(row.device_id));
+      if (!dev) throw new HttpError(404, "DEVICE_NOT_FOUND", "Device not found");
+      const data = await this.callPeer(dev, "GET", `/api/v1/peer/fs/archive?path=${encodeURIComponent(String(row.path))}`);
+      const raw = Buffer.from(String(data?.dataBase64 || ""), "base64");
+      const name = String(data?.name || "file");
+      const mime = String(data?.mime || "application/octet-stream");
+      const headers: Record<string, string | number> = {
+        "content-type": mime,
+        "content-length": raw.length,
+        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(name)}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+      };
+      if (/html|xhtml/i.test(mime)) headers["content-security-policy"] = "sandbox allow-scripts allow-forms allow-popups allow-modals";
+      rc.res.writeHead(200, headers);
+      rc.res.end(raw);
+    });
 
     http.get("/api/v1/federation/devices/:id/agents", async (rc) => {
       await this.requireSuper(rc);

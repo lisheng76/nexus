@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./api";
-import FilePreview from "./FilePreview";
+import FileContentPanel from "./FileContentPanel";
 import HostFilesView from "./HostFilesView";
-import { copyText } from "./clipboard";
 
 type FileEntry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
 type Snapshot = { id: string; label: string; fileCount: number; totalBytes: number; createdAt: string };
@@ -43,16 +42,6 @@ function WorkspaceFiles() {
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [showSnapshots, setShowSnapshots] = useState(false);
-  const [preview, setPreview] = useState(false);
-  const [shareUrl, setShareUrl] = useState("");
-  const [shareBusy, setShareBusy] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  useEffect(() => {
-    if (!fullscreen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFullscreen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreen]);
 
   const load = useCallback(async (dir: string) => {
     try {
@@ -68,7 +57,6 @@ function WorkspaceFiles() {
 
   async function openEntry(ent: FileEntry) {
     setError(""); setMsg("");
-    setPreview(false); setShareUrl(""); setFullscreen(false);
     if (ent.type === "dir") {
       setSelected("");
       await load(ent.path);
@@ -126,7 +114,7 @@ function WorkspaceFiles() {
     try {
       const to = ent.path.slice(0, ent.path.length - ent.name.length) + name.trim();
       await api("/api/v1/files/move", { method: "POST", body: JSON.stringify({ from: ent.path, to }) });
-      if (selected === ent.path) { setSelected(""); setContent(""); setDraft(""); setPreview(false); setShareUrl(""); setFullscreen(false); }
+      if (selected === ent.path) { setSelected(""); setContent(""); setDraft(""); }
       setMsg("已重命名");
       await load(path);
     } catch (e) { setError(errMessage(e)); }
@@ -141,22 +129,17 @@ function WorkspaceFiles() {
     } catch (e) { setError(errMessage(e)); }
   }
 
-  async function shareFile() {
-    if (!selected || shareBusy) return;
-    setShareBusy(true); setError(""); setMsg("");
+  async function shareFile(): Promise<string | null> {
+    if (!selected) return null;
+    setError(""); setMsg("");
     try {
       const res = await api<{ token: string; shareUrl: string }>("/api/v1/files/share", { method: "POST", body: JSON.stringify({ path: selected }) });
-      const url = `${window.location.origin}${res.shareUrl}`;
-      setShareUrl(url);
-      const ok = await copyText(url);
-      setMsg(ok ? "分享链接已复制" : "已生成分享链接");
-    } catch (e) { setError(errMessage(e)); }
-    finally { setShareBusy(false); }
+      return `${window.location.origin}${res.shareUrl}`;
+    } catch (e) { setError(errMessage(e)); return null; }
   }
 
   const crumbs = path ? path.split("/") : [];
   const rawUrl = selected ? `/api/v1/files/raw?path=${encodeURIComponent(selected)}` : "";
-  const isWebFile = !!selected && /\.(html?|xhtml)$/i.test(selected);
 
   return (
     <div className="files-layout">
@@ -205,36 +188,24 @@ function WorkspaceFiles() {
           </tbody>
         </table>
       </section>
-      <section className={`card files-preview-card${fullscreen ? " content-panel-fullscreen" : ""}`}>
-        {error && <div className="banner error">{error}<button className="small-btn" type="button" onClick={() => setError("")}>关闭</button></div>}
-        {msg && <div className="banner ok">{msg}</div>}
-        {!selected && <div className="muted pad">选择文件查看或编辑</div>}
-        {selected && (
-          <>
-            <div className="card-head">
-              <h3>{selected}</h3>
-              <div className="actions">
-                {isWebFile && <button type="button" onClick={() => setPreview((v) => !v)}>{preview ? "返回编辑" : "预览"}</button>}
-                {isWebFile && <button type="button" onClick={() => void shareFile()} disabled={shareBusy}>{shareBusy ? "生成中…" : "分享"}</button>}
-                <a className="button-link" href={`/api/v1/files/download?path=${encodeURIComponent(selected)}`}>下载</a>
-                {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
-                <button type="button" onClick={() => setFullscreen((v) => !v)}>{fullscreen ? "退出全屏" : "全屏"}</button>
-              </div>
-            </div>
-            {shareUrl && (
-              <div className="inline-form wrap">
-                <input readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} style={{ minWidth: 280, flex: 1 }} />
-                <button type="button" onClick={() => { void (async () => { const ok = await copyText(shareUrl); setMsg(ok ? "分享链接已复制" : "复制失败，请手动复制"); })(); }}>复制链接</button>
-                <a className="button-link" href={shareUrl} target="_blank" rel="noreferrer">打开链接</a>
-                <button type="button" onClick={() => { setShareUrl(""); setMsg(""); }}>关闭</button>
-              </div>
-            )}
-            {isWebFile && preview && <iframe className="file-preview-html files-html-preview" sandbox="" src={rawUrl} title={selected} />}
-            {isText && !(isWebFile && preview) && <textarea className="file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />}
-            {!isText && <FilePreview block={{ id: "", name: selected.split("/").pop() || selected, mime: "", size: 0, path: selected }} url={rawUrl} />}
-          </>
-        )}
-      </section>
+      <FileContentPanel
+        path={selected}
+        name={selected.split("/").pop() || selected}
+        isText={isText}
+        content={content}
+        draft={draft}
+        onDraftChange={setDraft}
+        onSave={() => void save()}
+        saving={busy}
+        downloadHref={selected ? `/api/v1/files/download?path=${encodeURIComponent(selected)}` : undefined}
+        rawUrl={rawUrl || undefined}
+        previewUrl={selected && !isText ? rawUrl : undefined}
+        onShare={shareFile}
+        error={error}
+        msg={msg}
+        onClearError={() => setError("")}
+        onClearMsg={() => setMsg("")}
+      />
     </div>
   );
 }

@@ -171,6 +171,11 @@ test("Phase 29: appended messages during running chat/group tasks complete both 
   const hostZipBuf = Buffer.from(await hostZip.arrayBuffer());
   assert.equal(hostZipBuf[0], 0x50);
   assert.equal(hostZipBuf[1], 0x4b);
+  const hostShared = await admin.api("POST", "/api/v1/fs/share", { path: join(hostFolder, "h.txt") });
+  assert.equal(hostShared.status, 200, JSON.stringify(hostShared.data));
+  const hostShareRes = await fetch(base + hostShared.data.shareUrl);
+  assert.equal(hostShareRes.status, 200);
+  assert.equal(await hostShareRes.text(), "host zip");
 
   // Workspace listing must be complete (including hidden/dependency-style directories)
   assert.equal((await admin.api("POST", "/api/v1/files/write", { path: ".venv_map/inside.txt", content: "x" })).status, 200);

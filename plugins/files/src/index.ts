@@ -222,6 +222,7 @@ export class FilesService extends Service {
     const http = ctx.http as HttpServer;
     try {
       this.db.run("CREATE TABLE IF NOT EXISTS file_shares (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL)");
+      this.db.run("CREATE TABLE IF NOT EXISTS host_file_shares (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL)");
     } catch { /* ignore */ }
     http.get("/api/v1/files", async (rc) => {
       const user = await this.requireUser(rc);
@@ -405,6 +406,42 @@ export class FilesService extends Service {
       await this.sendPathDownload(rc, target, basename(target) || "download");
     });
 
+    http.post("/api/v1/fs/share", async (rc) => {
+      const user = await this.requireManager(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const target = this.assertHostPath(user, String(body.path || ""), false);
+      const st = await stat(target).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      const existing = this.db.get<any>("SELECT token FROM host_file_shares WHERE user_id = ? AND path = ?", user.id, target);
+      let token = existing?.token ? String(existing.token) : "";
+      if (!token) {
+        token = randomToken(18);
+        this.db.run("INSERT INTO host_file_shares (token, user_id, path, created_at) VALUES (?, ?, ?, ?)", token, user.id, target, nowIso());
+      }
+      this.auditHost(user, "fs.share", target, { shared: true });
+      rc.sendJson(200, { token, shareUrl: `/api/v1/share/host-file/${token}` });
+    });
+    http.get("/api/v1/share/host-file/:token", async (rc) => {
+      const token = String(rc.params.token || "").trim();
+      const row = token ? this.db.get<any>("SELECT * FROM host_file_shares WHERE token = ?", token) : null;
+      if (!row) throw new HttpError(404, "SHARE_NOT_FOUND", "Share link not found");
+      const target = resolve(String(row.path || ""));
+      const st = await stat(target).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      const mime = mimeFor(target);
+      const headers: Record<string, string | number> = {
+        "content-type": mime,
+        "content-length": st.size,
+        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(basename(target))}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+      };
+      if (/html|xhtml/i.test(mime)) headers["content-security-policy"] = "sandbox allow-scripts allow-forms allow-popups allow-modals";
+      rc.res.writeHead(200, headers);
+      createReadStream(target).pipe(rc.res);
+    });
     http.post("/api/v1/fs/write", async (rc) => {
       const user = await this.requireManager(rc);
       const body = await rc.readJson();

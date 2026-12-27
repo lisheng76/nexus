@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./api";
-import FilePreview from "./FilePreview";
+import FileContentPanel from "./FileContentPanel";
 
 type Entry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
 
@@ -38,13 +38,6 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
   const [previewUrl, setPreviewUrl] = useState("");
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  useEffect(() => {
-    if (!fullscreen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFullscreen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreen]);
 
   const apiBaseFor = useCallback((suffix: string, devId: string) => {
     if (mode === "local") return `/api/v1/fs/${suffix}`;
@@ -123,7 +116,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
   }, [mode, deviceId, apiBaseFor]);
 
   async function openEntry(ent: Entry) {
-    setErr(""); setMsg(""); setFullscreen(false);
+    setErr(""); setMsg("");
     if (ent.type === "dir") { setSelected(""); setPreviewUrl(""); await loadList(ent.path); return; }
     setSelected(ent.path);
     setIsText(isTextName(ent.name));
@@ -205,6 +198,15 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
     } catch (e) { setErr(errMessage(e)); }
   }
 
+  async function shareSelected(): Promise<string | null> {
+    if (!selected) return null;
+    setErr(""); setMsg("");
+    try {
+      const res = await api<{ shareUrl: string }>(apiBase("share"), { method: "POST", body: JSON.stringify({ path: selected }) });
+      return `${window.location.origin}${res.shareUrl}`;
+    } catch (e) { setErr(errMessage(e)); return null; }
+  }
+
   async function rename(ent: Entry) {
     const name = prompt("新名称", ent.name);
     if (!name || !name.trim() || name.trim() === ent.name) return;
@@ -261,22 +263,22 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           </tbody>
         </table>
       </section>
-      {selected && (
-        <section className={`card host-file-preview-card${fullscreen ? " content-panel-fullscreen" : ""}`}>
-          <div className="card-head">
-            <h3>{selected}</h3>
-            <div className="actions">
-              {mode === "local" && selected && <a className="button-link" href={`${apiBase("download")}?path=${encodeURIComponent(selected)}`}>下载</a>}
-              {mode === "remote" && selectedEntry && <button type="button" onClick={() => void downloadEntry(selectedEntry)}>下载</button>}
-              {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
-              <button type="button" onClick={() => setFullscreen((v) => !v)}>{fullscreen ? "退出全屏" : "全屏"}</button>
-            </div>
-          </div>
-          {isText && <textarea className="file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />}
-          {!isText && previewUrl && <FilePreview block={{ id: "", name: selected.split(/[\\/]/).pop() || selected, mime: "", size: 0, path: selected }} url={previewUrl} />}
-          {!isText && !previewUrl && <div className="muted pad">无法预览</div>}
-        </section>
-      )}
+      <FileContentPanel
+        path={selected}
+        name={selected.split(/[\\/]/).pop() || selected}
+        isText={isText}
+        content={content}
+        draft={draft}
+        onDraftChange={setDraft}
+        onSave={() => void save()}
+        saving={busy}
+        downloadHref={mode === "local" && selected ? `${apiBase("download")}?path=${encodeURIComponent(selected)}` : undefined}
+        onDownload={mode === "remote" && selectedEntry ? () => void downloadEntry(selectedEntry) : undefined}
+        rawUrl={mode === "local" ? (rawUrl || undefined) : undefined}
+        htmlPreviewDoc={mode === "remote" && isText ? draft : undefined}
+        previewUrl={isText ? undefined : (previewUrl || undefined)}
+        onShare={selected ? shareSelected : undefined}
+      />
     </div>
   );
 }
