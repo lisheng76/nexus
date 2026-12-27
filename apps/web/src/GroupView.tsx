@@ -274,13 +274,13 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
           return { ...cur, messages: [...cur.messages, data.message] };
         });
         const files = Array.isArray(data.message.content)
-          ? data.message.content.filter((b: any) => b && b.type === "file" && b.path).map((b: any) => ({ name: String(b.name || b.path), path: String(b.path), size: Number(b.size || 0) }))
+          ? data.message.content.filter((b: any) => b && b.type === "file" && b.path).map((b: any) => ({ name: String(b.name || b.path), path: String(b.path), size: Number(b.size || 0), mtimeMs: Date.now() }))
           : [];
         if (files.length) {
           setWorkspaceFiles((cur) => {
             const map = new Map(cur.map((f) => [f.path, f]));
             for (const f of files) map.set(f.path, { ...map.get(f.path), ...f });
-            return Array.from(map.values()).sort((a, b) => a.path.localeCompare(b.path));
+            return Array.from(map.values()).sort((a, b) => ((b.mtimeMs || 0) - (a.mtimeMs || 0)) || a.path.localeCompare(b.path));
           });
         }
         if (data.message.senderType === "agent") {

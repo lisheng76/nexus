@@ -460,7 +460,8 @@ export class FilesService extends Service {
         mtimeMs: info.mtimeMs,
       });
     }
-    out.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
+    // Newest first so newly generated/modified files appear at the top of workspace management.
+    out.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
     return out;
   }
 
@@ -589,7 +590,7 @@ export class FilesService extends Service {
       }
     };
     await walk(root, "");
-    out.sort((a, b) => a.path.localeCompare(b.path));
+    out.sort((a, b) => (b.mtimeMs - a.mtimeMs) || a.path.localeCompare(b.path));
     return out.slice(0, limit);
   }
 

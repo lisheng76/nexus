@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.51-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.52-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.52 — 2026-12-26
+- 工作区文件管理与 `#` 文件选择器改为按修改时间从新到旧排序，新生成/修改的文件显示在顶部。
 
 ### v1.7.51 — 2026-12-26
 - 单聊/群聊响应提速：流式增量服务端 50ms/256字符批量发送（单聊大幅减少 `chat_events` 写入与 SSE 帧）、前端 50ms 合批渲染并缓存历史消息行；运行前快照改为与智能体并发（群聊整轮共享一次快照）不再阻塞首 token；单聊历史/文件上下文和群聊历史/文件上下文均做预算裁剪（16k/12k 字符）并修正只取最新消息；`run_end` 不再重复拉取会话详情、回滚记录、文件列表和会话列表。

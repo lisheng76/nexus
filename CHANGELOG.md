@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.52] - 2026-12-26
+
+### Changed
+- Workspace file management and `#` file pickers now sort files by modification time, newest first, so newly generated/modified files appear at the top. Directory entries are also ordered by newest mtime (with name tie-breaker).
+
 ## [1.7.51] - 2026-12-26
 
 ### Changed
@@ -672,6 +677,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.52]: https://github.com/lisheng76/nexus/releases/tag/v1.7.52
 [1.7.51]: https://github.com/lisheng76/nexus/releases/tag/v1.7.51
 [1.7.50]: https://github.com/lisheng76/nexus/releases/tag/v1.7.50
 [1.7.49]: https://github.com/lisheng76/nexus/releases/tag/v1.7.49

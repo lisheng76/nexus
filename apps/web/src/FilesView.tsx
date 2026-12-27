@@ -45,7 +45,7 @@ export default function FilesView() {
   const load = useCallback(async (dir: string) => {
     try {
       const res = await api<{ path: string; entries: FileEntry[] }>(`/api/v1/files?path=${encodeURIComponent(dir)}`);
-      setEntries(res.entries);
+      setEntries([...res.entries].sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1)));
       setPath(res.path);
     } catch (e) { setError(errMessage(e)); }
   }, []);
