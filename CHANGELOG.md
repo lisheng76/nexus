@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.49] - 2026-12-26
+
+### Fixed
+- Private WeChat messages never trigger Nexus agents or auto-replies under the "direct" binding — including the user's own outgoing messages sent from the phone (File Transfer Helper / friend chats). They are only recorded in the bound Nexus group. Agents reply only in bound WeChat group chats. (Supersedes the partial fix in v1.7.48.)
+
 ## [1.7.48] - 2026-12-26
 
 ### Fixed
@@ -653,6 +658,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.49]: https://github.com/lisheng76/nexus/releases/tag/v1.7.49
 [1.7.48]: https://github.com/lisheng76/nexus/releases/tag/v1.7.48
 [1.7.47]: https://github.com/lisheng76/nexus/releases/tag/v1.7.47
 [1.7.46]: https://github.com/lisheng76/nexus/releases/tag/v1.7.46

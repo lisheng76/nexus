@@ -812,8 +812,8 @@ class Bridge:
                         payload = {
                             "externalId": sender, "senderName": name,
                             "content": f"[{'图片' if mtype == 3 else '文件'}] {att['name']}",
-                            "externalGroupId": external_group, "atBot": outgoing,
-                            "trigger": "auto" if outgoing else "never",
+                            "externalGroupId": external_group, "atBot": False,
+                            "trigger": "never",
                             "files": [att],
                         }
                     else:
@@ -828,8 +828,8 @@ class Bridge:
                         return
                     payload = {
                         "externalId": sender, "senderName": name, "content": text,
-                        "externalGroupId": external_group, "atBot": outgoing,
-                        "trigger": "auto" if outgoing else "never",
+                        "externalGroupId": external_group, "atBot": False,
+                        "trigger": "never",
                     }
                 if outgoing:
                     with self.lock:

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.48-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.49-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,9 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.49 — 2026-12-26
+- Under the WeChat "direct" binding, all private messages (both from other people and the user's own outgoing phone messages in File Transfer Helper/friend chats) are only recorded in the bound Nexus group and never trigger agents or auto-replies. Agents reply only in bound WeChat group chats.
 
 ### v1.7.48 — 2026-12-26
 - Fixed the WeChat "direct" binding auto-replying to private messages that other people send to the logged-in account: incoming private messages are now only recorded in the bound Nexus group without triggering agents; group chats still reply normally (including @-mentions), and the user's own outgoing private messages (File Transfer Helper/friends) still work as direct input.

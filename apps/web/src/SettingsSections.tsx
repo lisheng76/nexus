@@ -693,7 +693,7 @@ export function ChannelsTab() {
                       <button type="button" className="primary" onClick={() => void enterWechatGroup(ch)}>进入同名微信群</button>
                     </div>
                     <div className="small muted" style={{ marginTop: 8 }}>或绑定已有微信群（只列出近期有消息的群，先在群里发一条消息再点「刷新微信群」）：</div>
-                    <div className="small muted" style={{ marginTop: 8 }}>不选微信群，直接进入 Nexus 群（你自己在微信私聊或文件传输助手里发的消息会进入所选群聊并与智能体对话；别人私聊发给你的消息只记录，不自动回复）：</div>
+                    <div className="small muted" style={{ marginTop: 8 }}>不选微信群，直接进入 Nexus 群（微信私聊消息仅记录到所选群聊，不触发智能体、不自动回复；智能体只在绑定的微信群里回复）：</div>
                     <div className="inline-form wrap" style={{ marginTop: 4 }}>
                       <select value={bind[ch.id + ":direct"]?.groupId || ""} onChange={(e) => setBind({ ...bind, [ch.id + ":direct"]: { externalGroupId: "direct", groupId: e.target.value } })}>
                         <option value="">选择要直接进入的 Nexus 群聊</option>
