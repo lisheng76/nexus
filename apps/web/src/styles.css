@@ -264,6 +264,11 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .files-layout { display: flex; gap: 14px; align-items: stretch; flex: 1; min-height: 0; }
 .files-workspace { flex: 1; min-height: 0; }
 .files-layout.no-preview .files-list-card { width: 100%; max-width: none; }
+@media (min-width: 761px) {
+  .files-workspace .files-preview-card:not(.content-panel-fullscreen) { height: 50%; max-height: 50%; align-self: flex-start; }
+  .files-workspace .files-preview-card:not(.content-panel-fullscreen) .file-editor { min-height: 0; }
+  .files-workspace .files-preview-card:not(.content-panel-fullscreen) .files-html-preview { min-height: 0; height: auto; }
+}
 .files-list-card { width: 42%; max-width: 520px; min-width: 280px; height: 100%; overflow: auto; }
 .files-preview-card { flex: 1; min-width: 0; height: 100%; overflow: auto; display: flex; flex-direction: column; }
 .crumbs { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }

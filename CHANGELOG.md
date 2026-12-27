@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.72] - 2026-12-27
+
+### Changed
+- Workspace file manager: the edit/preview panel height is reduced to half of its previous height on desktop (fullscreen still covers the whole viewport).
+
 ## [1.7.71] - 2026-12-27
 
 ### Changed
@@ -797,6 +802,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.72]: https://github.com/lisheng76/nexus/releases/tag/v1.7.72
 [1.7.71]: https://github.com/lisheng76/nexus/releases/tag/v1.7.71
 [1.7.70]: https://github.com/lisheng76/nexus/releases/tag/v1.7.70
 [1.7.69]: https://github.com/lisheng76/nexus/releases/tag/v1.7.69
