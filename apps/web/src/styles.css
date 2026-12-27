@@ -263,7 +263,12 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 /* Files */
 .files-layout { display: flex; gap: 14px; align-items: stretch; flex: 1; min-height: 0; }
 .files-workspace { flex: 1; min-height: 0; }
-.files-layout.no-preview .files-list-card { width: 100%; max-width: none; }
+.files-layout.no-preview { gap: 0; }
+.files-layout.no-preview .files-list-card { width: 100%; max-width: none; height: 100%; }
+@media (max-width: 760px) {
+  .files-layout.no-preview { flex: 1; min-height: 0; overflow: hidden; }
+  .files-layout.no-preview .files-list-card { max-height: none; flex: 1; height: auto; min-height: 0; overflow: auto; }
+}
 @media (min-width: 761px) {
   .files-workspace .files-preview-card:not(.content-panel-fullscreen) { height: 50%; max-height: 50%; align-self: flex-start; }
   .files-workspace .files-preview-card:not(.content-panel-fullscreen) .file-editor { min-height: 0; }
