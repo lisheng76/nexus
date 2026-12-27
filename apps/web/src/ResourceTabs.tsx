@@ -1,0 +1,235 @@
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, api } from "./api";
+
+function errMessage(e: unknown): string {
+  if (e instanceof ApiError) return `${e.message} (${e.code})`;
+  return e instanceof Error ? e.message : String(e);
+}
+const SCOPES = ["system", "admin", "user"] as const;
+const SCOPE_LABEL: Record<string, string> = { system: "系统管理员级", admin: "管理员级", user: "用户级" };
+
+function canUseScope(role: string, scope: string): boolean {
+  if (role === "superadmin") return true;
+  if (role === "admin") return scope !== "system";
+  return scope === "user";
+}
+
+export function SkillsTab({ role }: { role: string }) {
+  const [items, setItems] = useState<any[]>([]);
+  const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  const [editing, setEditing] = useState<any | null>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState({ name: "", description: "", content: "", tags: "", scope: "user", enabled: true });
+  const load = useCallback(async () => {
+    try { setItems((await api<{ skills: any[] }>("/api/v1/skills")).skills || []); } catch (e) { setErr(errMessage(e)); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  function startEdit(s: any) {
+    setErr(""); setMsg("");
+    setShowForm(true);
+    if (!s) { setEditing(null); setForm({ name: "", description: "", content: "", tags: "", scope: role === "superadmin" ? "system" : role === "admin" ? "admin" : "user", enabled: true }); return; }
+    setEditing(s);
+    setForm({ name: s.name, description: s.description || "", content: s.content || "", tags: (s.tags || []).join(", "), scope: s.scope, enabled: s.enabled });
+  }
+  async function save(e: React.FormEvent) {
+    e.preventDefault(); setErr(""); setMsg("");
+    try {
+      const body = { ...form, tags: form.tags };
+      if (editing) { await api(`/api/v1/skills/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) }); setMsg("技能已更新"); }
+      else { await api("/api/v1/skills", { method: "POST", body: JSON.stringify(body) }); setMsg("技能已创建"); }
+      setShowForm(false); setEditing(null); await load();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  async function remove(s: any) {
+    if (!confirm(`删除技能 ${s.name}？`)) return;
+    try { await api(`/api/v1/skills/${s.id}`, { method: "DELETE" }); setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
+  }
+  return (
+    <div className="stack">
+      {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
+      {msg && <div className="banner ok">{msg}</div>}
+      <section className="card">
+        <div className="card-head"><h3>技能（{items.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建技能</button></div>
+        <table className="table">
+          <thead><tr><th>名称</th><th>级别</th><th>标签</th><th>状态</th><th></th></tr></thead>
+          <tbody>
+            {items.map((s) => (
+              <tr key={s.id}>
+                <td><b>{s.name}</b><div className="muted small">{s.description}</div></td>
+                <td>{SCOPE_LABEL[s.scope] || s.scope}</td>
+                <td className="muted small">{(s.tags || []).join(", ") || "-"}</td>
+                <td>{s.enabled ? "启用" : "禁用"}</td>
+                <td>{s.canManage ? <><button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></> : <span className="muted small">只读</span>}</td>
+              </tr>
+            ))}
+            {!items.length && <tr><td colSpan={5} className="muted">暂无技能</td></tr>}
+          </tbody>
+        </table>
+      </section>
+      {showForm && (
+        <section className="card">
+          <h3>{editing ? `编辑技能：${editing.name}` : "新建技能"}</h3>
+          <form className="form" onSubmit={save}>
+            <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
+            <label>描述<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+            <label>级别<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>{SCOPES.filter((s) => canUseScope(role, s)).map((s) => <option key={s} value={s}>{SCOPE_LABEL[s]}</option>)}</select></label>
+            <label>标签（逗号分隔）<input value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} /></label>
+            <label>SKILL.md 内容<textarea rows={8} value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} /></label>
+            <label className="check-row"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />启用</label>
+            <div className="form-actions"><button className="primary" type="submit">{editing ? "保存" : "创建"}</button><button type="button" onClick={() => { setShowForm(false); setEditing(null); }}>取消</button></div>
+          </form>
+        </section>
+      )}
+    </div>
+  );
+}
+
+export function MemoryTab({ role }: { role: string }) {
+  const [items, setItems] = useState<any[]>([]);
+  const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  const [editing, setEditing] = useState<any | null>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState({ title: "", content: "", tags: "", scope: "user", enabled: true });
+  const load = useCallback(async () => {
+    try { setItems((await api<{ memories: any[] }>("/api/v1/memories")).memories || []); } catch (e) { setErr(errMessage(e)); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  function startEdit(m: any | null) {
+    setErr(""); setMsg("");
+    if (!m) { setEditing(null); setShowForm(true); setForm({ title: "", content: "", tags: "", scope: role === "superadmin" ? "system" : role === "admin" ? "admin" : "user", enabled: true }); return; }
+    setEditing(m); setShowForm(true);
+    setForm({ title: m.title, content: m.content || "", tags: (m.tags || []).join(", "), scope: m.scope, enabled: m.enabled });
+  }
+  async function save(e: React.FormEvent) {
+    e.preventDefault(); setErr(""); setMsg("");
+    try {
+      const body = { ...form };
+      if (editing) { await api(`/api/v1/memories/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) }); setMsg("记忆已更新"); }
+      else { await api("/api/v1/memories", { method: "POST", body: JSON.stringify(body) }); setMsg("记忆已创建"); }
+      setShowForm(false); setEditing(null); await load();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  async function remove(m: any) {
+    if (!confirm(`删除记忆 ${m.title}？`)) return;
+    try { await api(`/api/v1/memories/${m.id}`, { method: "DELETE" }); setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
+  }
+  return (
+    <div className="stack">
+      {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
+      {msg && <div className="banner ok">{msg}</div>}
+      <section className="card">
+        <div className="card-head"><h3>记忆（{items.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建记忆</button></div>
+        <table className="table">
+          <thead><tr><th>标题</th><th>级别</th><th>标签</th><th>状态</th><th></th></tr></thead>
+          <tbody>
+            {items.map((m) => (
+              <tr key={m.id}>
+                <td><b>{m.title}</b><div className="muted small">{String(m.content || "").slice(0, 120)}</div></td>
+                <td>{SCOPE_LABEL[m.scope] || m.scope}</td>
+                <td className="muted small">{(m.tags || []).join(", ") || "-"}</td>
+                <td>{m.enabled ? "启用" : "禁用"}</td>
+                <td>{m.canManage ? <><button className="small-btn" type="button" onClick={() => startEdit(m)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(m)}>删除</button></> : <span className="muted small">只读</span>}</td>
+              </tr>
+            ))}
+            {!items.length && <tr><td colSpan={5} className="muted">暂无记忆</td></tr>}
+          </tbody>
+        </table>
+      </section>
+      {showForm && (
+        <section className="card">
+          <h3>{editing ? `编辑记忆：${editing.title}` : "新建记忆"}</h3>
+          <form className="form" onSubmit={save}>
+            <label>标题<input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} required /></label>
+            <label>级别<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>{SCOPES.filter((s) => canUseScope(role, s)).map((s) => <option key={s} value={s}>{SCOPE_LABEL[s]}</option>)}</select></label>
+            <label>标签（逗号分隔）<input value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} /></label>
+            <label>内容<textarea rows={6} value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} /></label>
+            <label className="check-row"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />启用</label>
+            <div className="form-actions"><button className="primary" type="submit">{editing ? "保存" : "创建"}</button><button type="button" onClick={() => { setShowForm(false); setEditing(null); }}>取消</button></div>
+          </form>
+        </section>
+      )}
+    </div>
+  );
+}
+
+export function McpTab({ role }: { role: string }) {
+  const [items, setItems] = useState<any[]>([]);
+  const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  const [editing, setEditing] = useState<any | null>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState({ name: "", description: "", transport: "stdio", command: "", args: "", url: "", env: "", headers: "", scope: "user", enabled: true });
+  const load = useCallback(async () => {
+    try { setItems((await api<{ servers: any[] }>("/api/v1/mcp/servers")).servers || []); } catch (e) { setErr(errMessage(e)); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  function startEdit(s: any | null) {
+    setErr(""); setMsg("");
+    if (!s) { setEditing(null); setShowForm(true); setForm({ name: "", description: "", transport: "stdio", command: "", args: "", url: "", env: "", headers: "", scope: role === "superadmin" ? "system" : role === "admin" ? "admin" : "user", enabled: true }); return; }
+    setEditing(s); setShowForm(true);
+    setForm({ name: s.name, description: s.description || "", transport: s.transport || "stdio", command: s.command || "", args: (s.args || []).join("\n"), url: s.url || "", env: "", headers: "", scope: s.scope, enabled: s.enabled });
+  }
+  async function save(e: React.FormEvent) {
+    e.preventDefault(); setErr(""); setMsg("");
+    try {
+      const body: any = { name: form.name, description: form.description, transport: form.transport, command: form.command, args: form.args.split(/\r?\n/).map((x) => x.trim()).filter(Boolean), url: form.url, scope: form.scope, enabled: form.enabled };
+      if (form.env.trim()) { try { body.env = JSON.parse(form.env); } catch { throw new Error("env 必须是 JSON 对象，例如 {\"API_KEY\":\"...\"}"); } }
+      if (form.headers.trim()) { try { body.headers = JSON.parse(form.headers); } catch { throw new Error("headers 必须是 JSON 对象"); } }
+      if (editing) { await api(`/api/v1/mcp/servers/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) }); setMsg("MCP 服务已更新"); }
+      else { await api("/api/v1/mcp/servers", { method: "POST", body: JSON.stringify(body) }); setMsg("MCP 服务已创建"); }
+      setShowForm(false); setEditing(null); await load();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  async function test(s: any) {
+    setErr(""); setMsg("");
+    try {
+      const r = await api<any>(`/api/v1/mcp/servers/${s.id}/test`, { method: "POST", body: "{}" });
+      if (r.ok) setMsg(`连接成功，发现 ${r.tools?.length || 0} 个工具：${(r.tools || []).map((t: any) => t.name).join(", ")}`);
+      else setErr(`连接失败：${r.error || "未知错误"}`);
+      await load();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  async function remove(s: any) {
+    if (!confirm(`删除 MCP 服务 ${s.name}？`)) return;
+    try { await api(`/api/v1/mcp/servers/${s.id}`, { method: "DELETE" }); setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
+  }
+  return (
+    <div className="stack">
+      {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
+      {msg && <div className="banner ok">{msg}</div>}
+      <section className="card">
+        <div className="card-head"><h3>MCP 服务（{items.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建 MCP</button></div>
+        <table className="table">
+          <thead><tr><th>名称</th><th>传输</th><th>级别</th><th>工具/状态</th><th></th></tr></thead>
+          <tbody>
+            {items.map((s) => (
+              <tr key={s.id}>
+                <td><b>{s.name}</b><div className="muted small">{s.description}</div></td>
+                <td>{s.transport}</td>
+                <td>{SCOPE_LABEL[s.scope] || s.scope}</td>
+                <td className="muted small">{s.lastStatus === "ok" ? `正常 · ${(s.tools || []).map((t: any) => t.name).join(", ")}` : s.lastStatus === "error" ? `失败：${s.lastError}` : "未测试"}</td>
+                <td>{s.canManage ? <><button className="small-btn" type="button" onClick={() => void test(s)}>测试</button> <button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></> : <span className="muted small">只读</span>}</td>
+              </tr>
+            ))}
+            {!items.length && <tr><td colSpan={5} className="muted">暂无 MCP 服务</td></tr>}
+          </tbody>
+        </table>
+      </section>
+      {showForm && (
+        <section className="card">
+          <h3>{editing ? `编辑 MCP：${editing.name}` : "新建 MCP 服务"}</h3>
+          <form className="form" onSubmit={save}>
+            <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
+            <label>描述<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+            <label>传输方式<select value={form.transport} onChange={(e) => setForm({ ...form, transport: e.target.value })}><option value="stdio">stdio</option><option value="http">HTTP</option></select></label>
+            <label>级别<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>{SCOPES.filter((s) => canUseScope(role, s)).map((s) => <option key={s} value={s}>{SCOPE_LABEL[s]}</option>)}</select></label>
+            {form.transport === "stdio" ? <><label>命令<input value={form.command} onChange={(e) => setForm({ ...form, command: e.target.value })} placeholder="npx" /></label><label>参数（每行一个）<textarea rows={3} value={form.args} onChange={(e) => setForm({ ...form, args: e.target.value })} /></label></> : <label>URL<input value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="https://example.com/mcp" /></label>}
+            <label>环境变量 JSON（留空保持原值）<textarea rows={2} value={form.env} onChange={(e) => setForm({ ...form, env: e.target.value })} placeholder='{"API_KEY":"..."}' /></label>
+            <label>HTTP Headers JSON（留空保持原值）<textarea rows={2} value={form.headers} onChange={(e) => setForm({ ...form, headers: e.target.value })} placeholder='{"Authorization":"Bearer ..."}' /></label>
+            <label className="check-row"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />启用</label>
+            <div className="form-actions"><button className="primary" type="submit">{editing ? "保存" : "创建"}</button><button type="button" onClick={() => { setShowForm(false); setEditing(null); }}>取消</button></div>
+          </form>
+        </section>
+      )}
+    </div>
+  );
+}

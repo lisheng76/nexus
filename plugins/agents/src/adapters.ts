@@ -295,6 +295,8 @@ function llmEnv(cfg: Record<string, unknown>): Record<string, string> {
   if (llm.apiKey) out.OPENAI_API_KEY = String(llm.apiKey);
   const primeDir = (cfg as any).primeAgentDir;
   if (typeof primeDir === "string" && primeDir) out.PRIME_AGENT_CODING_AGENT_DIR = primeDir;
+  const mcpServers = (cfg as any)._mcpServers;
+  if (Array.isArray(mcpServers) && mcpServers.length) out.NEXUS_MCP_SERVERS = JSON.stringify(mcpServers);
   return out;
 }
 

@@ -1,6 +1,7 @@
 export type Role = "superadmin" | "admin" | "user";
 export type UserStatus = "active" | "disabled";
 export type ResourceScope = "system" | "user";
+export type AccessScope = "system" | "admin" | "user";
 export type AgentKind = "local" | "remote";
 
 export interface UserPublic {
@@ -78,6 +79,7 @@ export interface PluginManifest {
   version: string;
   description: string;
   kind: "core" | "builtin" | "external";
+  scope?: AccessScope;
   requires: string[];
   enabled: boolean;
   configurable: boolean;

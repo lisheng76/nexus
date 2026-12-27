@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./api";
 import FilePreview from "./FilePreview";
+import HostFilesView from "./HostFilesView";
 
 type FileEntry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
 type Snapshot = { id: string; label: string; fileCount: number; totalBytes: number; createdAt: string };
@@ -29,7 +30,7 @@ function fmtSize(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export default function FilesView() {
+function WorkspaceFiles() {
   const [path, setPath] = useState("");
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [selected, setSelected] = useState<string>("");
@@ -176,6 +177,24 @@ export default function FilesView() {
           </>
         )}
       </section>
+    </div>
+  );
+}
+
+export default function FilesView({ user }: { user: { role: string } }) {
+  const role = user?.role || "user";
+  const isManager = role === "superadmin" || role === "admin";
+  const [mode, setMode] = useState<"workspace" | "local" | "remote">("workspace");
+  return (
+    <div className="stack">
+      <div className="tabs compact">
+        <button type="button" className={mode === "workspace" ? "active" : ""} onClick={() => setMode("workspace")}>?????</button>
+        {isManager && <button type="button" className={mode === "local" ? "active" : ""} onClick={() => setMode("local")}>????</button>}
+        {role === "superadmin" && <button type="button" className={mode === "remote" ? "active" : ""} onClick={() => setMode("remote")}>????</button>}
+      </div>
+      {mode === "workspace" && <WorkspaceFiles />}
+      {mode === "local" && isManager && <HostFilesView mode="local" />}
+      {mode === "remote" && role === "superadmin" && <HostFilesView mode="remote" />}
     </div>
   );
 }

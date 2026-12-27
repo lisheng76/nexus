@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.7.54-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.55-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -324,6 +324,12 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.7.55 — 2026-12-27
+- Three-tier access model (superadmin/admin/user), with admins managing admin-level modules and superadmins retaining system settings, users/roles, system plugins and global providers.
+- Full Skills, MCP Servers and Memory modules (CRUD, scopes/grants, SKILL.md files, encrypted MCP secrets, connection test/tool list, runtime prompt injection).
+- Plugin tiers, per-user plugin preferences and tiered audit visibility.
+- Host/device file manager: admins access all local files except the Nexus installation directory; superadmins access all local files and all paired Federation devices' files (audited), with new Files tabs and Skills/MCP/Memory settings pages.
 
 ### v1.7.54 — 2026-12-26
 - Server 8 public endpoint `https://82.157.11.229:8098/` now also uses the trusted Let's Encrypt IP certificate, so both HTTP and HTTPS work in WeChat; the renewal script deploys to both 8090 and 8098 and restarts only the gateway whose certificate changed.
@@ -806,7 +812,7 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 
 ## Known Limitations
 
-- `memory`, `mcp`, `skills`, and `tools` plugins are reserved placeholders without full UI/features yet
+- `memory`, `mcp`, and `skills` are fully implemented with scopes/UI/runtime injection; `tools` remains a reserved placeholder
 - Outbound channel messages are best-effort callbacks; personal-account reverse-engineered connectors are out of scope
 - Whether a CLI agent can use an arbitrary OpenAI-compatible provider depends on that CLI; the `openai` adapter, built-in `llm` agent, and Prime Agent are fully wired by Nexus
 - Group rollback restores the group owner's workspace snapshot; member workspace snapshots created by file sync are visible in the Files page

@@ -337,12 +337,30 @@ importers:
       '@deepseek-ai/cordis':
         specifier: 4.2.1
         version: 4.2.1(@deepseek-ai/cordis-plugin-loader@1.2.1)
+      '@nexus/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@nexus/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@nexus/plugin-storage-sqlite':
+        specifier: workspace:*
+        version: link:../storage-sqlite
 
   plugins/memory:
     dependencies:
       '@deepseek-ai/cordis':
         specifier: 4.2.1
         version: 4.2.1(@deepseek-ai/cordis-plugin-loader@1.2.1)
+      '@nexus/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@nexus/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@nexus/plugin-storage-sqlite':
+        specifier: workspace:*
+        version: link:../storage-sqlite
 
   plugins/plugin-manager:
     dependencies:
@@ -463,6 +481,15 @@ importers:
       '@deepseek-ai/cordis':
         specifier: 4.2.1
         version: 4.2.1(@deepseek-ai/cordis-plugin-loader@1.2.1)
+      '@nexus/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@nexus/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@nexus/plugin-storage-sqlite':
+        specifier: workspace:*
+        version: link:../storage-sqlite
 
   plugins/storage-sqlite:
     dependencies:

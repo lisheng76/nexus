@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import net from "node:net";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(__dirname, "..");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function freePort() {
+  return await new Promise((resolvePort, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => resolvePort(p)); });
+  });
+}
+async function waitFor(url, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    try { const res = await fetch(url); if (res.ok) return; last = new Error(`HTTP ${res.status}`); } catch (e) { last = e; }
+    await sleep(200);
+  }
+  throw last || new Error("timeout");
+}
+function makeClient(base) {
+  let cookie = "";
+  return {
+    get cookie() { return cookie; },
+    async api(method, path, body) {
+      const headers = { "content-type": "application/json" };
+      if (cookie) headers.cookie = cookie;
+      const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      const sc = res.headers.get("set-cookie");
+      if (sc) cookie = sc.split(";")[0];
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+      return { status: res.status, data };
+    },
+  };
+}
+
+test("Phase 28: three-tier permissions, skills/MCP/memory resources, plugin scopes and host filesystem access", async (t) => {
+  const port = await freePort();
+  const dataDir = await mkdtemp(join(tmpdir(), "nexus-phase28-"));
+  const fsDir = await mkdtemp(join(tmpdir(), "nexus-phase28-fs-"));
+  const mcpDir = await mkdtemp(join(tmpdir(), "nexus-phase28-mcp-"));
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ["--import", "tsx", "apps/gateway/src/main.ts"], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      NEXUS_PORT: String(port), NEXUS_HOST: "127.0.0.1", NEXUS_DATA_DIR: dataDir,
+      NEXUS_ADMIN_USER: "admin", NEXUS_ADMIN_PASSWORD: "admin12345", NEXUS_RESTART_DISABLED: "1",
+      NEXUS_RELAY_URL: "", NEXUS_DISCOVERY_DISABLED: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+  t.after(async () => {
+    try { child.kill(); } catch { /* ignore */ }
+    try { await rm(dataDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { await rm(fsDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { await rm(mcpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  });
+  await waitFor(`${base}/api/v1/health`);
+  const admin = makeClient(base);
+  const manager = makeClient(base);
+  const user = makeClient(base);
+  assert.equal((await admin.api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+
+  // Create admin-role and user-role accounts
+  const mgr = await admin.api("POST", "/api/v1/users", { username: "mgr", password: "mgr123456", displayName: "Manager", role: "admin" });
+  assert.equal(mgr.status, 201, JSON.stringify(mgr.data));
+  const mgrId = mgr.data.user.id;
+  const usr = await admin.api("POST", "/api/v1/users", { username: "usr", password: "usr123456", displayName: "User" });
+  assert.equal(usr.status, 201, JSON.stringify(usr.data));
+  const usrId = usr.data.user.id;
+  assert.equal((await manager.api("POST", "/api/v1/auth/login", { username: "mgr", password: "mgr123456" })).status, 200);
+  assert.equal((await user.api("POST", "/api/v1/auth/login", { username: "usr", password: "usr123456" })).status, 200);
+  // Grant echo agent to user
+  assert.equal((await admin.api("PUT", `/api/v1/users/${usrId}/agents`, { agentIds: ["echo"] })).status, 200);
+
+  // ---- Skills scopes ----
+  const sysSkill = await admin.api("POST", "/api/v1/skills", { name: "SystemSkill", description: "sys", content: "# sys", scope: "system" });
+  assert.equal(sysSkill.status, 201, JSON.stringify(sysSkill.data));
+  assert.equal((await manager.api("POST", "/api/v1/skills", { name: "BadSystem", scope: "system" })).status, 403);
+  assert.equal((await manager.api("POST", "/api/v1/skills", { name: "BadUserScope", scope: "user" })).status, 201);
+  const mgrSkill = await manager.api("POST", "/api/v1/skills", { name: "AdminSkill", description: "adm", content: "# adm", scope: "admin" });
+  assert.equal(mgrSkill.status, 201, JSON.stringify(mgrSkill.data));
+  const mgrSkillId = mgrSkill.data.skill.id;
+  assert.equal((await user.api("POST", "/api/v1/skills", { name: "UserSkill", description: "mine", content: "# user", scope: "user" })).status, 201);
+  assert.equal((await user.api("POST", "/api/v1/skills", { name: "Nope", scope: "admin" })).status, 403);
+  let list = await user.api("GET", "/api/v1/skills");
+  assert.equal(list.status, 200);
+  assert.ok(list.data.skills.some((s) => s.name === "SystemSkill"));
+  assert.ok(list.data.skills.some((s) => s.name === "AdminSkill"));
+  assert.ok(list.data.skills.some((s) => s.name === "UserSkill"));
+  // Admin denies AdminSkill to user via grant override
+  assert.equal((await manager.api("PUT", `/api/v1/skills/${mgrSkillId}/grants`, { userId: usrId, granted: false })).status, 200);
+  list = await user.api("GET", "/api/v1/skills");
+  assert.ok(!list.data.skills.some((s) => s.id === mgrSkillId));
+  assert.equal((await manager.api("PUT", `/api/v1/skills/${mgrSkillId}/grants`, { userId: usrId, granted: true })).status, 200);
+  // Admin cannot manage system skill
+  assert.equal((await manager.api("PATCH", `/api/v1/skills/${sysSkill.data.skill.id}`, { name: "Hack" })).status, 403);
+
+  // ---- Memory ----
+  assert.equal((await admin.api("POST", "/api/v1/memories", { title: "SystemMem", content: "SYS_MEM", scope: "system" })).status, 201);
+  const admMem = await manager.api("POST", "/api/v1/memories", { title: "AdminMem", content: "ADM_MEM", scope: "admin" });
+  assert.equal(admMem.status, 201);
+  assert.equal((await user.api("POST", "/api/v1/memories", { title: "UserMem", content: "USR_MEM", scope: "user" })).status, 201);
+  assert.equal((await user.api("POST", "/api/v1/memories", { title: "Bad", content: "x", scope: "system" })).status, 403);
+  const memList = await user.api("GET", "/api/v1/memories");
+  assert.equal(memList.status, 200);
+  assert.ok(memList.data.memories.some((m) => m.title === "SystemMem") && memList.data.memories.some((m) => m.title === "AdminMem") && memList.data.memories.some((m) => m.title === "UserMem"));
+
+  // ---- MCP server with fake stdio server + secrets masked ----
+  const fakeMcp = join(mcpDir, "fake-mcp.mjs");
+  await writeFile(fakeMcp, `process.stdin.setEncoding("utf8");
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+    if (!line) continue;
+    let msg; try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fake-mcp" } } }));
+    else if (msg.method === "tools/list") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "echo_tool", description: "Echo test" }] } }));
+  }
+});
+`, "utf8");
+  const mcpRes = await manager.api("POST", "/api/v1/mcp/servers", {
+    name: "FakeMCP", transport: "stdio", command: process.execPath, args: [fakeMcp], env: { API_TOKEN: "super-secret-token" }, scope: "admin",
+  });
+  assert.equal(mcpRes.status, 201, JSON.stringify(mcpRes.data));
+  const mcpId = mcpRes.data.server.id;
+  assert.deepEqual(mcpRes.data.server.envKeys, ["API_TOKEN"]);
+  assert.equal(mcpRes.data.server.envMasked.API_TOKEN, "***");
+  assert.ok(!JSON.stringify(mcpRes.data).includes("super-secret-token"));
+  const testRes = await manager.api("POST", `/api/v1/mcp/servers/${mcpId}/test`, {});
+  assert.equal(testRes.status, 200, JSON.stringify(testRes.data));
+  assert.equal(testRes.data.ok, true, JSON.stringify(testRes.data));
+  assert.ok(testRes.data.tools.some((tool) => tool.name === "echo_tool"));
+  const userMcp = await user.api("GET", "/api/v1/mcp/servers");
+  assert.equal(userMcp.status, 200);
+  assert.ok(userMcp.data.servers.some((s) => s.name === "FakeMCP"));
+
+  // ---- Runtime injection into agent prompt (echo returns prompt) ----
+  const chat = await user.api("POST", "/api/v1/chat/sessions", { agentId: "echo" });
+  assert.equal(chat.status, 201, JSON.stringify(chat.data));
+  const sid = chat.data.session.id;
+  const sent = await user.api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "hello runtime" });
+  assert.equal(sent.status, 201, JSON.stringify(sent.data));
+  let finalMsg = null;
+  for (let i = 0; i < 60; i++) {
+    await sleep(150);
+    const d = await user.api("GET", `/api/v1/chat/sessions/${sid}`);
+    finalMsg = d.data.messages.filter((m) => m.role === "assistant").at(-1);
+    if (finalMsg && finalMsg.status !== "streaming") break;
+  }
+  const replyText = (finalMsg?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  assert.ok(replyText.includes("[可用技能]") && replyText.includes("SystemSkill") && replyText.includes("AdminSkill"), replyText.slice(0, 500));
+  assert.ok(replyText.includes("[记忆]") && replyText.includes("SYS_MEM") && replyText.includes("ADM_MEM"), replyText.slice(0, 500));
+  assert.ok(replyText.includes("[可用 MCP 服务]") && replyText.includes("FakeMCP") && replyText.includes("echo_tool"), replyText.slice(0, 500));
+
+  // ---- Plugin scopes ----
+  const pluginsAdmin = await manager.api("GET", "/api/v1/plugins");
+  assert.equal(pluginsAdmin.status, 200);
+  assert.equal(pluginsAdmin.data.plugins.find((p) => p.id === "settings").scope, "system");
+  assert.equal(pluginsAdmin.data.plugins.find((p) => p.id === "chat").scope, "admin");
+  assert.equal((await manager.api("PATCH", "/api/v1/admin/plugins/settings", { enabled: false })).status, 403);
+  assert.equal((await manager.api("PATCH", "/api/v1/admin/plugins/tools", { enabled: false })).status, 200);
+  assert.equal((await manager.api("PATCH", "/api/v1/admin/plugins/tools", { enabled: true })).status, 200);
+  assert.equal((await user.api("GET", "/api/v1/plugins")).status, 403);
+  const mine = await user.api("GET", "/api/v1/plugins/mine");
+  assert.equal(mine.status, 200);
+  assert.ok(Array.isArray(mine.data.plugins));
+  assert.equal((await user.api("PATCH", "/api/v1/plugins/mine/chat", { enabled: false })).status, 200);
+
+  // ---- Host filesystem permissions ----
+  assert.equal((await user.api("GET", "/api/v1/fs/roots")).status, 403);
+  const rootsAdmin = await manager.api("GET", "/api/v1/fs/roots");
+  assert.equal(rootsAdmin.status, 200);
+  assert.ok(Array.isArray(rootsAdmin.data.roots) && rootsAdmin.data.roots.length > 0);
+  // Admin can work in a normal directory outside the Nexus installation
+  const f1 = join(fsDir, "admin-file.txt");
+  assert.equal((await manager.api("POST", "/api/v1/fs/write", { path: f1, content: "hello admin fs" })).status, 200);
+  const rd = await manager.api("GET", `/api/v1/fs/read?path=${encodeURIComponent(f1)}`);
+  assert.equal(rd.status, 200);
+  assert.equal(rd.data.content, "hello admin fs");
+  const lst = await manager.api("GET", `/api/v1/fs/list?path=${encodeURIComponent(fsDir)}`);
+  assert.equal(lst.status, 200);
+  assert.ok(lst.data.entries.some((e) => e.name === "admin-file.txt"));
+  const up = await manager.api("POST", "/api/v1/fs/upload", { path: join(fsDir, "up.bin"), dataBase64: Buffer.from("UPLOADED").toString("base64") });
+  assert.equal(up.status, 200);
+  const mv = await manager.api("POST", "/api/v1/fs/move", { from: join(fsDir, "up.bin"), to: join(fsDir, "up2.bin") });
+  assert.equal(mv.status, 200);
+  assert.equal((await manager.api("POST", "/api/v1/fs/mkdir", { path: join(fsDir, "sub") })).status, 200);
+  assert.equal((await manager.api("POST", "/api/v1/fs/delete", { path: join(fsDir, "up2.bin") })).status, 200);
+  // Admin cannot access the Nexus installation directory, superadmin can
+  assert.equal((await manager.api("GET", `/api/v1/fs/list?path=${encodeURIComponent(repoRoot)}`)).status, 403);
+  assert.equal((await manager.api("GET", `/api/v1/fs/read?path=${encodeURIComponent(join(repoRoot, "package.json"))}`)).status, 403);
+  assert.equal((await admin.api("GET", `/api/v1/fs/read?path=${encodeURIComponent(join(repoRoot, "package.json"))}`)).status, 200);
+  // Peer FS endpoints require device auth
+  const peerNoAuth = await fetch(`${base}/api/v1/peer/fs/roots`);
+  assert.equal(peerNoAuth.status, 401);
+
+  // ---- Audit visibility ----
+  assert.equal((await manager.api("GET", "/api/v1/admin/audit")).status, 200);
+  assert.equal((await user.api("GET", "/api/v1/admin/audit")).status, 403);
+
+  assert.ok(stderr.length >= 0);
+});

@@ -1,8 +1,234 @@
-import type { Context } from "@deepseek-ai/cordis";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Context, Service } from "@deepseek-ai/cordis";
+import type { UserPublic } from "@nexus/contracts";
+import { HttpError, asString, isRecord, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
+import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
-// Skills — System/user skills registry
-export default {
-  name: "@nexus/plugin-skills",
-  apply(_ctx: Context) {
-  },
-};
+declare module "@deepseek-ai/cordis" {
+  interface Context {
+    skills: SkillsService;
+  }
+}
+
+type Scope = "system" | "admin" | "user";
+
+interface AuthLike {
+  requireUser(rc: RouteContext): Promise<UserPublic>;
+}
+interface AuditLike {
+  log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
+}
+
+function normScope(v: unknown): Scope {
+  return v === "system" || v === "admin" ? v : "user";
+}
+function parseTags(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x).trim()).filter(Boolean).slice(0, 30);
+  if (typeof v === "string") return v.split(/[,，\n]+/).map((x) => x.trim()).filter(Boolean).slice(0, 30);
+  return [];
+}
+function canManage(user: UserPublic, row: any): boolean {
+  if (user.role === "superadmin") return true;
+  const scope = normScope(row.scope);
+  if (scope === "system") return false;
+  if (scope === "admin") return user.role === "admin";
+  return String(row.owner_user_id || "") === user.id;
+}
+function canSee(user: UserPublic, row: any, grant: number | null): boolean {
+  if (canManage(user, row)) return true;
+  const scope = normScope(row.scope);
+  if (scope === "user") return grant === 1;
+  if (Number(row.enabled) === 0) return false;
+  if (grant === 0) return false;
+  return true;
+}
+function rowToSkill(r: any, user: UserPublic, grant: number | null) {
+  let tags: string[] = [];
+  try { tags = JSON.parse(r.tags_json || "[]"); } catch { tags = []; }
+  return {
+    id: String(r.id), name: String(r.name), description: String(r.description || ""), content: String(r.content || ""),
+    tags: Array.isArray(tags) ? tags : [], scope: normScope(r.scope), ownerUserId: r.owner_user_id ?? null,
+    enabled: Number(r.enabled) !== 0, createdAt: String(r.created_at), updatedAt: String(r.updated_at),
+    canManage: canManage(user, r), canUse: canSee(user, r, grant),
+  };
+}
+
+export class SkillsService extends Service {
+  static inject = ["db", "http", "auth"] as string[];
+  private ctx: Context;
+  constructor(ctx: Context) {
+    super(ctx, "skills");
+    this.ctx = ctx;
+    const http = ctx.http as HttpServer;
+    const db = this.db;
+    db.run(`CREATE TABLE IF NOT EXISTS skills (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '',
+      tags_json TEXT NOT NULL DEFAULT '[]', scope TEXT NOT NULL DEFAULT 'user', owner_user_id TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    )`);
+    this.ensureGrantsTable();
+    mkdirSync(join(db.dataDir, "skills"), { recursive: true });
+
+    http.get("/api/v1/skills", async (rc) => {
+      const user = await this.requireUser(rc);
+      const scope = rc.query.get("scope") ? normScope(rc.query.get("scope")) : "";
+      const q = String(rc.query.get("q") || "").trim().toLowerCase();
+      const rows = db.all<any>("SELECT * FROM skills ORDER BY updated_at DESC, created_at DESC");
+      const grants = this.grantMap("skill", user.id);
+      const items = rows
+        .filter((r) => !scope || normScope(r.scope) === scope)
+        .filter((r) => canSee(user, r, grants.get(String(r.id)) ?? null))
+        .map((r) => rowToSkill(r, user, grants.get(String(r.id)) ?? null))
+        .filter((r) => !q || r.name.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)));
+      rc.sendJson(200, { skills: items });
+    });
+
+    http.post("/api/v1/skills", async (rc) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const scope = this.assertScope(user, normScope(body.scope));
+      const name = asString(body.name, "name", { min: 1, max: 120 });
+      const description = typeof body.description === "string" ? body.description.slice(0, 1000) : "";
+      const content = typeof body.content === "string" ? body.content.slice(0, 200_000) : "";
+      const tags = parseTags(body.tags);
+      const enabled = body.enabled === undefined ? true : !!body.enabled;
+      const id = newId("skl");
+      const now = nowIso();
+      db.run(
+        "INSERT INTO skills (id, name, description, content, tags_json, scope, owner_user_id, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        id, name, description, content, JSON.stringify(tags), scope, scope === "system" ? null : user.id, enabled ? 1 : 0, now, now,
+      );
+      this.writeSkillFile(id, scope, name, description, content);
+      this.auditLog(user, "skill.create", id, { scope, name });
+      rc.sendJson(201, { skill: rowToSkill(db.get<any>("SELECT * FROM skills WHERE id = ?", id), user, null) });
+    });
+
+    http.get("/api/v1/skills/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      const row = this.requireSkill(rc.params.id);
+      const grant = this.grantFor("skill", row.id, user.id);
+      if (!canSee(user, row, grant)) throw new HttpError(404, "SKILL_NOT_FOUND", "Skill not found");
+      rc.sendJson(200, { skill: rowToSkill(row, user, grant) });
+    });
+
+    http.patch("/api/v1/skills/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      const row = this.requireSkill(rc.params.id);
+      if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this skill");
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const name = body.name !== undefined ? asString(body.name, "name", { min: 1, max: 120 }) : String(row.name);
+      const description = body.description !== undefined ? String(body.description).slice(0, 1000) : String(row.description || "");
+      const content = body.content !== undefined ? String(body.content).slice(0, 200_000) : String(row.content || "");
+      const tags = body.tags !== undefined ? parseTags(body.tags) : (() => { try { return JSON.parse(row.tags_json || "[]"); } catch { return []; } })();
+      const scope = body.scope !== undefined ? this.assertScope(user, normScope(body.scope)) : normScope(row.scope);
+      if (scope !== normScope(row.scope)) {
+        if (user.role !== "superadmin" && scope === "system") throw new HttpError(403, "FORBIDDEN", "System scope requires superadmin");
+        if (user.role === "user") throw new HttpError(403, "FORBIDDEN", "Cannot change scope");
+      }
+      const enabled = body.enabled === undefined ? Number(row.enabled) !== 0 : !!body.enabled;
+      const now = nowIso();
+      db.run(
+        "UPDATE skills SET name = ?, description = ?, content = ?, tags_json = ?, scope = ?, enabled = ?, updated_at = ? WHERE id = ?",
+        name, description, content, JSON.stringify(tags), scope, enabled ? 1 : 0, now, row.id,
+      );
+      this.writeSkillFile(row.id, scope, name, description, content);
+      this.auditLog(user, "skill.update", row.id, { scope, name, enabled });
+      rc.sendJson(200, { skill: rowToSkill(db.get<any>("SELECT * FROM skills WHERE id = ?", row.id), user, null) });
+    });
+
+    http.delete("/api/v1/skills/:id", async (rc) => {
+      const user = await this.requireUser(rc);
+      const row = this.requireSkill(rc.params.id);
+      if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this skill");
+      db.run("DELETE FROM skills WHERE id = ?", row.id);
+      db.run("DELETE FROM resource_grants WHERE resource_type = 'skill' AND resource_id = ?", row.id);
+      try { rmSync(this.skillDir(normScope(row.scope), row.id), { recursive: true, force: true }); } catch { /* ignore */ }
+      this.auditLog(user, "skill.delete", row.id, { name: row.name, scope: row.scope });
+      rc.sendNoContent();
+    });
+
+    http.put("/api/v1/skills/:id/grants", async (rc) => {
+      const user = await this.requireUser(rc);
+      const row = this.requireSkill(rc.params.id);
+      if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this skill");
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const targetUserId = asString(body.userId, "userId", { min: 1, max: 100 });
+      if (!db.get<any>("SELECT id FROM users WHERE id = ?", targetUserId)) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
+      const granted = body.granted === false ? 0 : 1;
+      db.run(
+        "INSERT INTO resource_grants (resource_type, resource_id, user_id, granted, updated_at) VALUES ('skill', ?, ?, ?, ?) ON CONFLICT(resource_type, resource_id, user_id) DO UPDATE SET granted = excluded.granted, updated_at = excluded.updated_at",
+        row.id, targetUserId, granted, nowIso(),
+      );
+      this.auditLog(user, "skill.grant", row.id, { userId: targetUserId, granted: !!granted });
+      rc.sendJson(200, { ok: true, grants: this.listGrants("skill", row.id) });
+    });
+
+    http.delete("/api/v1/skills/:id/grants/:userId", async (rc) => {
+      const user = await this.requireUser(rc);
+      const row = this.requireSkill(rc.params.id);
+      if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this skill");
+      db.run("DELETE FROM resource_grants WHERE resource_type = 'skill' AND resource_id = ? AND user_id = ?", row.id, rc.params.userId);
+      this.auditLog(user, "skill.grant.delete", row.id, { userId: rc.params.userId });
+      rc.sendJson(200, { ok: true, grants: this.listGrants("skill", row.id) });
+    });
+  }
+
+  private get db(): SqliteDatabase { return this.ctx.db as SqliteDatabase; }
+  private get audit(): AuditLike | null {
+    const a = (this.ctx as any).audit;
+    return a && typeof a.log === "function" ? a : null;
+  }
+  private auditLog(user: UserPublic, action: string, id: string, detail: Record<string, unknown>) {
+    try { this.audit?.log(user, action, "skill", id, detail); } catch { /* ignore */ }
+  }
+  private requireUser(rc: RouteContext): Promise<UserPublic> { return (this.ctx as any).auth.requireUser(rc); }
+  private ensureGrantsTable() {
+    this.db.run(`CREATE TABLE IF NOT EXISTS resource_grants (
+      resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, user_id TEXT NOT NULL,
+      granted INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, PRIMARY KEY (resource_type, resource_id, user_id)
+    )`);
+  }
+  private grantMap(type: string, userId: string): Map<string, number> {
+    const rows = this.db.all<any>("SELECT resource_id, granted FROM resource_grants WHERE resource_type = ? AND user_id = ?", type, userId);
+    return new Map(rows.map((r) => [String(r.resource_id), Number(r.granted)]));
+  }
+  private grantFor(type: string, id: string, userId: string): number | null {
+    const r = this.db.get<any>("SELECT granted FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND user_id = ?", type, id, userId);
+    return r ? Number(r.granted) : null;
+  }
+  private listGrants(type: string, id: string) {
+    return this.db.all<any>("SELECT user_id AS userId, granted, updated_at AS updatedAt FROM resource_grants WHERE resource_type = ? AND resource_id = ? ORDER BY user_id", type, id)
+      .map((r) => ({ userId: String(r.userId), granted: Number(r.granted) !== 0, updatedAt: String(r.updatedAt) }));
+  }
+  private requireSkill(id: string): any {
+    const row = this.db.get<any>("SELECT * FROM skills WHERE id = ?", id);
+    if (!row) throw new HttpError(404, "SKILL_NOT_FOUND", "Skill not found");
+    return row;
+  }
+  private assertScope(user: UserPublic, scope: Scope): Scope {
+    if (user.role === "superadmin") return scope;
+    if (user.role === "admin") {
+      if (scope === "system") throw new HttpError(403, "FORBIDDEN", "System scope requires superadmin");
+      return scope;
+    }
+    if (scope !== "user") throw new HttpError(403, "FORBIDDEN", "Users can only create user-level skills");
+    return "user";
+  }
+  private skillDir(scope: Scope, id: string): string {
+    return join(this.db.dataDir, "skills", scope, id);
+  }
+  private writeSkillFile(id: string, scope: Scope, name: string, description: string, content: string) {
+    try {
+      const dir = this.skillDir(scope, id);
+      mkdirSync(dir, { recursive: true });
+      const body = content.trim() ? content : `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n\n${description}\n`;
+      writeFileSync(join(dir, "SKILL.md"), body, "utf8");
+    } catch { /* file mirror is best-effort */ }
+  }
+}
+
+export default SkillsService;

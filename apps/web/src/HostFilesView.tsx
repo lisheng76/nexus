@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useState } from "react";
+import { ApiError, api } from "./api";
+import FilePreview from "./FilePreview";
+
+type Entry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
+
+function errMessage(e: unknown): string {
+  if (e instanceof ApiError) return `${e.message} (${e.code})`;
+  return e instanceof Error ? e.message : String(e);
+}
+function fmtSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+function isTextName(name: string): boolean {
+  return /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|xml|csv|yml|yaml|toml|ini|log|sh|ps1|sql|conf|env)$/i.test(name) || !/\.[a-z0-9]{2,6}$/i.test(name);
+}
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => { const s = String(reader.result || ""); resolve(s.includes(",") ? s.slice(s.indexOf(",") + 1) : s); };
+    reader.onerror = () => reject(reader.error || new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
+  const [roots, setRoots] = useState<Array<{ name: string; path: string }>>([]);
+  const [devices, setDevices] = useState<any[]>([]);
+  const [deviceId, setDeviceId] = useState("");
+  const [path, setPath] = useState("");
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [selected, setSelected] = useState("");
+  const [content, setContent] = useState("");
+  const [draft, setDraft] = useState("");
+  const [isText, setIsText] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const apiBase = useCallback((suffix: string) => {
+    if (mode === "local") return `/api/v1/fs/${suffix}`;
+    if (!deviceId) throw new Error("请先选择远程设备");
+    return `/api/v1/federation/devices/${encodeURIComponent(deviceId)}/fs/${suffix}`;
+  }, [mode, deviceId]);
+
+  const loadList = useCallback(async (target?: string) => {
+    try {
+      const p = target !== undefined ? target : path;
+      const q = p ? `?path=${encodeURIComponent(p)}` : "";
+      const res = await api<{ path: string; parent?: string; entries: Entry[] }>(apiBase(`list${q}`));
+      setEntries(res.entries || []);
+      setPath(res.path || p);
+    } catch (e) { setErr(errMessage(e)); }
+  }, [apiBase, path]);
+
+  const loadRoots = useCallback(async () => {
+    setErr("");
+    try {
+      if (mode === "remote") {
+        const d = await api<{ devices: any[] }>("/api/v1/federation/devices");
+        const list = (d.devices || []).filter((x: any) => x.online !== false);
+        setDevices(list);
+        if (list.length && !deviceId) { setDeviceId(list[0].id); return; }
+        if (!list.length) { setEntries([]); setPath(""); return; }
+      }
+      const r = await api<{ roots: Array<{ name: string; path: string }> }>(apiBase("roots"));
+      setRoots(r.roots || []);
+      if ((r.roots || []).length && !path) void loadList(r.roots[0].path);
+    } catch (e) { setErr(errMessage(e)); }
+  }, [mode, deviceId, apiBase, loadList, path]);
+
+  useEffect(() => { void loadRoots(); }, [mode, deviceId]);
+  useEffect(() => { if (mode === "remote" && deviceId) { setPath(""); setEntries([]); setSelected(""); setPreviewUrl(""); void loadRoots(); } }, [deviceId]);
+
+  async function openEntry(ent: Entry) {
+    setErr(""); setMsg("");
+    if (ent.type === "dir") { setSelected(""); setPreviewUrl(""); await loadList(ent.path); return; }
+    setSelected(ent.path);
+    setIsText(isTextName(ent.name));
+    setContent(""); setDraft(""); setPreviewUrl("");
+    if (isTextName(ent.name)) {
+      try {
+        const res = await api<{ content: string }>(apiBase(`read?path=${encodeURIComponent(ent.path)}`));
+        setContent(res.content); setDraft(res.content);
+      } catch (e) { setErr(errMessage(e)); }
+    } else if (mode === "remote") {
+      try {
+        const res = await api<{ mime: string; dataBase64: string }>(apiBase(`raw?path=${encodeURIComponent(ent.path)}`));
+        setPreviewUrl(`data:${res.mime || "application/octet-stream"};base64,${res.dataBase64}`);
+      } catch (e) { setErr(errMessage(e)); }
+    } else {
+      setPreviewUrl(apiBase(`raw?path=${encodeURIComponent(ent.path)}`));
+    }
+  }
+
+  async function save() {
+    if (!selected) return;
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      await api(apiBase("write"), { method: "POST", body: JSON.stringify({ path: selected, content: draft }) });
+      setContent(draft); setMsg("已保存"); await loadList();
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function uploadFiles(files: FileList | null) {
+    if (!files || !files.length) return;
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      for (const file of Array.from(files)) {
+        const dataBase64 = await fileToBase64(file);
+        const target = path ? `${path.replace(/[\\/]+$/, "")}/${file.name}` : file.name;
+        await api(apiBase("upload"), { method: "POST", body: JSON.stringify({ path: target, dataBase64 }) });
+      }
+      setMsg(`已上传 ${files.length} 个文件`); await loadList();
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function mkdir() {
+    const name = prompt("文件夹名称");
+    if (!name || !name.trim()) return;
+    try {
+      const target = path ? `${path.replace(/[\\/]+$/, "")}${path.includes("\\") ? "\\" : "/"}${name.trim()}` : name.trim();
+      await api(apiBase("mkdir"), { method: "POST", body: JSON.stringify({ path: target }) });
+      await loadList();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+
+  async function remove(ent: Entry) {
+    if (!confirm(`删除 ${ent.path}？`)) return;
+    try {
+      await api(apiBase("delete"), { method: "POST", body: JSON.stringify({ path: ent.path, recursive: ent.type === "dir" }) });
+      if (selected === ent.path) { setSelected(""); setPreviewUrl(""); }
+      setMsg("已删除"); await loadList();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+
+  async function rename(ent: Entry) {
+    const name = prompt("新名称", ent.name);
+    if (!name || !name.trim() || name.trim() === ent.name) return;
+    try {
+      const sep = ent.path.includes("\\") ? "\\" : "/";
+      const to = ent.path.slice(0, ent.path.length - ent.name.length) + name.trim();
+      await api(apiBase("move"), { method: "POST", body: JSON.stringify({ from: ent.path, to }) });
+      setMsg("已重命名"); await loadList();
+    } catch (e) { setErr(errMessage(e)); }
+  }
+
+  const rawUrl = selected && mode === "local" ? apiBase(`raw?path=${encodeURIComponent(selected)}`) : "";
+
+  return (
+    <div className="stack">
+      {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
+      {msg && <div className="banner ok">{msg}</div>}
+      {mode === "remote" && (
+        <div className="inline-form wrap">
+          <label>远程设备 <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)}><option value="">选择设备</option>{devices.map((d) => <option key={d.id} value={d.id}>{d.name || d.id}{d.online === false ? "（离线）" : ""}</option>)}</select></label>
+        </div>
+      )}
+      <div className="inline-form wrap">
+        <label>路径 <input value={path} onChange={(e) => setPath(e.target.value)} style={{ minWidth: 320 }} onKeyDown={(e) => { if (e.key === "Enter") void loadList(path); }} /></label>
+        <button type="button" onClick={() => void loadList(path)}>打开</button>
+        {roots.map((r) => <button key={r.path} type="button" className="small-btn" onClick={() => { setSelected(""); setPreviewUrl(""); void loadList(r.path); }}>{r.name}</button>)}
+        <label className="attach-btn">上传文件<input type="file" multiple hidden onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} /></label>
+        <button type="button" onClick={() => void mkdir()}>新建文件夹</button>
+        <button type="button" onClick={() => void loadList()}>刷新</button>
+      </div>
+      <section className="card">
+        <table className="table files-table">
+          <thead><tr><th>名称</th><th>类型 / 大小</th><th>修改时间</th><th></th></tr></thead>
+          <tbody>
+            {entries.map((ent) => (
+              <tr key={ent.path} className={selected === ent.path ? "selected" : ""}>
+                <td><button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button></td>
+                <td className="muted">{ent.type === "dir" ? "目录" : fmtSize(ent.size)}</td>
+                <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
+                <td><button className="small-btn" type="button" onClick={() => void rename(ent)}>重命名</button> <button className="danger small-btn" type="button" onClick={() => void remove(ent)}>删除</button></td>
+              </tr>
+            ))}
+            {!entries.length && <tr><td colSpan={4} className="muted">空目录</td></tr>}
+          </tbody>
+        </table>
+      </section>
+      {selected && (
+        <section className="card">
+          <div className="card-head">
+            <h3>{selected}</h3>
+            <div className="actions">
+              {rawUrl && <a className="button-link" href={`${rawUrl}&download=1`}>下载</a>}
+              {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
+            </div>
+          </div>
+          {isText && <textarea className="file-editor" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />}
+          {!isText && previewUrl && <FilePreview block={{ id: "", name: selected.split(/[\\/]/).pop() || selected, mime: "", size: 0, path: selected }} url={previewUrl} />}
+          {!isText && !previewUrl && <div className="muted pad">无法预览</div>}
+        </section>
+      )}
+    </div>
+  );
+}

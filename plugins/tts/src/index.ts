@@ -23,6 +23,7 @@ import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";import { Voic
 interface AuthLike {
   requireUser(rc: RouteContext): Promise<UserPublic>;
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
+  requireManager(rc: RouteContext): Promise<UserPublic>;
 }
 interface AuditLike {
   log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
@@ -393,7 +394,7 @@ export class TtsService extends Service {
     return (this.ctx as any).auth.requireUser(rc);
   }
   private requireAdmin(rc: RouteContext): Promise<UserPublic> {
-    return (this.ctx as any).auth.requireAdmin(rc);
+    return (this.ctx as any).auth.requireManager(rc);
   }
 
   getConfig(): TtsConfig {

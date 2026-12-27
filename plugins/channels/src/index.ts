@@ -7,6 +7,7 @@ import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
 interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
+  requireManager(rc: RouteContext): Promise<UserPublic>;
 }
 interface IncomingFile {
   path: string;
@@ -114,7 +115,7 @@ export class ChannelsService extends Service {
     const groups = (ctx as any).groups as GroupsLike;
 
     http.get("/api/v1/channels", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const rows = this.db.all<any>("SELECT * FROM channel_configs ORDER BY created_at ASC");
       rc.sendJson(200, {
         channels: rows.map((r) => ({
@@ -126,7 +127,7 @@ export class ChannelsService extends Service {
     });
 
     http.post("/api/v1/channels", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const name = asString(body.name, "name", { min: 1, max: 80 });
@@ -146,7 +147,7 @@ export class ChannelsService extends Service {
     });
 
     http.patch("/api/v1/channels/:id", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const row = this.requireChannel(rc.params.id);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
@@ -177,7 +178,7 @@ export class ChannelsService extends Service {
     });
 
     http.delete("/api/v1/channels/:id", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const ch = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", rc.params.id);
       if (!ch) throw new HttpError(404, "CHANNEL_NOT_FOUND", "Channel not found");
       if (ch.provider === "wechat") {
@@ -189,7 +190,7 @@ export class ChannelsService extends Service {
     });
 
     http.post("/api/v1/channels/:id/bindings", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const externalGroupId = asString(body.externalGroupId, "externalGroupId", { min: 1, max: 200 });
@@ -213,7 +214,7 @@ export class ChannelsService extends Service {
     });
 
     http.delete("/api/v1/channels/:channelId/bindings/:externalGroupId", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const ch = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", rc.params.channelId);
       if (ch?.provider === "wechat") await this.unregisterWechatBinding(ch, rc.params.externalGroupId);
       this.db.run("DELETE FROM channel_group_bindings WHERE channel_id = ? AND external_group_id = ?", rc.params.channelId, rc.params.externalGroupId);
@@ -222,7 +223,7 @@ export class ChannelsService extends Service {
 
     // ---- Personal WeChat bridge proxy (the bridge runs on a Windows host with WeChat + WeChatFerry) ----
     http.get("/api/v1/channels/:id/wechat/status", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const ch = this.requireWechatChannel(rc.params.id);
       try {
         const st = await this.bridgeCall(ch, "GET", "/status", undefined, 15000);
@@ -233,7 +234,7 @@ export class ChannelsService extends Service {
     });
 
     http.get("/api/v1/channels/:id/wechat/qrcode", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const ch = this.requireWechatChannel(rc.params.id);
       try {
         const q = await this.bridgeCall(ch, "GET", "/qrcode", undefined, 30000);
@@ -244,14 +245,14 @@ export class ChannelsService extends Service {
     });
 
     http.post("/api/v1/channels/:id/wechat/logout", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const ch = this.requireWechatChannel(rc.params.id);
       const r = await this.bridgeCall(ch, "POST", "/logout", {}, 15000);
       rc.sendJson(200, { ok: true, ...(isRecord(r) ? r : {}) });
     });
 
     http.get("/api/v1/channels/:id/wechat/groups", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const ch = this.requireWechatChannel(rc.params.id);
       try {
         const g = await this.bridgeCall(ch, "GET", "/groups", undefined, 20000);
@@ -262,7 +263,7 @@ export class ChannelsService extends Service {
     });
 
     http.post("/api/v1/channels/:id/wechat/enter-group", async (rc) => {
-      await this.requireAdmin(rc);
+      await this.requireManager(rc);
       const ch = this.requireWechatChannel(rc.params.id);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
@@ -410,8 +411,8 @@ export class ChannelsService extends Service {
   private get db(): SqliteDatabase {
     return this.ctx.db as SqliteDatabase;
   }
-  private requireAdmin(rc: RouteContext): Promise<UserPublic> {
-    return ((this.ctx as any).auth as AuthLike).requireAdmin(rc);
+  private requireManager(rc: RouteContext): Promise<UserPublic> {
+    return ((this.ctx as any).auth as AuthLike).requireManager(rc);
   }
   private requireChannel(id: string): any {
     const r = this.db.get<any>("SELECT * FROM channel_configs WHERE id = ?", id);

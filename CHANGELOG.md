@@ -2,6 +2,15 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.55] - 2026-12-27
+
+### Added
+- Three-tier access model (`system` / `admin` / `user`): system administrator (`superadmin`), administrator (`admin`) and user (`user`); admins can now manage admin-level modules (agents, channels, voice/TTS config, plugins) while superadmin retains system settings, users/roles, system plugins and global providers.
+- Full Skills, MCP Servers and Memory modules: CRUD APIs, scope/owner visibility with per-user grants, SKILL.md files under `data/skills`, encrypted MCP env/headers with masked reads, MCP stdio/HTTP connection test + tool listing, and runtime prompt injection of visible skills/memories/MCP catalog into agent runs.
+- Plugin tiers: built-in catalog classified as system/admin, external plugins carry `scope` (admin-installable, superadmin system), per-user plugin preferences (`/api/v1/plugins/mine`), admin audit log view excludes superadmin actions.
+- Host filesystem access: admins can browse/read/write/upload/move/delete all local files except the protected Nexus installation directory; superadmins can access all local files and all paired Federation devices' files via authenticated peer FS routes (`/api/v1/peer/fs/*`), with audit logging and a new Files page (工作区文件 / 本机文件 / 设备文件) plus Settings tabs for Skills, MCP and Memory.
+- Integration test `tests/phase28.integration.test.mjs` covering scopes, grants, MCP test, runtime injection, plugin scopes, host FS protection and audit visibility.
+
 ## [1.7.54] - 2026-12-26
 
 ### Added
@@ -688,6 +697,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.55]: https://github.com/lisheng76/nexus/releases/tag/v1.7.55
 [1.7.54]: https://github.com/lisheng76/nexus/releases/tag/v1.7.54
 [1.7.53]: https://github.com/lisheng76/nexus/releases/tag/v1.7.53
 [1.7.52]: https://github.com/lisheng76/nexus/releases/tag/v1.7.52

@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.54-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.55-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.55 — 2026-12-27
+- 三级权限体系（系统管理员/管理员/用户）：管理员可管理管理员级模块（智能体、渠道、语音/TTS、管理员级插件），系统管理员保留系统设置、用户角色、系统插件与全局供应商。
+- 完整实现 Skill、MCP 服务、记忆模块：增删改查、作用域与按用户授权、SKILL.md 文件、MCP 密钥加密与脱敏、MCP 连接测试/工具列表，以及 Agent 运行时提示词注入。
+- 插件分级与用户级插件设置、审计日志分级查看。
+- 本机/设备文件管理：管理员可访问本机除 Nexus 安装目录外的所有文件；系统管理员可访问本机全部文件及所有已配对 Federation 设备文件（带审计），新增文件页签与技能/MCP/记忆设置页。
 
 ### v1.7.54 — 2026-12-26
 - 8 号服务器公网地址 `https://82.157.11.229:8098/` 也部署 Let's Encrypt 正式 IP 证书，微信可同时打开 HTTP 与 HTTPS；自动续期脚本同步部署到 8090 和 8098，仅在证书变化时重启对应网关。
@@ -810,7 +816,7 @@ pnpm test          # 运行全部集成测试
 
 ## 当前限制
 
-- `memory`、`mcp`、`skills`、`tools` 插件目前为预留占位，尚未提供完整 UI/功能
+- `memory`、`mcp`、`skills` 已提供完整权限/UI/运行时注入；`tools` 插件仍为预留占位
 - 外部渠道出站消息为 best-effort callback；个人号逆向登录不在范围内
 - CLI 智能体能否使用任意 OpenAI 兼容供应商取决于对应 CLI 本身能力；`openai` 适配器、内置 `llm` Agent 与 Prime Agent 已由 Nexus 完整接入
 - 群聊回滚目前恢复群主工作区快照；成员工作区中的生成文件快照可在文件页查看与使用

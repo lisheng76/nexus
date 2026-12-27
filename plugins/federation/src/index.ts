@@ -50,6 +50,15 @@ interface AgentsLike {
 }
 interface FilesLike {
   workspaceRoot(userId: string): string;
+  hostListRootsForPeer(): Array<{ name: string; path: string }>;
+  hostListForPeer(path: string): Promise<any>;
+  hostReadTextForPeer(path: string): Promise<any>;
+  hostReadBase64ForPeer(path: string): Promise<any>;
+  hostWriteForPeer(path: string, content: string): Promise<any>;
+  hostMkdirForPeer(path: string): Promise<any>;
+  hostDeleteForPeer(path: string, recursive: boolean): Promise<any>;
+  hostMoveForPeer(from: string, to: string): Promise<any>;
+  hostUploadForPeer(path: string, dataBase64: string): Promise<any>;
 }
 interface RbacLike {
   availableAgents(user: UserPublic): AgentDefinition[];
@@ -389,6 +398,32 @@ export class FederationService extends Service {
       rc.sendJson(200, { device: this.deviceView(this.getDevice(dev.id)!, true) });
     });
 
+    // ---- Superadmin remote device filesystem access ----
+    const peerFsProxy = (method: string, suffix: string, mutating: boolean) => {
+      const routePath = `/api/v1/federation/devices/:id/fs/${suffix}`;
+      (this.ctx.http as HttpServer).route(method, routePath, async (rc) => {
+        const actor = await this.requireSuper(rc);
+        const dev = this.requireDevice(rc.params.id);
+        const q = method === "GET" ? (rc.query.get("path") ? `?path=${encodeURIComponent(String(rc.query.get("path")))}` : "") : "";
+        const body = method === "GET" ? undefined : await rc.readJson().catch(() => ({}));
+        const data = await this.callPeer(dev, method, `/api/v1/peer/fs/${suffix}${q}`, body);
+        if (mutating) {
+          const target = String(body?.path || body?.from || "");
+          this.audit?.log(actor, `federation.fs.${suffix}`, "device_file", `${dev.id}:${target}`, { deviceId: dev.id, path: target, ...(body?.to ? { to: body.to } : {}) });
+        }
+        rc.sendJson(200, data);
+      });
+    };
+    peerFsProxy("GET", "roots", false);
+    peerFsProxy("GET", "list", false);
+    peerFsProxy("GET", "read", false);
+    peerFsProxy("GET", "raw", false);
+    peerFsProxy("POST", "write", true);
+    peerFsProxy("POST", "mkdir", true);
+    peerFsProxy("POST", "delete", true);
+    peerFsProxy("POST", "move", true);
+    peerFsProxy("POST", "upload", true);
+
     http.get("/api/v1/federation/devices/:id/agents", async (rc) => {
       await this.requireSuper(rc);
       const dev = this.requireDevice(rc.params.id);
@@ -546,6 +581,33 @@ export class FederationService extends Service {
     });
     wrap("GET", "/api/v1/peer/fs/pull", async (rc, fromId) => {
       rc.sendJson(200, await this.peerFsPull(fromId, String(rc.query.get("workspaceId") || "")));
+    });
+    wrap("GET", "/api/v1/peer/fs/roots", (rc) => {
+      rc.sendJson(200, { roots: this.files.hostListRootsForPeer() });
+    });
+    wrap("GET", "/api/v1/peer/fs/list", async (rc) => {
+      rc.sendJson(200, await this.files.hostListForPeer(String(rc.query.get("path") || "")));
+    });
+    wrap("GET", "/api/v1/peer/fs/read", async (rc) => {
+      rc.sendJson(200, await this.files.hostReadTextForPeer(String(rc.query.get("path") || "")));
+    });
+    wrap("GET", "/api/v1/peer/fs/raw", async (rc) => {
+      rc.sendJson(200, await this.files.hostReadBase64ForPeer(String(rc.query.get("path") || "")));
+    });
+    wrap("POST", "/api/v1/peer/fs/write", async (rc, _fromId, body) => {
+      rc.sendJson(200, await this.files.hostWriteForPeer(String(body?.path || ""), String(body?.content || "")));
+    });
+    wrap("POST", "/api/v1/peer/fs/mkdir", async (rc, _fromId, body) => {
+      rc.sendJson(200, await this.files.hostMkdirForPeer(String(body?.path || "")));
+    });
+    wrap("POST", "/api/v1/peer/fs/delete", async (rc, _fromId, body) => {
+      rc.sendJson(200, await this.files.hostDeleteForPeer(String(body?.path || ""), !!body?.recursive));
+    });
+    wrap("POST", "/api/v1/peer/fs/move", async (rc, _fromId, body) => {
+      rc.sendJson(200, await this.files.hostMoveForPeer(String(body?.from || ""), String(body?.to || "")));
+    });
+    wrap("POST", "/api/v1/peer/fs/upload", async (rc, _fromId, body) => {
+      rc.sendJson(200, await this.files.hostUploadForPeer(String(body?.path || ""), String(body?.dataBase64 || "")));
     });
     wrap("GET", "/api/v1/peer/users/search", (rc) => {
       const q = String(rc.query.get("q") || "").trim().toLowerCase();
@@ -1004,6 +1066,15 @@ export class FederationService extends Service {
     if (m && method === "DELETE") { this.peerDeleteAgent(decodeURIComponent(m[1])); return { ok: true }; }
     if (method === "GET" && p === "/api/v1/peer/providers") return this.peerProviders();
     if (method === "GET" && p === "/api/v1/peer/global-providers") return { providers: this.providers.listGlobalProviderSecrets() };
+    if (method === "GET" && p === "/api/v1/peer/fs/roots") return { roots: this.files.hostListRootsForPeer() };
+    if (method === "GET" && p === "/api/v1/peer/fs/list") return await this.files.hostListForPeer(String(url.searchParams.get("path") || ""));
+    if (method === "GET" && p === "/api/v1/peer/fs/read") return await this.files.hostReadTextForPeer(String(url.searchParams.get("path") || ""));
+    if (method === "GET" && p === "/api/v1/peer/fs/raw") return await this.files.hostReadBase64ForPeer(String(url.searchParams.get("path") || ""));
+    if (method === "POST" && p === "/api/v1/peer/fs/write") return await this.files.hostWriteForPeer(String(body?.path || ""), String(body?.content || ""));
+    if (method === "POST" && p === "/api/v1/peer/fs/mkdir") return await this.files.hostMkdirForPeer(String(body?.path || ""));
+    if (method === "POST" && p === "/api/v1/peer/fs/delete") return await this.files.hostDeleteForPeer(String(body?.path || ""), !!body?.recursive);
+    if (method === "POST" && p === "/api/v1/peer/fs/move") return await this.files.hostMoveForPeer(String(body?.from || ""), String(body?.to || ""));
+    if (method === "POST" && p === "/api/v1/peer/fs/upload") return await this.files.hostUploadForPeer(String(body?.path || ""), String(body?.dataBase64 || ""));
     if (method === "POST" && p === "/api/v1/peer/fs/push") { await this.peerFsPush(fromId, body); return { ok: true }; }
     if (method === "GET" && p === "/api/v1/peer/fs/pull") return await this.peerFsPull(fromId, String(url.searchParams.get("workspaceId") || ""));
     if (method === "GET" && p === "/api/v1/peer/users/search") {

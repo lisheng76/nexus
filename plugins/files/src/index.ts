@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
@@ -15,6 +16,10 @@ declare module "@deepseek-ai/cordis" {
 
 interface AuthLike {
   requireUser(rc: RouteContext): Promise<UserPublic>;
+  requireManager(rc: RouteContext): Promise<UserPublic>;
+}
+interface AuditLike {
+  log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
 }
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
@@ -22,6 +27,20 @@ const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
 const SNAPSHOT_SKIP_DIRS = new Set([".git", "node_modules", ".nexus", ".codebuddy", "__pycache__", ".venv", "venv"]);
 const ENV_DIR_RE = /^\.?venv([-_.].*)?$/i;
 const IS_WINDOWS = process.platform === "win32";
+
+async function readLargeJson(req: any, limit = 45 * 1024 * 1024): Promise<any> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > limit) throw new HttpError(413, "PAYLOAD_TOO_LARGE", "Payload too large");
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8");
+  if (!raw.trim()) return {};
+  try { return JSON.parse(raw); } catch { throw new HttpError(400, "INVALID_JSON", "Request body must be valid JSON"); }
+}
 
 function isSkippedDir(dirAbs: string, name: string): boolean {
   if (SNAPSHOT_SKIP_DIRS.has(name) || ENV_DIR_RE.test(name)) return true;
@@ -184,6 +203,105 @@ export class FilesService extends Service {
       const res = await this.saveUpload(user.id, rel, buf);
       rc.sendJson(201, res);
     });
+    // ---- Host filesystem access: admin (local machine, protected Nexus dir) / superadmin (all) ----
+    http.get("/api/v1/fs/roots", async (rc) => {
+      const user = await this.requireManager(rc);
+      rc.sendJson(200, { roots: this.hostRoots(), protectedRoots: user.role === "superadmin" ? [] : this.protectedRoots() });
+    });
+
+    http.get("/api/v1/fs/list", async (rc) => {
+      const user = await this.requireManager(rc);
+      const target = this.assertHostPath(user, String(rc.query.get("path") || ""), true);
+      const entries = await this.hostList(user, target);
+      const parent = dirname(target) !== target ? dirname(target) : "";
+      rc.sendJson(200, { path: target, parent, entries });
+    });
+
+    http.get("/api/v1/fs/read", async (rc) => {
+      const user = await this.requireManager(rc);
+      const target = this.assertHostPath(user, String(rc.query.get("path") || ""), false);
+      const st = await stat(target).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      if (st.size > MAX_TEXT_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "File is too large to open as text");
+      const content = await readFile(target, "utf8");
+      rc.sendJson(200, { path: target, size: st.size, mime: mimeFor(target), content });
+    });
+
+    http.get("/api/v1/fs/raw", async (rc) => {
+      const user = await this.requireManager(rc);
+      const target = this.assertHostPath(user, String(rc.query.get("path") || ""), false);
+      const st = await stat(target).catch(() => null);
+      if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+      const download = rc.query.get("download") === "1";
+      rc.res.writeHead(200, {
+        "content-type": mimeFor(target),
+        "content-length": st.size,
+        "content-disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(basename(target))}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      createReadStream(target).pipe(rc.res);
+    });
+
+    http.post("/api/v1/fs/write", async (rc) => {
+      const user = await this.requireManager(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const target = this.assertHostPath(user, String(body.path || ""), false);
+      const content = typeof body.content === "string" ? body.content : "";
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, content, "utf8");
+      this.auditHost(user, "fs.write", target, { bytes: Buffer.byteLength(content) });
+      rc.sendJson(200, { ok: true, path: target });
+    });
+
+    http.post("/api/v1/fs/mkdir", async (rc) => {
+      const user = await this.requireManager(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const target = this.assertHostPath(user, String(body.path || ""), false);
+      await mkdir(target, { recursive: true });
+      this.auditHost(user, "fs.mkdir", target, {});
+      rc.sendJson(200, { ok: true, path: target });
+    });
+
+    http.post("/api/v1/fs/delete", async (rc) => {
+      const user = await this.requireManager(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const target = this.assertHostPath(user, String(body.path || ""), false);
+      if (dirname(target) === target) throw new HttpError(400, "INVALID_PATH", "Cannot delete a filesystem root");
+      await rm(target, { recursive: !!body.recursive, force: false });
+      this.auditHost(user, "fs.delete", target, { recursive: !!body.recursive });
+      rc.sendJson(200, { ok: true, path: target });
+    });
+
+    http.post("/api/v1/fs/move", async (rc) => {
+      const user = await this.requireManager(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const from = this.assertHostPath(user, String(body.from || ""), false);
+      const to = this.assertHostPath(user, String(body.to || ""), false);
+      await mkdir(dirname(to), { recursive: true });
+      await rename(from, to);
+      this.auditHost(user, "fs.move", from, { to });
+      rc.sendJson(200, { ok: true, from, to });
+    });
+
+    http.post("/api/v1/fs/upload", async (rc) => {
+      const user = await this.requireManager(rc);
+      const body = await readLargeJson(rc.req);
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const target = this.assertHostPath(user, String(body.path || ""), false);
+      const raw = Buffer.from(String(body.dataBase64 || "").replace(/^data:[^,]*,/, ""), "base64");
+      if (!raw.length) throw new HttpError(400, "VALIDATION_ERROR", "dataBase64 is required");
+      if (raw.length > MAX_UPLOAD_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "Upload exceeds 32MB limit");
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, raw);
+      this.auditHost(user, "fs.upload", target, { bytes: raw.length });
+      rc.sendJson(200, { ok: true, path: target, size: raw.length });
+    });
+
     http.get("/api/v1/files/snapshots", async (rc) => {
       const user = await this.requireUser(rc);
       rc.sendJson(200, { snapshots: this.listSnapshots(user.id) });
@@ -432,6 +550,124 @@ export class FilesService extends Service {
       }
     }
     return abs;
+  }
+
+  private get audit(): AuditLike | null {
+    const a = (this.ctx as any).audit;
+    return a && typeof a.log === "function" ? a : null;
+  }
+  private auditHost(user: UserPublic, action: string, path: string, detail: Record<string, unknown>) {
+    try { this.audit?.log(user, action, "host_file", path, detail); } catch { /* ignore */ }
+  }
+  private get requireManager(): (rc: RouteContext) => Promise<UserPublic> {
+    return (this.ctx as any).auth.requireManager.bind((this.ctx as any).auth);
+  }
+  protectedRoots(): string[] {
+    const roots = [resolve(process.cwd()), resolve(this.db.dataDir)];
+    const real = roots.map((r) => r.replace(/[\\/]+$/, ""));
+    return Array.from(new Set(real));
+  }
+  private isInside(child: string, parent: string): boolean {
+    const c = IS_WINDOWS ? child.toLowerCase() : child;
+    const p = IS_WINDOWS ? parent.toLowerCase() : parent;
+    if (c === p) return true;
+    const rel = relative(p, c);
+    return !!rel && !rel.startsWith("..") && !isAbsolute(rel);
+  }
+  isProtectedPath(target: string): boolean {
+    const abs = resolve(target);
+    return this.protectedRoots().some((root) => this.isInside(abs, root));
+  }
+  assertHostPath(user: UserPublic, raw: string, allowDir: boolean): string {
+    const s = String(raw || "").trim();
+    if (!s) throw new HttpError(400, "VALIDATION_ERROR", "path is required");
+    if (!isAbsolute(s)) throw new HttpError(400, "INVALID_PATH", "Absolute path is required");
+    const abs = resolve(s);
+    if (user.role !== "superadmin" && this.isProtectedPath(abs)) {
+      throw new HttpError(403, "PROTECTED_PATH", "The Nexus installation directory is restricted to superadmin");
+    }
+    void allowDir;
+    return abs;
+  }
+  hostRoots(): Array<{ name: string; path: string }> {
+    if (IS_WINDOWS) {
+      const out: Array<{ name: string; path: string }> = [];
+      for (let i = 65; i <= 90; i++) {
+        const p = `${String.fromCharCode(i)}:\\`;
+        try { if (existsSync(p)) out.push({ name: `${String.fromCharCode(i)}:`, path: p }); } catch { /* ignore */ }
+      }
+      return out;
+    }
+    const home = homedir();
+    return [{ name: "根目录 /", path: "/" }, ...(home ? [{ name: "主目录", path: home }] : [])];
+  }
+  async hostList(user: UserPublic, dir: string): Promise<FileEntry[]> {
+    const st = await stat(dir).catch(() => null);
+    if (!st) throw new HttpError(404, "PATH_NOT_FOUND", "Path not found");
+    if (!st.isDirectory()) throw new HttpError(400, "NOT_A_DIRECTORY", "Path is not a directory");
+    const entries = await readdir(dir, { withFileTypes: true });
+    const out: FileEntry[] = [];
+    for (const ent of entries) {
+      const abs = join(dir, ent.name);
+      if (user.role !== "superadmin" && this.isProtectedPath(abs)) continue;
+      let info;
+      try { info = await stat(abs); } catch { continue; }
+      out.push({ name: ent.name, path: abs, type: ent.isDirectory() ? "dir" : "file", size: ent.isFile() ? info.size : 0, mtimeMs: info.mtimeMs });
+    }
+    out.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
+    return out;
+  }
+  hostListRootsForPeer() { return this.hostRoots(); }
+  async hostListForPeer(dir: string) {
+    const d = resolve(String(dir || (IS_WINDOWS ? "C:\\" : "/")));
+    return { path: d, entries: await this.hostList({ id: "peer", role: "superadmin" } as any, d) };
+  }
+  async hostReadTextForPeer(target: string) {
+    const abs = resolve(target);
+    const st = await stat(abs).catch(() => null);
+    if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+    if (st.size > MAX_TEXT_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "File too large");
+    return { path: abs, size: st.size, mime: mimeFor(abs), content: await readFile(abs, "utf8") };
+  }
+  async hostReadBase64ForPeer(target: string) {
+    const abs = resolve(target);
+    const st = await stat(abs).catch(() => null);
+    if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+    if (st.size > 8 * 1024 * 1024) throw new HttpError(413, "FILE_TOO_LARGE", "Remote file exceeds 8MB");
+    const data = await readFile(abs);
+    return { path: abs, size: st.size, mime: mimeFor(abs), dataBase64: data.toString("base64") };
+  }
+  async hostWriteForPeer(target: string, content: string) {
+    const abs = resolve(target);
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, content, "utf8");
+    return { ok: true, path: abs };
+  }
+  async hostMkdirForPeer(target: string) {
+    const abs = resolve(target);
+    await mkdir(abs, { recursive: true });
+    return { ok: true, path: abs };
+  }
+  async hostDeleteForPeer(target: string, recursive: boolean) {
+    const abs = resolve(target);
+    if (dirname(abs) === abs) throw new HttpError(400, "INVALID_PATH", "Cannot delete a filesystem root");
+    await rm(abs, { recursive, force: false });
+    return { ok: true, path: abs };
+  }
+  async hostMoveForPeer(from: string, to: string) {
+    const f = resolve(from), t = resolve(to);
+    await mkdir(dirname(t), { recursive: true });
+    await rename(f, t);
+    return { ok: true, from: f, to: t };
+  }
+  async hostUploadForPeer(target: string, dataBase64: string) {
+    const abs = resolve(target);
+    const raw = Buffer.from(String(dataBase64 || "").replace(/^data:[^,]*,/, ""), "base64");
+    if (!raw.length) throw new HttpError(400, "VALIDATION_ERROR", "dataBase64 is required");
+    if (raw.length > MAX_UPLOAD_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "Upload exceeds 32MB limit");
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, raw);
+    return { ok: true, path: abs, size: raw.length };
   }
 
   async list(userId: string, rel = ""): Promise<FileEntry[]> {

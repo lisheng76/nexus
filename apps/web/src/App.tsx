@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
 import ChatView from "./ChatView";
 import FilesView from "./FilesView";
+import { SkillsTab, MemoryTab, McpTab } from "./ResourceTabs";
 import GroupView from "./GroupView";
 import GroupInvitations from "./GroupInvitations";
 import { ChannelsTab, FriendsTab, ProvidersTab } from "./SettingsSections";
@@ -45,6 +46,7 @@ type Agent = {
   updatedAt: string;
 };
 type Plugin = {
+  scope?: string;
   id: string;
   name: string;
   version: string;
@@ -448,7 +450,7 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
   );
 }
 
-function PluginsTab() {
+function PluginsTab({ isSuperadmin }: { isSuperadmin: boolean }) {
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const [source, setSource] = useState<"local" | "upload" | "url" | "npm">("upload");
@@ -532,13 +534,13 @@ function PluginsTab() {
       <section className="card">
         <h3>插件列表（{plugins.length}）</h3>
         <table className="table">
-          <thead><tr><th>插件</th><th>ID</th><th>类型</th><th>依赖</th><th>启用</th><th></th></tr></thead>
+          <thead><tr><th>插件</th><th>ID</th><th>类型</th><th>级别</th><th>依赖</th><th>启用</th><th></th></tr></thead>
           <tbody>
             {plugins.map((p) => (
               <tr key={p.id}>
                 <td><b>{p.name}</b><div className="muted small">{p.description}</div></td>
-                <td><code>{p.id}</code></td><td>{p.kind}</td><td className="muted small">{p.requires.join(", ") || "-"}</td>
-                <td><input type="checkbox" checked={p.enabled} onChange={() => toggle(p)} /></td>
+                <td><code>{p.id}</code></td><td>{p.kind}</td><td>{p.scope || "system"}</td><td className="muted small">{p.requires.join(", ") || "-"}</td>
+                <td><input type="checkbox" checked={p.enabled} disabled={!isSuperadmin && (p.scope || "system") === "system"} onChange={() => toggle(p)} /></td>
                 <td>{p.kind === "external" && <button className="danger small-btn" type="button" onClick={() => uninstall(p)}>卸载</button>}</td>
               </tr>
             ))}
@@ -632,14 +634,17 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
     { id: "friends", label: "好友与联系人" },
     { id: "providers", label: "大模型供应商" },
     { id: "tts", label: "语音模型" },
+    { id: "skills", label: "技能" },
+    { id: "mcp", label: "MCP 服务" },
+    { id: "memory", label: "记忆" },
     ...(isManager ? [
       { id: "users", label: "用户与权限" },
       { id: "agents", label: "智能体" },
+      { id: "plugins", label: "插件" },
     ] : []),
     ...(isSuperadmin ? [
       { id: "federation", label: "设备互联" },
       { id: "channels", label: "渠道（微信/QQ）" },
-      { id: "plugins", label: "插件" },
       { id: "system", label: "系统设置" },
       { id: "audit", label: "审计日志" },
     ] : []),
@@ -659,7 +664,10 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
         {tab === "federation" && isSuperadmin && <FederationTab />}
         {tab === "tts" && <VoiceModelsTab isSuperadmin={isSuperadmin} />}
         {tab === "channels" && isSuperadmin && <ChannelsTab />}
-        {tab === "plugins" && isSuperadmin && <PluginsTab />}
+        {tab === "skills" && <SkillsTab role={user.role} />}
+        {tab === "mcp" && <McpTab role={user.role} />}
+        {tab === "memory" && <MemoryTab role={user.role} />}
+        {tab === "plugins" && isManager && <PluginsTab isSuperadmin={isSuperadmin} />}
         {tab === "system" && isSuperadmin && <SystemTab system={system} onSaved={onSystemUpdated} />}
         {tab === "audit" && isSuperadmin && <AuditTab />}
       </div>
@@ -783,7 +791,7 @@ export default function App() {
         </aside>
         <main className="main">
           {view === "chat" && <ChatView agents={availableAgents} preferences={preferences} />}
-          {view === "files" && <FilesView />}
+          {view === "files" && <FilesView user={user} />}
           {view === "settings" && (
             <SettingsView
               user={user} isAdmin={!!isAdmin} system={system} preferences={preferences}

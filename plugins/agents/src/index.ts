@@ -8,7 +8,9 @@ import {
   HttpError,
   asBoolean,
   asString,
+  decryptSecret,
   isRecord,
+  loadMasterKey,
   newId,
   nowIso,
   type HttpServer,
@@ -20,6 +22,7 @@ import { adapterFor, runAgentAdapter, resolveBin, type AgentRunInput, type Agent
 
 interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
+  requireManager(rc: RouteContext): Promise<UserPublic>;
   requireUser(rc: RouteContext): Promise<UserPublic>;
   getUser(id: string): UserPublic | null;
 }
@@ -117,12 +120,12 @@ export class AgentsService extends Service {
       rc.sendJson(200, { input_tokens: 1 });
     });
     http.get("/api/v1/admin/agents", async (rc) => {
-      const actor = await this.requireAdmin(rc);
+      const actor = await this.requireManager(rc);
       const agents = this.listAll().map((a) => ({ ...a, alias: this.getUserAgentSettings(actor.id, a.id).alias }));
       rc.sendJson(200, { agents });
     });
     http.post("/api/v1/admin/agents", async (rc) => {
-      const actor = await this.requireAdmin(rc);
+      const actor = await this.requireManager(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const agent = this.create(body, actor);
@@ -130,7 +133,7 @@ export class AgentsService extends Service {
       rc.sendJson(201, { agent });
     });
     http.patch("/api/v1/admin/agents/:id", async (rc) => {
-      const actor = await this.requireAdmin(rc);
+      const actor = await this.requireManager(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const agent = this.update(rc.params.id, body, actor);
@@ -138,13 +141,13 @@ export class AgentsService extends Service {
       rc.sendJson(200, { agent });
     });
     http.post("/api/v1/admin/agents/discover", async (rc) => {
-      const actor = await this.requireAdmin(rc);
+      const actor = await this.requireManager(rc);
       const added = this.seedBuiltins();
       this.audit?.log(actor, "agent.discover", "agent", "local", { added });
       rc.sendJson(200, { discovered: added, agents: this.listAll() });
     });
     http.delete("/api/v1/admin/agents/:id", async (rc) => {
-      const actor = await this.requireAdmin(rc);
+      const actor = await this.requireManager(rc);
       this.delete(rc.params.id);
       this.audit?.log(actor, "agent.delete", "agent", rc.params.id);
       rc.sendNoContent();
@@ -258,8 +261,8 @@ export class AgentsService extends Service {
   private get rbac(): RbacLike {
     return (this.ctx as any).rbac as RbacLike;
   }
-  private requireAdmin(rc: RouteContext): Promise<UserPublic> {
-    return this.auth.requireAdmin(rc);
+  private requireManager(rc: RouteContext): Promise<UserPublic> {
+    return this.auth.requireManager(rc);
   }
 
   listAll(): AgentDefinition[] {
@@ -716,6 +719,10 @@ export class AgentsService extends Service {
       depth++;
     }
     const cfg = { ...(effective.config || {}) } as Record<string, unknown>;
+    // Inject visible skills / memories / MCP catalog for the acting user into the prompt.
+    const runtimeCtx = this.buildRuntimeContext(input.userId);
+    const runtimeInput: AgentRunInput = runtimeCtx.text ? { ...input, prompt: `${input.prompt}\n\n${runtimeCtx.text}` } : input;
+    if (runtimeCtx.mcp.length) cfg._mcpServers = runtimeCtx.mcp;
     const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
     if (providerId) {
       const modelOverride = typeof cfg.llmModel === "string" ? cfg.llmModel.trim() : "";
@@ -748,12 +755,81 @@ export class AgentsService extends Service {
           return fail(`准备 Prime Agent 模型配置失败：${String((e as Error)?.message || e)}`);
         }
       }
-      const runInput = this.withUserInstruction(input, cfg, adapter, customInstruction);
+      const runInput = this.withUserInstruction(runtimeInput, cfg, adapter, customInstruction);
       return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
     }
     const adapter = adapterFor(effective);
-    const runInput = this.withUserInstruction(input, cfg, adapter, customInstruction);
+    const runInput = this.withUserInstruction(runtimeInput, cfg, adapter, customInstruction);
     return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
+  }
+
+  private buildRuntimeContext(userId?: string): { text: string; mcp: any[] } {
+    if (!userId) return { text: "", mcp: [] };
+    const db = this.db;
+    let user: any = null;
+    try { user = db.get<any>("SELECT id, role FROM users WHERE id = ?", userId); } catch { return { text: "", mcp: [] }; }
+    if (!user) return { text: "", mcp: [] };
+    const grants = new Map<string, Map<string, number>>();
+    try {
+      for (const r of db.all<any>("SELECT resource_type, resource_id, granted FROM resource_grants WHERE user_id = ?", userId)) {
+        if (!grants.has(String(r.resource_type))) grants.set(String(r.resource_type), new Map());
+        grants.get(String(r.resource_type))!.set(String(r.resource_id), Number(r.granted));
+      }
+    } catch { /* table may not exist yet */ }
+    const visible = (type: string, row: any) => {
+      if (user.role === "superadmin") return true;
+      const scope = row.scope === "system" || row.scope === "admin" ? row.scope : "user";
+      if (scope === "user") return String(row.owner_user_id || "") === userId || grants.get(type)?.get(String(row.id)) === 1;
+      if (Number(row.enabled) === 0) return false;
+      return grants.get(type)?.get(String(row.id)) !== 0;
+    };
+    const parts: string[] = [];
+    try {
+      const skills = db.all<any>("SELECT * FROM skills WHERE enabled = 1 ORDER BY scope ASC, updated_at DESC LIMIT 80").filter((r) => visible("skill", r)).slice(0, 30);
+      if (skills.length) {
+        const lines = skills.map((r) => `- ${r.name}${r.description ? `: ${String(r.description).slice(0, 160)}` : ""} (${r.scope}, ${join(db.dataDir, "skills", String(r.scope), String(r.id), "SKILL.md")})`);
+        parts.push(`[可用技能]\n${lines.join("\n")}`);
+      }
+    } catch { /* ignore */ }
+    try {
+      const mems = db.all<any>("SELECT * FROM memories WHERE enabled = 1 ORDER BY scope ASC, updated_at DESC LIMIT 80").filter((r) => visible("memory", r));
+      if (mems.length) {
+        const lines: string[] = [];
+        let budget = 8000;
+        for (const m of mems) {
+          const text = `${m.title}: ${String(m.content || "").trim()}`;
+          if (!text.trim()) continue;
+          if (text.length > budget) break;
+          lines.push(text.slice(0, 2000));
+          budget -= text.length;
+        }
+        if (lines.length) parts.push(`[记忆]\n${lines.join("\n")}`);
+      }
+    } catch { /* ignore */ }
+    const mcp: any[] = [];
+    try {
+      const servers = db.all<any>("SELECT * FROM mcp_servers WHERE enabled = 1 ORDER BY scope ASC, updated_at DESC LIMIT 50").filter((r) => visible("mcp", r));
+      if (servers.length) {
+        const lines = servers.map((r) => {
+          let tools: any[] = [];
+          try { tools = JSON.parse(r.tools_json || "[]"); } catch { tools = []; }
+          const names = (Array.isArray(tools) ? tools : []).map((t) => t?.name).filter(Boolean).slice(0, 20).join(", ");
+          return `- ${r.name} (${r.transport}${names ? `: ${names}` : ""})`;
+        });
+        parts.push(`[可用 MCP 服务]\n${lines.join("\n")}`);
+        let masterKey: Buffer | null = null;
+        for (const r of servers.slice(0, 10)) {
+          const item: any = { name: r.name, transport: r.transport, command: r.command, url: r.url };
+          try { item.args = JSON.parse(r.args_json || "[]"); } catch { item.args = []; }
+          try {
+            if (r.env_encrypted) { masterKey = masterKey || loadMasterKey(db.dataDir); item.env = JSON.parse(decryptSecret(r.env_encrypted, masterKey)); }
+            if (r.headers_encrypted) { masterKey = masterKey || loadMasterKey(db.dataDir); item.headers = JSON.parse(decryptSecret(r.headers_encrypted, masterKey)); }
+          } catch { /* ignore secret decryption failure */ }
+          mcp.push(item);
+        }
+      }
+    } catch { /* ignore */ }
+    return { text: parts.join("\n\n"), mcp };
   }
 
   /** Resolve the effective Nexus LLM provider/model currently configured for an agent (respecting user overrides and remote proxy targets). */
