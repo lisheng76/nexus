@@ -25,6 +25,10 @@ interface ActiveGroupRun {
   runId: string;
   controller: AbortController;
   ownerUserId: string;
+  triggerMessageId?: string;
+  contextTriggerMessageIds?: string[];
+  steerMessageId?: string | null;
+  steerActor?: UserPublic | null;
 }
 
 type Block =
@@ -172,7 +176,7 @@ export class GroupChatService extends Service {
    * trigger: "auto" runs the group as usual (no @mention → all agents per mode), "mentioned" only runs
    * when the text @mentions a group agent (otherwise the message is only recorded), "never" only records.
    */
-  submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string, options?: { trigger?: "auto" | "mentioned" | "never"; files?: Array<{ path: string; name: string; mime: string; size: number }> }): { message: any; queued: boolean; runId?: string } {
+  submitExternalMessage(groupId: string, contact: { id: string; name: string }, text: string, channelId?: string, options?: { trigger?: "auto" | "mentioned" | "never"; files?: Array<{ path: string; name: string; mime: string; size: number }> }): { message: any; queued: boolean; steered?: boolean; runId?: string } {
     const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", groupId);
     if (!groupRow) throw new HttpError(404, "GROUP_NOT_FOUND", "Group not found");
     // Ensure the channel contact is a group member so it appears in the member list.
@@ -203,17 +207,27 @@ export class GroupChatService extends Service {
       });
     }
     this.db.run(
-      "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'channel_contact', ?, ?, ?, ?, ?)",
-      msgId, groupId, contact.id, contact.name, JSON.stringify(blocks), running ? "queued" : "done", now,
+      "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'channel_contact', ?, ?, ?, 'done', ?)",
+      msgId, groupId, contact.id, contact.name, JSON.stringify(blocks), now,
     );
     this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", now, groupId);
     const message = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
     this.emitGroupEvent(groupId, "message", { message });
     if (recordOnly) return { message, queued: false };
-    if (running) return { message, queued: true };
+    if (running) {
+      const active = this.activeRuns.get(groupId);
+      const owner = this.db.get<any>("SELECT * FROM users WHERE id = ?", ownerUserId);
+      if (active) {
+        active.steerMessageId = msgId;
+        active.steerActor = owner as UserPublic | null;
+        this.emitGroupEvent(groupId, active.runId, "steer", { message });
+        try { active.controller.abort(); } catch { /* ignore */ }
+        return { message, queued: false, steered: true };
+      }
+    }
     const runId = newId("grun");
     const controller = new AbortController();
-    this.activeRuns.set(groupId, { runId, controller, ownerUserId: groupRow.owner_user_id });
+    this.activeRuns.set(groupId, { runId, controller, ownerUserId: groupRow.owner_user_id, triggerMessageId: msgId });
     const owner = this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
     void this.executeGroupBatch(rowToGroup(groupRow), owner, msgId, runId, controller);
     return { message, queued: false, runId };
@@ -457,21 +471,27 @@ export class GroupChatService extends Service {
       if (!blocks.length) throw new HttpError(400, "VALIDATION_ERROR", "content, attachmentIds or contextFiles is required");
       const msgId = newId("gmsg");
       const now = nowIso();
-      const running = this.activeRuns.has(group.id);
+      const activeRun = this.activeRuns.get(group.id) || null;
       this.db.run(
-        "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'user', ?, ?, ?, ?, ?)",
-        msgId, group.id, user.id, user.displayName || user.username, JSON.stringify(blocks), running ? "queued" : "done", now,
+        "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'user', ?, ?, ?, 'done', ?)",
+        msgId, group.id, user.id, user.displayName || user.username, JSON.stringify(blocks), now,
       );
       this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", now, group.id);
       const message = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
       this.emitGroupEvent(group.id, "message", { message });
-      if (running) {
-        rc.sendJson(202, { message, queued: true });
+      if (activeRun) {
+        // Steering: no queue. Abort the current batch and immediately restart it with the new
+        // message merged into the context, so agents reply to both messages together.
+        activeRun.steerMessageId = msgId;
+        activeRun.steerActor = user;
+        this.emitGroupEvent(group.id, activeRun.runId, "steer", { message });
+        try { activeRun.controller.abort(); } catch { /* ignore */ }
+        rc.sendJson(202, { message, queued: false, steered: true });
         return;
       }
       const runId = newId("grun");
       const controller = new AbortController();
-      this.activeRuns.set(group.id, { runId, controller, ownerUserId: group.ownerUserId });
+      this.activeRuns.set(group.id, { runId, controller, ownerUserId: group.ownerUserId, triggerMessageId: msgId });
       void this.executeGroupBatch(group, user, msgId, runId, controller);
       rc.sendJson(201, { message, queued: false, runId });
     });
@@ -607,6 +627,9 @@ export class GroupChatService extends Service {
   sendRealtimeMessage(user: UserPublic, groupId: string, agentId: string, content: string, options: { displayText?: string; agentPrompt?: string } = {}): { message: any; runId: string } {
     const group = this.requireGroupAccess(user, groupId);
     const previous = this.activeRuns.get(group.id);
+    const previousTriggerIds: string[] = previous
+      ? [...(previous.contextTriggerMessageIds || []), ...(previous.triggerMessageId ? [previous.triggerMessageId] : [])]
+      : [];
     if (previous) {
       // Realtime barge-in: abort superseded run; its finally block checks runId before deleting the new slot.
       try { previous.controller.abort(); } catch { /* ignore */ }
@@ -643,9 +666,15 @@ export class GroupChatService extends Service {
     this.emitGroupEvent(group.id, "message", { message });
     const runId = newId("grun");
     const controller = new AbortController();
-    this.activeRuns.set(group.id, { runId, controller, ownerUserId: group.ownerUserId });
+    this.activeRuns.set(group.id, {
+      runId, controller, ownerUserId: group.ownerUserId, triggerMessageId: msgId,
+      contextTriggerMessageIds: previousTriggerIds,
+    });
     // No explicit target: follow the group's configured sequential/parallel mode (and @mentions if present).
-    void this.executeGroupBatch(group, user, msgId, runId, controller, rawAgentId ? { targetAgentIds: [rawAgentId] } : undefined);
+    void this.executeGroupBatch(group, user, msgId, runId, controller, {
+      ...(rawAgentId ? { targetAgentIds: [rawAgentId] } : {}),
+      previousTriggerMessageIds: previousTriggerIds,
+    });
     return { message, runId };
   }
 
@@ -706,7 +735,7 @@ export class GroupChatService extends Service {
     this.emitGroupEvent(groupId, "files_synced", { groupId, runId, files: changed, userIds: synced, copiedTo: copied });
   }
 
-  private async executeGroupBatch(group: any, actor: UserPublic, triggerMessageId: string, runId: string, controller: AbortController, options?: { targetAgentIds?: string[] }): Promise<void> {
+  private async executeGroupBatch(group: any, actor: UserPublic, triggerMessageId: string, runId: string, controller: AbortController, options?: { targetAgentIds?: string[]; previousTriggerMessageIds?: string[] }): Promise<void> {
     try {
       const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", group.id);
       if (!groupRow) return;
@@ -763,6 +792,18 @@ export class GroupChatService extends Service {
         group.id, triggerMessageId,
       );
       const share = Number(groupRow.share_context) !== 0;
+      // When context sharing is off, a steered/realtime follow-up still needs the earlier
+      // unfinished trigger message(s) so the agents answer them together.
+      let previousTriggerPrefix = "";
+      if (!share && options?.previousTriggerMessageIds?.length) {
+        const prevTexts: string[] = [];
+        for (const id of options.previousTriggerMessageIds) {
+          const row = this.db.get<any>("SELECT content_json FROM group_messages WHERE id = ?", id);
+          const text = row ? blocksText(parseBlocks(row.content_json)).trim() : "";
+          if (text) prevTexts.push(text);
+        }
+        if (prevTexts.length) previousTriggerPrefix = `[此前未完成的消息]\n${prevTexts.join("\n\n")}\n\n[最新消息]\n`;
+      }
       // One pre-run snapshot shared by all agents in this run, taken concurrently with agent execution.
       const runSnapshotPromise = this.files.withWorkspaceLock(ownerId, () => this.files.createSnapshot(ownerId, `before group ${runId}`), controller.signal)
         .then((snap) => {
@@ -814,7 +855,7 @@ export class GroupChatService extends Service {
           flushDeltas();
           this.emitGroupEvent(group.id, type, payload);
         };
-        let prompt = promptTrigger + contextSuffix;
+        let prompt = previousTriggerPrefix + promptTrigger + contextSuffix;
         if (share) {
           // Bound the shared history so small-context models (e.g. 32k local models) are not overflowed.
           const maxContextChars = 8000;
@@ -924,18 +965,44 @@ export class GroupChatService extends Service {
       this.emitGroupEvent(group.id, "run_end", { runId, groupId: group.id });
     } finally {
       const active = this.activeRuns.get(group.id);
-      if (active && active.runId === runId) this.activeRuns.delete(group.id);
-      // Trigger the next queued user message, if any.
-      const next = this.db.get<any>("SELECT * FROM group_messages WHERE group_id = ? AND sender_type = 'user' AND status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1", group.id);
-      if (next) {
-        this.db.run("UPDATE group_messages SET status = 'done' WHERE id = ?", next.id);
-        const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", group.id);
-        if (groupRow) {
-          const nextRunId = newId("grun");
-          const nextCtrl = new AbortController();
-          this.activeRuns.set(group.id, { runId: nextRunId, controller: nextCtrl, ownerUserId: groupRow.owner_user_id });
-          const actorRow = this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
-          if (actorRow) void this.executeGroupBatch(rowToGroup(groupRow), actorRow as any, String(next.id), nextRunId, nextCtrl);
+      if (active && active.runId === runId) {
+        const steerMessageId = active.steerMessageId || null;
+        const steerActor = active.steerActor || null;
+        const contextTriggerMessageIds = active.contextTriggerMessageIds || [];
+        this.activeRuns.delete(group.id);
+        if (steerMessageId) {
+          // Steering: start the replacement batch immediately with the new message, carrying the
+          // earlier unfinished trigger(s) as combined context.
+          const steerRow = this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", steerMessageId);
+          const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", group.id);
+          if (steerRow && groupRow) {
+            this.db.run("UPDATE group_messages SET status = 'done' WHERE id = ?", steerMessageId);
+            const actorRow = steerActor || this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
+            if (actorRow) {
+              const prevIds = [...contextTriggerMessageIds, triggerMessageId];
+              const nextRunId = newId("grun");
+              const nextCtrl = new AbortController();
+              this.activeRuns.set(group.id, {
+                runId: nextRunId, controller: nextCtrl, ownerUserId: groupRow.owner_user_id,
+                triggerMessageId: steerMessageId, contextTriggerMessageIds: prevIds,
+              });
+              void this.executeGroupBatch(rowToGroup(groupRow), actorRow as any, steerMessageId, nextRunId, nextCtrl, { previousTriggerMessageIds: prevIds });
+            }
+          }
+          return;
+        }
+        // Legacy queued user messages (from older versions) are drained when the run finishes.
+        const next = this.db.get<any>("SELECT * FROM group_messages WHERE group_id = ? AND sender_type = 'user' AND status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1", group.id);
+        if (next) {
+          this.db.run("UPDATE group_messages SET status = 'done' WHERE id = ?", next.id);
+          const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", group.id);
+          if (groupRow) {
+            const nextRunId = newId("grun");
+            const nextCtrl = new AbortController();
+            this.activeRuns.set(group.id, { runId: nextRunId, controller: nextCtrl, ownerUserId: groupRow.owner_user_id, triggerMessageId: String(next.id) });
+            const actorRow = this.db.get<any>("SELECT * FROM users WHERE id = ?", groupRow.owner_user_id);
+            if (actorRow) void this.executeGroupBatch(rowToGroup(groupRow), actorRow as any, String(next.id), nextRunId, nextCtrl);
+          }
         }
       }
     }

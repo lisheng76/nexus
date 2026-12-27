@@ -654,6 +654,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   rows={1}
                   placeholder={callLocked ? "当前群聊正在实时通话中，请先挂断" : "发送群消息（@ 智能体才会回复，# 文件）"}
+                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "运行中继续发送将直接并入当前回复，不再排队"}
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {
                       if (e.key === "ArrowDown") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index + 1) % suggestionItems.length } : s); return; }

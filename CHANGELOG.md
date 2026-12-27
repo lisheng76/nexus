@@ -2,6 +2,16 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.59] - 2026-12-27
+
+### Changed
+- Single chat and group chat now steer a running agent instead of queueing new messages: sending while a run is active aborts the current run and immediately restarts with the new message merged into the context, so the agent answers both together. This applies to all agent adapters (ignoring legacy `steer: false`) and to external group messages.
+- Group chat keeps the earlier unfinished message in the prompt when shared context is disabled, and superseded realtime/steered runs no longer drain legacy queues or race with the replacement run.
+- Realtime calls keep interrupting the active turn and starting a separate new turn for each utterance (no stream-appending of messages within the same turn).
+
+### Added
+- Integration test `tests/phase29.integration.test.mjs` for single-chat and group-chat steering with combined context.
+
 ## [1.7.58] - 2026-12-27
 
 ### Fixed
@@ -712,6 +722,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.59]: https://github.com/lisheng76/nexus/releases/tag/v1.7.59
 [1.7.58]: https://github.com/lisheng76/nexus/releases/tag/v1.7.58
 [1.7.57]: https://github.com/lisheng76/nexus/releases/tag/v1.7.57
 [1.7.56]: https://github.com/lisheng76/nexus/releases/tag/v1.7.56

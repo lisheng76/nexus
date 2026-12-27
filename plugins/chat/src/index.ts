@@ -18,7 +18,6 @@ import type { FilesService } from "@nexus/plugin-files";
 import { mimeFor, normalizeRelPath } from "@nexus/plugin-files";
 import type { AgentsService } from "@nexus/plugin-agents";
 import type { AgentHistoryMessage, AgentStreamEvent } from "@nexus/plugin-agents/adapters";
-import { adapterSupportsSteer } from "@nexus/plugin-agents/adapters";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -479,12 +478,10 @@ export class ChatService extends Service {
       const msgId = newId("msg");
       const now = nowIso();
       const activeRun = this.activeRuns.get(session.id) || null;
-      const queued = !!activeRun && !adapterSupportsSteer(agent);
-      const steered = !!activeRun && adapterSupportsSteer(agent);
       this.db.transaction(() => {
         this.db.run(
-          "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, created_at) VALUES (?, ?, ?, 'user', ?, ?, ?, ?)",
-          msgId, session.id, user.id, JSON.stringify(blocks), queued ? "queued" : "sent", session.agentId, now,
+          "INSERT INTO chat_messages (id, session_id, user_id, role, content_json, status, agent_id, created_at) VALUES (?, ?, ?, 'user', ?, 'sent', ?, ?)",
+          msgId, session.id, user.id, JSON.stringify(blocks), session.agentId, now,
         );
         for (const b of blocks) {
           if (b.type === "file") this.db.run("UPDATE chat_attachments SET message_id = ? WHERE id = ?", msgId, b.id);
@@ -499,12 +496,9 @@ export class ChatService extends Service {
         }
       });
       const message = rowToMessage(this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", msgId));
-      if (queued) {
-        this.emitEvent(session.id, activeRun?.runId || "queue", "queued", { message });
-        rc.sendJson(202, { message, queued: true, steered: false });
-        return;
-      }
-      if (steered && activeRun) {
+      if (activeRun) {
+        // Steering: do not queue. Abort the in-flight run and immediately restart it with the
+        // new message included, so the agent replies to the combined context in one response.
         activeRun.steerMessageId = msgId;
         this.emitEvent(session.id, activeRun.runId, "steer", { message });
         try { activeRun.controller.abort(); } catch { /* ignore */ }

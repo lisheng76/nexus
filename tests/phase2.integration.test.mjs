@@ -239,25 +239,30 @@ test("Phase 2: friends, group chat (agents + users + channel webhook), providers
   assert.equal(slowSteer.status, 201);
   assert.equal((await admin.api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["echo", "slow-queue", "slow-steer"] })).status, 200);
 
-  // Queue: non-steer agent queues second message
+  // Steer for all agents: even a config with steer:false no longer queues; the second message
+  // aborts the first run and immediately restarts with both messages in context.
   const qs = (await alice.api("POST", "/api/v1/chat/sessions", { agentId: "slow-queue" })).data.session.id;
   assert.equal((await alice.api("POST", `/api/v1/chat/sessions/${qs}/messages`, { content: "first" })).status, 201);
   await sleep(80);
   const q2 = await alice.api("POST", `/api/v1/chat/sessions/${qs}/messages`, { content: "second" });
   assert.equal(q2.status, 202);
-  assert.equal(q2.data.queued, true);
+  assert.equal(q2.data.queued, false);
+  assert.equal(q2.data.steered, true);
   let qmsg;
   for (let i = 0; i < 80; i++) {
     await sleep(250);
     const d = (await alice.api("GET", `/api/v1/chat/sessions/${qs}`)).data;
     if (!d.running) {
-      const assists = d.messages.filter((m) => m.role === "assistant" && m.status === "done");
-      if (assists.length >= 2) { qmsg = assists; break; }
+      const assists = d.messages.filter((m) => m.role === "assistant");
+      if (assists.some((m) => m.status === "done" && m.content.some((b) => b.type === "text" && b.text.includes("SLOW:second")))) { qmsg = assists; break; }
     }
   }
-  assert.ok(qmsg && qmsg.length >= 2);
-  assert.match(qmsg[0].content.find((b) => b.type === "text").text, /SLOW:first/);
-  assert.match(qmsg[1].content.find((b) => b.type === "text").text, /SLOW:second/);
+  assert.ok(qmsg && qmsg.length >= 1);
+  const qdone = qmsg.find((m) => m.status === "done");
+  const qdoneText = qdone.content.find((b) => b.type === "text").text;
+  assert.match(qdoneText, /SLOW:second/);
+  assert.match(qdoneText, /first/);
+  assert.ok(qmsg.some((m) => m.status === "aborted"));
 
   // Steer: steer-capable agent aborts first run and restarts with the new message
   const ss = (await alice.api("POST", "/api/v1/chat/sessions", { agentId: "slow-steer" })).data.session.id;

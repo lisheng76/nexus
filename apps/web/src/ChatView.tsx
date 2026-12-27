@@ -837,7 +837,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   placeholder={callLocked ? "当前会话正在实时通话中，请先挂断" : "输入消息…（/ 命令，# 文件）"}
-                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "运行中继续发送将进入队列，回复完成后自动发送"}
+                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "运行中继续发送将直接并入当前回复，不再排队"}
                   rows={1}
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {
