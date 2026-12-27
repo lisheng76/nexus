@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.7.53-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.7.54-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -325,6 +325,9 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.7.54 — 2026-12-26
+- 8 号服务器公网地址 `https://82.157.11.229:8098/` 也部署 Let's Encrypt 正式 IP 证书，微信可同时打开 HTTP 与 HTTPS；自动续期脚本同步部署到 8090 和 8098，仅在证书变化时重启对应网关。
 
 ### v1.7.53 — 2026-12-26
 - 公网地址 `https://82.157.11.229:8090/` 改为 Let's Encrypt 正式 IP 证书（SAN `IP:82.157.11.229`），微信内可同时打开 `http://` 与 `https://`；新增 `scripts/renew-public-tls.py` 并通过计划任务 `NexusTlsRenew` 每日自动续期/部署/重启网关。

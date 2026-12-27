@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.54] - 2026-12-26
+
+### Added
+- Server 8 public endpoint `https://82.157.11.229:8098/` now also uses the trusted Let's Encrypt IP certificate (SAN `IP:82.157.11.229`), so both HTTP and HTTPS open in WeChat/browsers. `scripts/renew-public-tls.py` now deploys renewed certificates to both the local gateway (8090) and server 8 (8098), normalizes server 8's gateway loop to one instance, and restarts it only when the certificate changed.
+
 ## [1.7.53] - 2026-12-26
 
 ### Added
@@ -683,6 +688,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.54]: https://github.com/lisheng76/nexus/releases/tag/v1.7.54
 [1.7.53]: https://github.com/lisheng76/nexus/releases/tag/v1.7.53
 [1.7.52]: https://github.com/lisheng76/nexus/releases/tag/v1.7.52
 [1.7.51]: https://github.com/lisheng76/nexus/releases/tag/v1.7.51

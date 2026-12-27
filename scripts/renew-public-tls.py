@@ -20,6 +20,11 @@ import paramiko
 
 HOST = "10.144.144.1"
 USER = "ubuntu"
+HOST8 = "10.144.144.8"
+USER8 = "qctech"
+TLS8_DIR = "/home/qctech/nexus/data/tls"
+CERT8_REMOTE = f"{TLS8_DIR}/le-fullchain.pem"
+KEY8_REMOTE = f"{TLS8_DIR}/le-privkey.pem"
 REMOTE_HOME = "/home/ubuntu"
 LE_DIR = f"{REMOTE_HOME}/letsencrypt"
 CERT_REMOTE = f"{LE_DIR}/config/live/82.157.11.229/fullchain.pem"
@@ -62,6 +67,55 @@ def restart_gateway(root: Path, log_fn) -> bool:
             pass
     log_fn("gateway restart health check timed out")
     return False
+
+
+def deploy_server8(key_path: Path, cert_bytes: bytes, key_bytes: bytes, log_fn) -> bool:
+    """Keep server 8's public HTTPS endpoint (https://82.157.11.229:8098) on the same trusted cert."""
+    try:
+        c = paramiko.SSHClient()
+        c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        c.connect(HOST8, 22, username=USER8, key_filename=str(key_path), look_for_keys=False, allow_agent=False, timeout=20)
+    except Exception as e:
+        log_fn(f"server 8 SSH connect failed: {e!r}")
+        return False
+    try:
+        sftp = c.open_sftp()
+        try:
+            old_cert = sftp.open(CERT8_REMOTE, "r").read()
+        except Exception:
+            old_cert = b""
+        try:
+            old_key = sftp.open(KEY8_REMOTE, "r").read()
+        except Exception:
+            old_key = b""
+        if old_cert == cert_bytes and old_key == key_bytes:
+            log_fn("server 8 certificate unchanged")
+            return True
+        c.exec_command(f"mkdir -p {TLS8_DIR} && chmod 755 {TLS8_DIR}", timeout=15)[1].read()
+        sftp.putfo(io.BytesIO(cert_bytes), f"{TLS8_DIR}/.le-fullchain.tmp")
+        sftp.putfo(io.BytesIO(key_bytes), f"{TLS8_DIR}/.le-privkey.tmp")
+        sftp.rename(f"{TLS8_DIR}/.le-fullchain.tmp", CERT8_REMOTE)
+        sftp.rename(f"{TLS8_DIR}/.le-privkey.tmp", KEY8_REMOTE)
+        sftp.chmod(KEY8_REMOTE, 0o600)
+        sftp.close()
+        log_fn("deployed renewed certificate to server 8")
+        # Normalize to a single gateway loop, then restart so the new certificate is loaded.
+        c.exec_command("pkill -f 'run-gateway[.]sh' || true; pkill -f 'apps/gateway/src/main[.]ts' || true; sleep 3", timeout=30)[1].read()
+        c.exec_command("cd /home/qctech/nexus && nohup bash run-gateway.sh >/tmp/nexus-loop.out 2>&1 < /dev/null & echo started", timeout=20)[1].read()
+        for _ in range(20):
+            si, so, se = c.exec_command("curl -sS -m 3 http://127.0.0.1:8091/api/v1/health 2>/dev/null || true", timeout=10)
+            out = so.read().decode("utf-8", "replace")
+            if '"ok":true' in out:
+                log_fn("server 8 gateway restarted with renewed certificate")
+                return True
+            time.sleep(2)
+        log_fn("server 8 gateway health check timed out")
+        return False
+    except Exception as e:
+        log_fn(f"server 8 certificate deploy failed: {e!r}")
+        return False
+    finally:
+        c.close()
 
 
 def main() -> int:
@@ -122,20 +176,23 @@ def main() -> int:
     key_path_local = tls_dir / "le-privkey.pem"
     old_cert = cert_path.read_bytes() if cert_path.exists() else b""
     old_key = key_path_local.read_bytes() if key_path_local.exists() else b""
-    if cert_bytes == old_cert and key_bytes == old_key:
-        log_fn("certificate unchanged")
-        return 0
-
-    tmp_cert = tls_dir / ".le-fullchain.pem.tmp"
-    tmp_key = tls_dir / ".le-privkey.pem.tmp"
-    tmp_cert.write_bytes(cert_bytes)
-    tmp_key.write_bytes(key_bytes)
-    os.replace(tmp_cert, cert_path)
-    os.replace(tmp_key, key_path_local)
-    log_fn(f"deployed renewed certificate ({len(cert_bytes)} bytes)")
-    if args.no_restart:
-        return 0
-    return 0 if restart_gateway(root, log_fn) else 1
+    ok = True
+    if cert_bytes != old_cert or key_bytes != old_key:
+        tmp_cert = tls_dir / ".le-fullchain.pem.tmp"
+        tmp_key = tls_dir / ".le-privkey.pem.tmp"
+        tmp_cert.write_bytes(cert_bytes)
+        tmp_key.write_bytes(key_bytes)
+        os.replace(tmp_cert, cert_path)
+        os.replace(tmp_key, key_path_local)
+        log_fn(f"deployed renewed certificate locally ({len(cert_bytes)} bytes)")
+        if not args.no_restart:
+            ok = restart_gateway(root, log_fn) and ok
+    else:
+        log_fn("local certificate unchanged")
+    # Always keep server 8 in sync (covers initial deploy or manual cert repair as well as renewals).
+    if not deploy_server8(key_path, cert_bytes, key_bytes, log_fn):
+        ok = False
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
