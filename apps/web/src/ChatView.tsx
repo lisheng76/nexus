@@ -138,7 +138,6 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [rollbacks, setRollbacks] = useState<any[]>([]);
-  const [showArchived, setShowArchived] = useState(false);
   const [sessionMenu, setSessionMenu] = useState<{ session: ChatSession; left: number; top: number } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ChatSession | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -536,15 +535,6 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
     } catch (e) { setError(errMessage(e)); }
   }
 
-  function toggleArchivedView() {
-    const next = !showArchived;
-    setShowArchived(next);
-    if (!next) {
-      const current = sessions.find((s) => s.id === selectedId);
-      if (current?.archived) setSelectedId("");
-    }
-  }
-
   useEffect(() => {
     if (!sessionMenu) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -710,8 +700,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
   }
 
   const latestRollback = rollbacks.find((r) => !r.revertedAt);
-  const archivedCount = sessions.filter((s) => s.archived).length;
-  const visibleSessions = sessions.filter((s) => (showArchived ? !!s.archived : !s.archived));
+  const visibleSessions = [...sessions].sort((a, b) => Number(!!a.archived) - Number(!!b.archived));
 
   return (
     <div className="chat-layout">
@@ -729,12 +718,6 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
             title={selectedId ? "切换当前对话智能体（保留原上下文）" : "选择智能体"}
           />
           <button className="primary" type="button" onClick={newSession}>新会话</button>
-          <button
-            className={`small-btn${showArchived ? " active" : ""}`}
-            type="button"
-            onClick={toggleArchivedView}
-            title={showArchived ? "返回会话列表" : "查看已归档会话"}
-          >{showArchived ? "返回" : `已归档${archivedCount ? ` ${archivedCount}` : ""}`}</button>
         </div>
         <div className="chat-session-list">
           {visibleSessions.map((s) => (
@@ -752,7 +735,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
               <button type="button" className="chat-session-more" title="会话操作" aria-label="会话操作" onClick={(e) => openSessionMenu(e, s)}>⋯</button>
             </div>
           ))}
-          {!visibleSessions.length && <p className="muted small pad">{showArchived ? "没有已归档的会话。" : "还没有会话。选择智能体后点击「新会话」。"}</p>}
+          {!visibleSessions.length && <p className="muted small pad">还没有会话。选择智能体后点击「新会话」。</p>}
         </div>
       </aside>
       <section className="chat-main">
