@@ -3,6 +3,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, randomToken, type HttpServer, type RouteContext } from "@nexus/core";
@@ -24,9 +25,106 @@ interface AuditLike {
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
+const MAX_ZIP_BYTES = 200 * 1024 * 1024;
+const MAX_REMOTE_ARCHIVE_BYTES = 32 * 1024 * 1024;
 const SNAPSHOT_SKIP_DIRS = new Set([".git", "node_modules", ".nexus", ".codebuddy", "__pycache__", ".venv", "venv"]);
 const ENV_DIR_RE = /^\.?venv([-_.].*)?$/i;
 const IS_WINDOWS = process.platform === "win32";
+
+let CRC32_TABLE: Uint32Array | null = null;
+function crc32(buf: Buffer): number {
+  if (!CRC32_TABLE) {
+    CRC32_TABLE = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      CRC32_TABLE[i] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function createZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const now = new Date();
+  const dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
+  const dosDate = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = entry.name.replace(/\\/g, "/");
+    const nameBuf = Buffer.from(name, "utf8");
+    const data = entry.data;
+    const crc = crc32(data);
+    let method = 8;
+    let comp = deflateRawSync(data);
+    if (comp.length >= data.length) { method = 0; comp = data; }
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(dosTime, 10);
+    local.writeUInt16LE(dosDate, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(comp.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, nameBuf, comp);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(dosTime, 12);
+    central.writeUInt16LE(dosDate, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(comp.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBuf);
+    offset += local.length + nameBuf.length + comp.length;
+  }
+  const centralSize = centralParts.reduce((n, b) => n + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, ...centralParts, eocd]);
+}
+
+async function collectDirZipEntries(dirAbs: string, rootName: string, out: Array<{ name: string; data: Buffer }>, state: { bytes: number; count: number }): Promise<void> {
+  const items = await readdir(dirAbs, { withFileTypes: true });
+  for (const ent of items) {
+    if (ent.isSymbolicLink()) continue;
+    const abs = join(dirAbs, ent.name);
+    const name = `${rootName}/${ent.name}`;
+    if (ent.isDirectory()) {
+      await collectDirZipEntries(abs, name, out, state);
+    } else if (ent.isFile()) {
+      if (++state.count > 50000) throw new HttpError(413, "ARCHIVE_TOO_LARGE", "Folder has too many files");
+      const info = await stat(abs);
+      state.bytes += info.size;
+      if (state.bytes > MAX_ZIP_BYTES) throw new HttpError(413, "ARCHIVE_TOO_LARGE", "Folder exceeds 200MB archive limit");
+      out.push({ name, data: await readFile(abs) });
+    }
+  }
+}
 
 async function readLargeJson(req: any, limit = 45 * 1024 * 1024): Promise<any> {
   const chunks: Buffer[] = [];
@@ -152,6 +250,12 @@ export class FilesService extends Service {
         "x-content-type-options": "nosniff",
       });
       createReadStream(abs).pipe(rc.res);
+    });
+    http.get("/api/v1/files/download", async (rc) => {
+      const user = await this.requireUser(rc);
+      const rel = normalizeRelPath(rc.query.get("path") || "", { allowEmpty: false });
+      const abs = await this.resolveSafe(user.id, rel);
+      await this.sendPathDownload(rc, abs, basename(rel) || "workspace");
     });
     http.post("/api/v1/files/write", async (rc) => {
       const user = await this.requireUser(rc);
@@ -294,6 +398,13 @@ export class FilesService extends Service {
       createReadStream(target).pipe(rc.res);
     });
 
+    http.get("/api/v1/fs/download", async (rc) => {
+      const user = await this.requireManager(rc);
+      const target = this.assertHostPath(user, String(rc.query.get("path") || ""), true);
+      this.auditHost(user, "fs.download", target, {});
+      await this.sendPathDownload(rc, target, basename(target) || "download");
+    });
+
     http.post("/api/v1/fs/write", async (rc) => {
       const user = await this.requireManager(rc);
       const body = await rc.readJson();
@@ -370,6 +481,35 @@ export class FilesService extends Service {
   }
   private async requireUser(rc: RouteContext): Promise<UserPublic> {
     return await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+  }
+
+  private async sendPathDownload(rc: RouteContext, abs: string, displayName: string): Promise<void> {
+    const st = await stat(abs).catch(() => null);
+    if (!st) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+    if (st.isDirectory()) {
+      const entries: Array<{ name: string; data: Buffer }> = [];
+      const folderName = displayName || "folder";
+      await collectDirZipEntries(abs, folderName, entries, { bytes: 0, count: 0 });
+      const zip = createZipBuffer(entries);
+      rc.res.writeHead(200, {
+        "content-type": "application/zip",
+        "content-length": zip.length,
+        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(folderName)}.zip`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      rc.res.end(zip);
+      return;
+    }
+    if (!st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
+    rc.res.writeHead(200, {
+      "content-type": mimeFor(abs),
+      "content-length": st.size,
+      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(displayName || basename(abs))}`,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    createReadStream(abs).pipe(rc.res);
   }
 
   private workspaceLocks = new Map<string, Promise<void>>();
@@ -687,6 +827,25 @@ export class FilesService extends Service {
     if (st.size > 8 * 1024 * 1024) throw new HttpError(413, "FILE_TOO_LARGE", "Remote file exceeds 8MB");
     const data = await readFile(abs);
     return { path: abs, size: st.size, mime: mimeFor(abs), dataBase64: data.toString("base64") };
+  }
+  async hostArchiveBase64ForPeer(target: string) {
+    const abs = resolve(String(target || ""));
+    const st = await stat(abs).catch(() => null);
+    if (!st) throw new HttpError(404, "PATH_NOT_FOUND", "Path not found");
+    if (st.isDirectory()) {
+      const folderName = basename(abs) || "folder";
+      const entries: Array<{ name: string; data: Buffer }> = [];
+      await collectDirZipEntries(abs, folderName, entries, { bytes: 0, count: 0 });
+      const zip = createZipBuffer(entries);
+      if (zip.length > MAX_REMOTE_ARCHIVE_BYTES) throw new HttpError(413, "ARCHIVE_TOO_LARGE", "Remote archive exceeds 32MB");
+      return { path: abs, name: `${folderName}.zip`, mime: "application/zip", size: zip.length, dataBase64: zip.toString("base64") };
+    }
+    if (st.isFile()) {
+      if (st.size > MAX_REMOTE_ARCHIVE_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "Remote file exceeds 32MB");
+      const data = await readFile(abs);
+      return { path: abs, name: basename(abs), mime: mimeFor(abs), size: data.length, dataBase64: data.toString("base64") };
+    }
+    throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
   }
   async hostWriteForPeer(target: string, content: string) {
     const abs = resolve(target);

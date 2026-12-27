@@ -144,4 +144,31 @@ test("Phase 29: appended messages during running chat/group tasks complete both 
   assert.match(await anon.text(), /Shared Page/);
   assert.equal((await admin.api("DELETE", `/api/v1/files/share?path=${encodeURIComponent(webPath)}`)).status, 200);
   assert.equal((await fetch(base + shared.data.shareUrl)).status, 404);
+
+  // Download: file and folder (zip archive) for workspace and local host files
+  assert.equal((await admin.api("POST", "/api/v1/files/write", { path: "dl-folder/a.txt", content: "hello zip" })).status, 200);
+  const noAuthDl = await fetch(`${base}/api/v1/files/download?path=${encodeURIComponent("dl-folder/a.txt")}`);
+  assert.equal(noAuthDl.status, 401);
+  const cookieHeader = await (async () => {
+    const res = await fetch(`${base}/api/v1/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin12345" }) });
+    return (res.headers.get("set-cookie") || "").split(";")[0];
+  })();
+  const dlFile = await fetch(`${base}/api/v1/files/download?path=${encodeURIComponent("dl-folder/a.txt")}`, { headers: { cookie: cookieHeader } });
+  assert.equal(dlFile.status, 200);
+  assert.equal(await dlFile.text(), "hello zip");
+  const dlZip = await fetch(`${base}/api/v1/files/download?path=${encodeURIComponent("dl-folder")}`, { headers: { cookie: cookieHeader } });
+  assert.equal(dlZip.status, 200);
+  assert.match(dlZip.headers.get("content-type") || "", /application\/zip/);
+  const zipBuf = Buffer.from(await dlZip.arrayBuffer());
+  assert.equal(zipBuf[0], 0x50);
+  assert.equal(zipBuf[1], 0x4b);
+  const hostFolder = join(dataDir, "ziphost");
+  assert.equal((await admin.api("POST", "/api/v1/fs/mkdir", { path: hostFolder })).status, 200);
+  assert.equal((await admin.api("POST", "/api/v1/fs/write", { path: join(hostFolder, "h.txt"), content: "host zip" })).status, 200);
+  const hostZip = await fetch(`${base}/api/v1/fs/download?path=${encodeURIComponent(hostFolder)}`, { headers: { cookie: cookieHeader } });
+  assert.equal(hostZip.status, 200);
+  assert.match(hostZip.headers.get("content-type") || "", /application\/zip/);
+  const hostZipBuf = Buffer.from(await hostZip.arrayBuffer());
+  assert.equal(hostZipBuf[0], 0x50);
+  assert.equal(hostZipBuf[1], 0x4b);
 });

@@ -145,6 +145,25 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
     } catch (e) { setErr(errMessage(e)); }
   }
 
+  async function downloadEntry(ent: Entry) {
+    setErr(""); setMsg("");
+    try {
+      const res = await api<{ name: string; mime: string; dataBase64: string }>(apiBase(`archive?path=${encodeURIComponent(ent.path)}`));
+      const bin = atob(res.dataBase64 || "");
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: res.mime || "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.name || ent.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) { setErr(errMessage(e)); }
+  }
+
   async function rename(ent: Entry) {
     const name = prompt("新名称", ent.name);
     if (!name || !name.trim() || name.trim() === ent.name) return;
@@ -157,6 +176,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
   }
 
   const rawUrl = selected && mode === "local" ? apiBase(`raw?path=${encodeURIComponent(selected)}`) : "";
+  const selectedEntry = selected ? entries.find((e) => e.path === selected) || null : null;
 
   return (
     <div className="stack host-files-page">
@@ -184,7 +204,13 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
                 <td><button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button></td>
                 <td className="muted">{ent.type === "dir" ? "目录" : fmtSize(ent.size)}</td>
                 <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
-                <td><button className="small-btn" type="button" onClick={() => void rename(ent)}>重命名</button> <button className="danger small-btn" type="button" onClick={() => void remove(ent)}>删除</button></td>
+                <td className="files-row-actions">
+                  {mode === "local"
+                    ? <a className="button-link small-link-btn" href={`${apiBase("download")}?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"}>下载</a>
+                    : <button className="small-btn" type="button" onClick={() => void downloadEntry(ent)} title={ent.type === "dir" ? "打包下载" : "下载"}>下载</button>}{" "}
+                  <button className="small-btn" type="button" onClick={() => void rename(ent)}>重命名</button>{" "}
+                  <button className="danger small-btn" type="button" onClick={() => void remove(ent)}>删除</button>
+                </td>
               </tr>
             ))}
             {!entries.length && <tr><td colSpan={4} className="muted">空目录</td></tr>}
@@ -196,7 +222,8 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           <div className="card-head">
             <h3>{selected}</h3>
             <div className="actions">
-              {rawUrl && <a className="button-link" href={`${rawUrl}&download=1`}>下载</a>}
+              {mode === "local" && selected && <a className="button-link" href={`${apiBase("download")}?path=${encodeURIComponent(selected)}`}>下载</a>}
+              {mode === "remote" && selectedEntry && <button type="button" onClick={() => void downloadEntry(selectedEntry)}>下载</button>}
               {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
               <button type="button" onClick={() => setFullscreen((v) => !v)}>{fullscreen ? "退出全屏" : "全屏"}</button>
             </div>

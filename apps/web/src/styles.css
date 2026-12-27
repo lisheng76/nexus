@@ -267,6 +267,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .crumbs { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .crumbs button { padding: 3px 6px; font-size: 0.78rem; background: transparent; border: 0; color: var(--accent); }
 .files-table tr.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.files-row-actions { white-space: nowrap; }
+.small-link-btn { padding: 4px 8px; font-size: 0.78rem; }
 .link-btn { background: transparent; border: 0; padding: 0; color: var(--text); text-align: left; }
 .link-btn:hover { color: var(--accent); }
 .button-link { display: inline-block; text-decoration: none; color: var(--text); border: 1px solid var(--border); background: var(--panel2); border-radius: 8px; padding: 7px 12px; font-size: 0.84rem; }

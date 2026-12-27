@@ -54,6 +54,7 @@ interface FilesLike {
   hostListForPeer(path: string): Promise<any>;
   hostReadTextForPeer(path: string): Promise<any>;
   hostReadBase64ForPeer(path: string): Promise<any>;
+  hostArchiveBase64ForPeer(path: string): Promise<any>;
   hostWriteForPeer(path: string, content: string): Promise<any>;
   hostMkdirForPeer(path: string): Promise<any>;
   hostDeleteForPeer(path: string, recursive: boolean): Promise<any>;
@@ -418,6 +419,7 @@ export class FederationService extends Service {
     peerFsProxy("GET", "list", false);
     peerFsProxy("GET", "read", false);
     peerFsProxy("GET", "raw", false);
+    peerFsProxy("GET", "archive", false);
     peerFsProxy("POST", "write", true);
     peerFsProxy("POST", "mkdir", true);
     peerFsProxy("POST", "delete", true);
@@ -593,6 +595,9 @@ export class FederationService extends Service {
     });
     wrap("GET", "/api/v1/peer/fs/raw", async (rc) => {
       rc.sendJson(200, await this.files.hostReadBase64ForPeer(String(rc.query.get("path") || "")));
+    });
+    wrap("GET", "/api/v1/peer/fs/archive", async (rc) => {
+      rc.sendJson(200, await this.files.hostArchiveBase64ForPeer(String(rc.query.get("path") || "")));
     });
     wrap("POST", "/api/v1/peer/fs/write", async (rc, _fromId, body) => {
       rc.sendJson(200, await this.files.hostWriteForPeer(String(body?.path || ""), String(body?.content || "")));
@@ -1070,6 +1075,7 @@ export class FederationService extends Service {
     if (method === "GET" && p === "/api/v1/peer/fs/list") return await this.files.hostListForPeer(String(url.searchParams.get("path") || ""));
     if (method === "GET" && p === "/api/v1/peer/fs/read") return await this.files.hostReadTextForPeer(String(url.searchParams.get("path") || ""));
     if (method === "GET" && p === "/api/v1/peer/fs/raw") return await this.files.hostReadBase64ForPeer(String(url.searchParams.get("path") || ""));
+    if (method === "GET" && p === "/api/v1/peer/fs/archive") return await this.files.hostArchiveBase64ForPeer(String(url.searchParams.get("path") || ""));
     if (method === "POST" && p === "/api/v1/peer/fs/write") return await this.files.hostWriteForPeer(String(body?.path || ""), String(body?.content || ""));
     if (method === "POST" && p === "/api/v1/peer/fs/mkdir") return await this.files.hostMkdirForPeer(String(body?.path || ""));
     if (method === "POST" && p === "/api/v1/peer/fs/delete") return await this.files.hostDeleteForPeer(String(body?.path || ""), !!body?.recursive);

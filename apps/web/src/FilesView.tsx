@@ -178,7 +178,10 @@ function WorkspaceFiles() {
                 <td><button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button></td>
                 <td className="muted">{ent.type === "dir" ? "目录" : fmtSize(ent.size)}</td>
                 <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
-                <td><button type="button" className="danger small-btn" onClick={() => void remove(ent)}>删除</button></td>
+                <td className="files-row-actions">
+                  <a className="button-link small-link-btn" href={`/api/v1/files/download?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"}>下载</a>{" "}
+                  <button type="button" className="danger small-btn" onClick={() => void remove(ent)}>删除</button>
+                </td>
               </tr>
             ))}
             {!entries.length && <tr><td colSpan={4} className="muted">空目录</td></tr>}
@@ -196,7 +199,7 @@ function WorkspaceFiles() {
               <div className="actions">
                 {isWebFile && <button type="button" onClick={() => setPreview((v) => !v)}>{preview ? "返回编辑" : "预览"}</button>}
                 {isWebFile && <button type="button" onClick={() => void shareFile()} disabled={shareBusy}>{shareBusy ? "生成中…" : "分享"}</button>}
-                <a className="button-link" href={`${rawUrl}${rawUrl.includes("?") ? "&" : "?"}download=1`}>下载</a>
+                <a className="button-link" href={`/api/v1/files/download?path=${encodeURIComponent(selected)}`}>下载</a>
                 {isText && <button className="primary" type="button" onClick={() => void save()} disabled={busy || draft === content}>{busy ? "保存中…" : "保存"}</button>}
                 <button type="button" onClick={() => setFullscreen((v) => !v)}>{fullscreen ? "退出全屏" : "全屏"}</button>
               </div>
