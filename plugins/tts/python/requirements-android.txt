@@ -1,6 +1,31 @@
 # Android / Termux: native packages (numpy, scipy, torch, torchaudio,
 # ctranslate2, onnxruntime, cryptography) are installed from the domestic
-# Termux mirror by Nexus; pip only installs packages that work on Android.
+# Termux mirror by Nexus. Asr engine packages (funasr, librosa) are installed
+# separately with --no-deps to avoid pulling Rust/CMake-only dependencies that
+# have no Android wheels; the SenseVoice path uses the pure-Python
+# sentencepiece fallback shipped next to voice_worker.py.
 edge-tts>=6.1.0
 soundfile>=0.12.1
 zhconv>=1.4.3
+tqdm
+requests
+regex
+websockets>=10.4
+omegaconf>=2.0
+hydra-core>=1.3.2
+kaldiio>=2.17.0
+jieba
+jamo
+jaconv
+rapidfuzz>=3.0.0
+torch_complex
+tensorboardX
+oss2
+PyYAML>=5.1.2
+lazy_loader
+msgpack
+pooch
+audioread
+decorator
+joblib
+threadpoolctl

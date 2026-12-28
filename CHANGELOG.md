@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.83] - 2026-12-28
+
+### Fixed
+- Local SenseVoice recognition on Android/Termux: install the FunASR/librosa engines with `--no-deps` plus their Android-compatible runtime dependencies, add a pure-Python SentencePiece fallback (`sentencepiece_fallback.py`) so SenseVoice decodes with the model's `tokens.json`, and stop requesting remote model code during local loading.
+
 ## [1.7.82] - 2026-12-28
 
 ### Fixed
@@ -854,6 +859,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.83]: https://github.com/lisheng76/nexus/releases/tag/v1.7.83
 [1.7.82]: https://github.com/lisheng76/nexus/releases/tag/v1.7.82
 [1.7.81]: https://github.com/lisheng76/nexus/releases/tag/v1.7.81
 [1.7.80]: https://github.com/lisheng76/nexus/releases/tag/v1.7.80

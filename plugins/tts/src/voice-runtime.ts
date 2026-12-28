@@ -528,9 +528,21 @@ export class VoiceRuntime {
         const pipArgs = ["-m", "pip", "install", "--disable-pip-version-check", "--retries", "3", "--timeout", "60"];
         // Default to a domestic PyPI mirror; NEXUS_PIP_INDEX_URL can override it.
         pipArgs.push("-i", process.env.NEXUS_PIP_INDEX_URL || DOMESTIC_PIP_INDEX);
-        pipArgs.push("-r", script);
-        const pip = await runCmd(this.runtimePython, pipArgs, "pip", `正在安装语音识别/合成依赖（${platform}，国内镜像）`, 900000);
+        const pip = await runCmd(this.runtimePython, [...pipArgs, "-r", script], "pip", `正在安装语音识别/合成依赖（${platform}，国内镜像）`, 900000);
         if (pip.code !== 0) throw new Error(pip.out.slice(-1600));
+        if (platform === "android") {
+          // funasr/librosa declare native-only dependencies (sentencepiece, safetensors, numba, ...)
+          // that have no Android wheels. Install the engines themselves without deps; the
+          // Android requirements above and the pure-Python sentencepiece fallback cover runtime.
+          const noDeps = await runCmd(
+            this.runtimePython,
+            [...pipArgs, "--no-deps", "funasr>=1.2.0", "librosa>=0.10.0"],
+            "pip-engines",
+            "正在安装 Android 语音识别引擎（国内镜像）",
+            600000,
+          );
+          if (noDeps.code !== 0) throw new Error(noDeps.out.slice(-1600));
+        }
         writeFileSync(this.depsMarkerPath(), new Date().toISOString());
         job.status = "done"; job.message = "依赖安装完成"; job.finishedAt = new Date().toISOString();
       } catch (e) {

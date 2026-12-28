@@ -8,6 +8,8 @@ import sys
 import traceback
 import wave
 
+from sentencepiece_fallback import install_sentencepiece_fallback
+
 
 def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
@@ -94,8 +96,9 @@ class FasterWhisperEngine:
 
 class SenseVoiceEngine:
     def __init__(self, model_path):
+        install_sentencepiece_fallback()
         from funasr import AutoModel
-        self.model = AutoModel(model=model_path, trust_remote_code=True, disable_update=True, device="cpu")
+        self.model = AutoModel(model=model_path, trust_remote_code=False, disable_update=True, device="cpu")
 
     def warmup(self):
         pass
