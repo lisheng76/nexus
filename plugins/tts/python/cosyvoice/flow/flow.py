@@ -137,7 +137,7 @@ class MaskedDiffWithXvec(torch.nn.Module):
             mask=mask.unsqueeze(1),
             spks=embedding,
             cond=conds,
-            n_timesteps=10,
+            n_timesteps=int(os.environ.get('NEXUS_COSYVOICE_FLOW_STEPS', '10') or 10),
             prompt_len=mel_len1,
             cache=flow_cache
         )
@@ -273,7 +273,7 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
             mask=mask.unsqueeze(1),
             spks=embedding,
             cond=conds,
-            n_timesteps=10,
+            n_timesteps=int(os.environ.get('NEXUS_COSYVOICE_FLOW_STEPS', '10') or 10),
             streaming=streaming
         )
         feat = feat[:, :, mel_len1:]
@@ -406,7 +406,7 @@ class CausalMaskedDiffWithDiT(torch.nn.Module):
             mask=mask.unsqueeze(1),
             spks=embedding,
             cond=conds,
-            n_timesteps=10,
+            n_timesteps=int(os.environ.get('NEXUS_COSYVOICE_FLOW_STEPS', '10') or 10),
             streaming=streaming
         )
         feat = feat[:, :, mel_len1:]

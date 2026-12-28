@@ -64,6 +64,12 @@ class CosyVoice:
                                 '{}/flow.decoder.estimator.fp32.onnx'.format(model_dir),
                                 trt_concurrent,
                                 self.fp16)
+        if not load_trt:
+            try:
+                from cosyvoice.utils.onnx_estimator import maybe_use_onnx_flow_estimator
+                maybe_use_onnx_flow_estimator(self.model, os.path.join(model_dir, 'flow.decoder.estimator.fp32.onnx'))
+            except Exception:
+                pass
         del configs
 
     def list_available_spks(self):
@@ -176,6 +182,12 @@ class CosyVoice2(CosyVoice):
                                 '{}/flow.decoder.estimator.fp32.onnx'.format(model_dir),
                                 trt_concurrent,
                                 self.fp16)
+        if not load_trt:
+            try:
+                from cosyvoice.utils.onnx_estimator import maybe_use_onnx_flow_estimator
+                maybe_use_onnx_flow_estimator(self.model, os.path.join(model_dir, 'flow.decoder.estimator.fp32.onnx'))
+            except Exception:
+                pass
         del configs
 
     def inference_instruct2(self, tts_text, instruct_text, prompt_wav, zero_shot_spk_id='', stream=False, speed=1.0, text_frontend=True):

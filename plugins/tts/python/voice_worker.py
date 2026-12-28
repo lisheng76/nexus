@@ -132,6 +132,12 @@ COSYVOICE_PROMPTS = {
 
 class CosyVoiceEngine:
     def __init__(self, model_path):
+        os.environ.setdefault("NEXUS_COSYVOICE_FLOW_STEPS", "5")
+        try:
+            import torch
+            torch.set_num_threads(max(1, min(4, os.cpu_count() or 4)))
+        except Exception:
+            pass
         repo_dir = os.environ.get("NEXUS_COSYVOICE_DIR", "")
         if repo_dir:
             sys.path.insert(0, repo_dir)
