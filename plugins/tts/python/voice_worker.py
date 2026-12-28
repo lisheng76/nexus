@@ -37,7 +37,8 @@ def to_simplified(text):
             return value
 
 
-def write_wav_from_tensor(tensor, path):
+def write_wav_from_tensor(tensor, path, sample_rate=22050):
+    sample_rate = int(sample_rate or 22050)
     try:
         import soundfile as sf
         import numpy as np
@@ -45,7 +46,7 @@ def write_wav_from_tensor(tensor, path):
         if hasattr(arr, "detach"):
             arr = arr.detach().cpu().numpy()
         arr = np.asarray(arr, dtype="float32").reshape(-1)
-        sf.write(path, arr, 22050)
+        sf.write(path, arr, sample_rate)
         return
     except Exception:
         pass
@@ -59,7 +60,7 @@ def write_wav_from_tensor(tensor, path):
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
-        w.setframerate(22050)
+        w.setframerate(sample_rate)
         w.writeframes(pcm.tobytes())
 
 
@@ -119,6 +120,16 @@ class SenseVoiceEngine:
         raise RuntimeError("SenseVoice does not support speech synthesis")
 
 
+COSYVOICE_PROMPTS = {
+    "中文女": ("zh_female.wav", "希望你以后能够做的比我还好呦。"),
+    "中文男": ("zh_male.wav", "希望你以后能够做的比我还好呦。"),
+    "英文女": ("en_female.wav", "I hope you can do even better than me in the future."),
+    "英文男": ("en_male.wav", "I hope you can do even better than me in the future."),
+    "日语男": ("ja_male.wav", "これからも、私よりもっと上手になってください。"),
+    "粤语女": ("yue_female.wav", "希望你以後做得比我仲好。"),
+}
+
+
 class CosyVoiceEngine:
     def __init__(self, model_path):
         repo_dir = os.environ.get("NEXUS_COSYVOICE_DIR", "")
@@ -127,27 +138,17 @@ class CosyVoiceEngine:
             third_party = os.path.join(repo_dir, "third_party", "Matcha-TTS")
             if os.path.isdir(third_party):
                 sys.path.insert(0, third_party)
-        self.model = None
-        last_err = None
-        for cls_name in ("CosyVoice2", "CosyVoice"):
-            try:
-                mod = __import__("cosyvoice.cli.cosyvoice", fromlist=[cls_name])
-                cls = getattr(mod, cls_name)
-                if cls_name == "CosyVoice2":
-                    try:
-                        self.model = cls(model_path, load_jit=False, load_trt=False, fp16=False)
-                    except TypeError:
-                        self.model = cls(model_path)
-                else:
-                    self.model = cls(model_path)
-                break
-            except Exception as e:
-                last_err = e
-        if self.model is None:
-            raise RuntimeError(
-                "CosyVoice Python 环境不可用：请安装 CosyVoice 依赖并设置 NEXUS_COSYVOICE_DIR；"
-                + str(last_err)
-            )
+        try:
+            from cosyvoice.cli.cosyvoice import AutoModel
+        except Exception as e:
+            raise RuntimeError("CosyVoice Python 环境不可用：" + str(e))
+        try:
+            self.model = AutoModel(model_dir=model_path, load_trt=False, load_vllm=False, fp16=False)
+        except TypeError:
+            self.model = AutoModel(model_dir=model_path)
+        self.sample_rate = int(getattr(self.model, "sample_rate", 24000) or 24000)
+        self.prepared_voices = set()
+        self.asset_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cosyvoice_assets")
 
     def warmup(self):
         pass
@@ -155,27 +156,41 @@ class CosyVoiceEngine:
     def transcribe(self, audio_path, language=""):
         raise RuntimeError("CosyVoice does not support speech recognition")
 
+    def _voice_prompt(self, voice):
+        name = (voice or "中文女").strip()
+        if name not in COSYVOICE_PROMPTS:
+            name = "中文女"
+        wav_name, prompt_text = COSYVOICE_PROMPTS[name]
+        return name, os.path.join(self.asset_dir, wav_name), prompt_text
+
     def synthesize(self, text, voice, out_path):
-        spk = (voice or "中文女").strip()
-        gen = None
-        if hasattr(self.model, "inference_sft"):
+        name, prompt_wav, prompt_text = self._voice_prompt(voice)
+        spk_id = "nexus_" + name
+        if hasattr(self.model, "add_zero_shot_spk") and spk_id not in self.prepared_voices:
             try:
-                gen = self.model.inference_sft(text, spk, stream=False)
-            except TypeError:
-                gen = self.model.inference_sft(text, spk)
-        elif hasattr(self.model, "inference_zero_shot"):
-            gen = self.model.inference_zero_shot(text, "", "", stream=False)
-        if gen is None:
+                self.model.add_zero_shot_spk(prompt_text, prompt_wav, spk_id)
+                self.prepared_voices.add(spk_id)
+            except Exception:
+                pass
+        if hasattr(self.model, "inference_zero_shot"):
+            if spk_id in self.prepared_voices:
+                gen = self.model.inference_zero_shot(text, "", "", zero_shot_spk_id=spk_id, stream=False)
+            else:
+                gen = self.model.inference_zero_shot(text, prompt_text, prompt_wav, stream=False)
+        elif hasattr(self.model, "inference_sft"):
+            gen = self.model.inference_sft(text, name, stream=False)
+        else:
             raise RuntimeError("CosyVoice model has no supported inference method")
-        wrote = False
+        chunks = []
         for item in gen:
             speech = item.get("tts_speech") if isinstance(item, dict) else None
             if speech is not None:
-                write_wav_from_tensor(speech, out_path)
-                wrote = True
-                break
-        if not wrote:
+                chunks.append(speech)
+        if not chunks:
             raise RuntimeError("CosyVoice produced no audio")
+        import torch
+        speech = torch.cat(chunks, dim=1) if len(chunks) > 1 else chunks[0]
+        write_wav_from_tensor(speech, out_path, self.sample_rate)
 
 
 def build_engine(name, model_path):

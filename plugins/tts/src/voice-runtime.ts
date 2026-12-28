@@ -26,6 +26,7 @@ const ANDROID_PACKAGES = [
   "python-ctranslate2",
   "python-onnxruntime",
   "python-cryptography",
+  "python-pillow",
 ];
 
 const DOMESTIC_PIP_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple";
@@ -321,9 +322,15 @@ export class VoiceRuntime {
       const py = this.runtimePython;
       if (py) {
         const repoDir = (this.getConfig().cosyvoiceRepoDir || process.env.NEXUS_COSYVOICE_DIR || "").trim();
-        const code = "import os,sys,importlib.util as u; d=os.environ.get('NEXUS_COSYVOICE_DIR',''); d and sys.path.insert(0,d); print('1' if u.find_spec('cosyvoice') else '0')";
+        const code = [
+          "import os,sys,importlib.util as u",
+          "for p in (os.environ.get('NEXUS_COSYVOICE_DIR',''), os.environ.get('NEXUS_TTS_PYTHON_DIR','')):",
+          "    if p and p not in sys.path: sys.path.insert(0, p)",
+          "mods=['cosyvoice','torch','onnxruntime','hyperpyyaml','diffusers','conformer','inflect','einops','soundfile','PIL','ruamel.yaml']",
+          "print('1' if all(u.find_spec(m) is not None for m in mods) else '0')",
+        ].join("\n");
         const r = spawnSync(py, ["-c", code], {
-          env: { ...process.env, NEXUS_COSYVOICE_DIR: repoDir, PYTHONIOENCODING: "utf-8" },
+          env: { ...process.env, NEXUS_COSYVOICE_DIR: repoDir, NEXUS_TTS_PYTHON_DIR: this.scriptDir, PYTHONIOENCODING: "utf-8" },
           encoding: "utf8",
           timeout: 8000,
           windowsHide: true,
@@ -560,13 +567,14 @@ export class VoiceRuntime {
           // Android requirements above and the pure-Python sentencepiece fallback cover runtime.
           const noDeps = await runCmd(
             this.runtimePython,
-            [...pipArgs, "--no-deps", "funasr>=1.2.0", "librosa>=0.10.0"],
+            [...pipArgs, "--no-deps", "funasr>=1.2.0", "librosa>=0.10.0", "diffusers==0.29.0"],
             "pip-engines",
-            "正在安装 Android 语音识别引擎（国内镜像）",
+            "正在安装 Android 语音识别/合成引擎（国内镜像）",
             600000,
           );
           if (noDeps.code !== 0) throw new Error(noDeps.out.slice(-1600));
         }
+        this.cosyvoiceProbe = null;
         writeFileSync(this.depsMarkerPath(), new Date().toISOString());
         job.status = "done"; job.message = "依赖安装完成"; job.finishedAt = new Date().toISOString();
       } catch (e) {

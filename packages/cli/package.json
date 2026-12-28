@@ -1,6 +1,6 @@
 {
   "name": "@nexus/cli",
-  "version": "1.7.85",
+  "version": "1.7.86",
   "private": true,
   "type": "module",
   "bin": {
