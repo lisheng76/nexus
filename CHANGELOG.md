@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.85] - 2026-12-28
+
+### Fixed
+- The realtime call voice dropdown now treats the default voice configured in Voice Models as its default option (labelled with that voice) and selects it when the call is using the configured default; picking the default option resolves back to the user's configured default voice.
+
 ## [1.7.84] - 2026-12-28
 
 ### Fixed
@@ -864,6 +869,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.85]: https://github.com/lisheng76/nexus/releases/tag/v1.7.85
 [1.7.84]: https://github.com/lisheng76/nexus/releases/tag/v1.7.84
 [1.7.83]: https://github.com/lisheng76/nexus/releases/tag/v1.7.83
 [1.7.82]: https://github.com/lisheng76/nexus/releases/tag/v1.7.82

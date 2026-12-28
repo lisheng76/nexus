@@ -231,6 +231,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   const [recordingActive, setRecordingActive] = useState(false);
   const [recordingStopped, setRecordingStopped] = useState(false);
   const [voices, setVoices] = useState<Array<{ id: string; label: string; provider: string }>>([]);
+  const [defaultVoice, setDefaultVoice] = useState<{ provider: string; voice: string } | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [initialized, setInitialized] = useState(false);
   const [speakingAgent, setSpeakingAgent] = useState<SpeakingAgent | null>(null);
@@ -1732,6 +1733,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       const voiceCfg = await api<any>("/api/v1/voice/config").catch(() => null);
       const voicesRes = ac.agentId ? await api<{ voices: Array<{ id: string; label: string; provider: string }> }>("/api/v1/tts/voices").catch(() => ({ voices: [] })) : { voices: [] };
       setVoices(voicesRes.voices || []);
+      setDefaultVoice(voiceCfg?.effective?.tts || null);
       if (endedRef.current) return;
       await setupMedia(voiceCfg?.personal?.prefs || {});
       if (endedRef.current) { cleanupMedia(); return; }
@@ -2036,18 +2038,29 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     }
   }
 
+  const defaultVoiceValue = useMemo(() => {
+    if (!defaultVoice?.provider || !defaultVoice?.voice) return "";
+    return `${defaultVoice.provider}::${defaultVoice.voice}`;
+  }, [defaultVoice]);
   const voiceValue = useMemo(() => {
     if (!call) return "";
-    return `${call.voiceProvider}::${call.voiceId}`;
-  }, [call]);
+    if (!call.voiceProvider || !call.voiceId) return "";
+    const current = `${call.voiceProvider}::${call.voiceId}`;
+    // The voice configured in Voice Models is shown/selected as the call's default option.
+    return defaultVoiceValue && current === defaultVoiceValue ? "" : current;
+  }, [call, defaultVoiceValue]);
   const voiceOptions = useMemo(() => {
-    const list: Array<{ value: string; label: string }> = [{ value: "", label: "跟随默认（自动）" }];
+    const defaultMatch = defaultVoice ? voices.find((v) => v.provider === defaultVoice.provider && v.id === defaultVoice.voice) : null;
+    const defaultLabel = defaultVoiceValue
+      ? `默认音色（${defaultMatch?.label || `${defaultVoice?.provider} · ${defaultVoice?.voice}`}）`
+      : "跟随默认（自动）";
+    const list: Array<{ value: string; label: string }> = [{ value: "", label: defaultLabel }];
     for (const v of voices) list.push({ value: `${v.provider}::${v.id}`, label: `${v.provider} · ${v.label}` });
-    if (call && call.voiceProvider && !list.some((o) => o.value === voiceValue)) {
+    if (call && call.voiceProvider && voiceValue && !list.some((o) => o.value === voiceValue)) {
       list.push({ value: voiceValue, label: `${call.voiceProvider} · ${call.voiceId || "默认音色"}` });
     }
     return list;
-  }, [call, voiceValue, voices]);
+  }, [call, defaultVoice, defaultVoiceValue, voiceValue, voices]);
 
   const humanOnly = scope === "group" && !!call && !call.agentId;
   const meetingStatus = participants.filter(p => p.status === "active").length > 1 ? "会议进行中" : "等待其他成员加入";

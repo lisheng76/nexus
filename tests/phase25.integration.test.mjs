@@ -305,6 +305,11 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.equal(sanitizedVoice.data.effective.tts.provider, "edge-tts");
   assert.equal(sanitizedVoice.data.effective.tts.voice, "zh-CN-XiaoxiaoNeural");
   assert.equal(sanitizedVoice.data.personal.prefs.ttsVoice, "");
+  // A valid default voice chosen in Voice Models becomes the effective default used by realtime calls.
+  await admin.api("PUT", "/api/v1/voice/preferences", { ttsProvider: "auto", ttsVoice: "zh-CN-YunxiNeural" });
+  const defaultVoiceCfg = await admin.api("GET", "/api/v1/voice/config");
+  assert.equal(defaultVoiceCfg.data.effective.tts.provider, "edge-tts");
+  assert.equal(defaultVoiceCfg.data.effective.tts.voice, "zh-CN-YunxiNeural");
   // Selecting SenseVoice with an old faster-whisper model id must resolve to the SenseVoice model.
   await admin.api("PUT", "/api/v1/voice/preferences", { sttProvider: "sensevoice", localAsrProvider: "sensevoice", localAsrModel: "faster-whisper-small" });
   const mismatchCfg = await admin.api("GET", "/api/v1/voice/config");
@@ -352,6 +357,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   const callId = started.data.call.id;
   assert.equal(started.data.call.recordingEnabled, true);
   assert.equal(started.data.call.voiceProvider, "personal-tts");
+  assert.equal(started.data.call.voiceId, "alloy");
 
   // Session text input is locked while call is active.
   const locked = await admin.api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "text during call" });

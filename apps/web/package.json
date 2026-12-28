@@ -1,6 +1,6 @@
 {
   "name": "@nexus/web",
-  "version": "1.7.84",
+  "version": "1.7.85",
   "private": true,
   "type": "module",
   "scripts": {
