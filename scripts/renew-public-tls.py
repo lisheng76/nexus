@@ -25,6 +25,12 @@ USER8 = "qctech"
 TLS8_DIR = "/home/qctech/nexus/data/tls"
 CERT8_REMOTE = f"{TLS8_DIR}/le-fullchain.pem"
 KEY8_REMOTE = f"{TLS8_DIR}/le-privkey.pem"
+HOST_MAGIC = "10.144.144.2"
+PORT_MAGIC = 8022
+USER_MAGIC = "ubuntu"
+TLS_MAGIC_DIR = "/data/data/com.termux/files/home/nexus/data/tls"
+CERT_MAGIC_REMOTE = f"{TLS_MAGIC_DIR}/le-fullchain.pem"
+KEY_MAGIC_REMOTE = f"{TLS_MAGIC_DIR}/le-privkey.pem"
 REMOTE_HOME = "/home/ubuntu"
 LE_DIR = f"{REMOTE_HOME}/letsencrypt"
 CERT_REMOTE = f"{LE_DIR}/config/live/82.157.11.229/fullchain.pem"
@@ -118,6 +124,59 @@ def deploy_server8(key_path: Path, cert_bytes: bytes, key_bytes: bytes, log_fn) 
         c.close()
 
 
+def deploy_magic_v5(key_path: Path, cert_bytes: bytes, key_bytes: bytes, log_fn) -> bool:
+    """Keep magic v5's public HTTPS endpoint (https://82.157.11.229:8097) on the same trusted cert."""
+    try:
+        c = paramiko.SSHClient()
+        c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        c.connect(HOST_MAGIC, port=PORT_MAGIC, username=USER_MAGIC, key_filename=str(key_path), look_for_keys=False, allow_agent=False, timeout=20)
+    except Exception as e:
+        log_fn(f"magic v5 SSH connect failed: {e!r}")
+        return False
+    try:
+        sftp = c.open_sftp()
+        try:
+            old_cert = sftp.open(CERT_MAGIC_REMOTE, "r").read()
+        except Exception:
+            old_cert = b""
+        try:
+            old_key = sftp.open(KEY_MAGIC_REMOTE, "r").read()
+        except Exception:
+            old_key = b""
+        if old_cert == cert_bytes and old_key == key_bytes:
+            log_fn("magic v5 certificate unchanged")
+            return True
+        c.exec_command(f"mkdir -p {TLS_MAGIC_DIR} && chmod 700 {TLS_MAGIC_DIR}", timeout=15)[1].read()
+        sftp.putfo(io.BytesIO(cert_bytes), f"{TLS_MAGIC_DIR}/.le-fullchain.tmp")
+        sftp.putfo(io.BytesIO(key_bytes), f"{TLS_MAGIC_DIR}/.le-privkey.tmp")
+        sftp.chmod(f"{TLS_MAGIC_DIR}/.le-fullchain.tmp", 0o644)
+        sftp.chmod(f"{TLS_MAGIC_DIR}/.le-privkey.tmp", 0o600)
+        sftp.rename(f"{TLS_MAGIC_DIR}/.le-fullchain.tmp", CERT_MAGIC_REMOTE)
+        sftp.rename(f"{TLS_MAGIC_DIR}/.le-privkey.tmp", KEY_MAGIC_REMOTE)
+        sftp.chmod(KEY_MAGIC_REMOTE, 0o600)
+        sftp.close()
+        log_fn("deployed renewed certificate to magic v5")
+        c.exec_command(
+            "export PATH=/data/data/com.termux/files/usr/bin:$PATH; "
+            "SVDIR=/data/data/com.termux/files/usr/var/service sv restart nexus",
+            timeout=30,
+        )[1].read()
+        for _ in range(20):
+            si, so, se = c.exec_command("curl -sS -m 3 http://127.0.0.1:8091/api/v1/health 2>/dev/null || true", timeout=10)
+            out = so.read().decode("utf-8", "replace")
+            if '"ok":true' in out:
+                log_fn("magic v5 gateway restarted with renewed certificate")
+                return True
+            time.sleep(2)
+        log_fn("magic v5 gateway health check timed out")
+        return False
+    except Exception as e:
+        log_fn(f"magic v5 certificate deploy failed: {e!r}")
+        return False
+    finally:
+        c.close()
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser()
@@ -189,8 +248,10 @@ def main() -> int:
             ok = restart_gateway(root, log_fn) and ok
     else:
         log_fn("local certificate unchanged")
-    # Always keep server 8 in sync (covers initial deploy or manual cert repair as well as renewals).
+    # Always keep server 8 and magic v5 in sync (covers initial deploy or manual cert repair as well as renewals).
     if not deploy_server8(key_path, cert_bytes, key_bytes, log_fn):
+        ok = False
+    if not deploy_magic_v5(key_path, cert_bytes, key_bytes, log_fn):
         ok = False
     return 0 if ok else 1
 
