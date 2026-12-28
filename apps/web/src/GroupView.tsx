@@ -318,8 +318,18 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
 
   const isOwner = !!detail && (detail.group.ownerUserId === currentUserId || isAdmin);
   const memberKeys = new Set((detail?.members || []).map((m) => `${m.type}:${m.id}`));
+  // Keep local agents first and federation-device agents grouped by device in group chat too.
+  const groupedAgents = useMemo(() => {
+    const local = agents.filter((a) => !a.deviceName);
+    const remote = agents
+      .filter((a) => !!a.deviceName)
+      .map((a, index) => ({ a, index }))
+      .sort((x, y) => String(x.a.deviceName || "").localeCompare(String(y.a.deviceName || "")) || x.index - y.index)
+      .map(({ a }) => a);
+    return [...local, ...remote];
+  }, [agents]);
   const addOptions = addMember.type === "agent"
-    ? agents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: agentLabel(a.id, a.name), group: a.deviceName ? `设备：${a.deviceName}` : "本机" }))
+    ? groupedAgents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: agentLabel(a.id, a.name), group: a.deviceName ? `设备：${a.deviceName}` : "本机" }))
     : addMember.type === "user"
       ? friends.filter((u) => !memberKeys.has(`user:${u.id}`)).map((u) => ({ id: u.id, label: `${u.displayName} (@${u.username})` }))
       : contacts.filter((c) => !memberKeys.has(`channel_contact:${c.id}`)).map((c) => ({ id: c.id, label: `${c.displayName} (${c.channel})` }));
@@ -520,7 +530,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 <select value={newMode} onChange={(e) => setNewMode(e.target.value as any)}><option value="sequential">顺序发言</option><option value="parallel">并行回答</option></select>
               </div>
               <div className="member-pick-grid">
-                <div><b>智能体</b>{agents.map((a) => <label key={a.id} className="check-row"><input type="checkbox" checked={pickAgents.includes(a.id)} onChange={(e) => setPickAgents(e.target.checked ? [...pickAgents, a.id] : pickAgents.filter((x) => x !== a.id))} />{agentLabel(a.id, a.name)}</label>)}</div>
+                <div><b>智能体</b>{groupedAgents.map((a) => <label key={a.id} className="check-row"><input type="checkbox" checked={pickAgents.includes(a.id)} onChange={(e) => setPickAgents(e.target.checked ? [...pickAgents, a.id] : pickAgents.filter((x) => x !== a.id))} />{agentLabel(a.id, a.name)}</label>)}</div>
                 <div><b>好友用户</b>{friends.map((u) => <label key={u.id} className="check-row"><input type="checkbox" checked={pickUsers.includes(u.id)} onChange={(e) => setPickUsers(e.target.checked ? [...pickUsers, u.id] : pickUsers.filter((x) => x !== u.id))} />{u.displayName} <span className="muted small">@{u.username}</span></label>)}{!friends.length && <span className="muted small">暂无好友</span>}</div>
                 <div><b>渠道联系人</b>{contacts.map((c) => <label key={c.id} className="check-row"><input type="checkbox" checked={pickContacts.includes(c.id)} onChange={(e) => setPickContacts(e.target.checked ? [...pickContacts, c.id] : pickContacts.filter((x) => x !== c.id))} />{c.displayName} <span className="muted small">{c.channel}</span></label>)}{!contacts.length && <span className="muted small">暂无</span>}</div>
               </div>

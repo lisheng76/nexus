@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.89] - 2026-12-29
+
+### Fixed
+- Group chat agent selection now also keeps local agents together and lists them before federation-device agents, both in the add-member dropdown and the create-group agent checklist.
+
 ## [1.7.88] - 2026-12-29
 
 ### Fixed
@@ -885,6 +890,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.89]: https://github.com/lisheng76/nexus/releases/tag/v1.7.89
 [1.7.88]: https://github.com/lisheng76/nexus/releases/tag/v1.7.88
 [1.7.87]: https://github.com/lisheng76/nexus/releases/tag/v1.7.87
 [1.7.86]: https://github.com/lisheng76/nexus/releases/tag/v1.7.86
