@@ -2,6 +2,13 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.81] - 2026-12-28
+
+### Changed
+- Voice local runtime dependencies are now selected per operating system (`requirements-windows/linux/macos/android.txt`): Windows/Linux/macOS use the desktop requirements via the domestic Tsinghua PyPI mirror; Android/Termux installs native packages (numpy, scipy, torch, torchaudio, ctranslate2, onnxruntime, cryptography) from the domestic Tsinghua Termux mirror and only Android-compatible pip packages.
+- Voice model downloads now use direct domestic mirrors (ModelScope primary, hf-mirror fallback) via Python stdlib HTTP, independent of inference dependencies, so model downloads work on every OS including Android/Termux; progress is reported in the job status.
+- Termux apt sources are automatically switched to the domestic Tsinghua mirror when needed.
+
 ## [1.7.80] - 2026-12-27
 
 ### Added
@@ -842,6 +849,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.81]: https://github.com/lisheng76/nexus/releases/tag/v1.7.81
 [1.7.80]: https://github.com/lisheng76/nexus/releases/tag/v1.7.80
 [1.7.79]: https://github.com/lisheng76/nexus/releases/tag/v1.7.79
 [1.7.78]: https://github.com/lisheng76/nexus/releases/tag/v1.7.78

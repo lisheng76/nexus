@@ -7,6 +7,30 @@ import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HttpError, newId } from "@nexus/core";
 
+export type VoicePlatform = "windows" | "macos" | "linux" | "android";
+
+export function detectVoicePlatform(): VoicePlatform {
+  const prefix = String(process.env.PREFIX || "");
+  const termux = process.platform === "android" || prefix.includes("com.termux") || existsSync("/data/data/com.termux/files/usr");
+  if (termux) return "android";
+  if (process.platform === "win32") return "windows";
+  if (process.platform === "darwin") return "macos";
+  return "linux";
+}
+
+const ANDROID_PACKAGES = [
+  "python-numpy",
+  "python-scipy",
+  "python-torch",
+  "python-torchaudio",
+  "python-ctranslate2",
+  "python-onnxruntime",
+  "python-cryptography",
+];
+
+const DOMESTIC_PIP_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple";
+const DOMESTIC_TERMUX_MAIN = "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main";
+
 export interface VoiceModelDef {
   id: string;
   name: string;
@@ -242,13 +266,29 @@ export class VoiceRuntime {
   }
 
   private requirementsPath(): string {
+    const platform = detectVoicePlatform();
+    const specific = join(this.scriptDir, `requirements-${platform}.txt`);
+    if (existsSync(specific)) return specific;
     return join(this.scriptDir, "requirements.txt");
   }
 
   private depsMarkerPath(): string {
     let digest = "0";
     try { digest = createHash("sha256").update(readFileSync(this.requirementsPath())).digest("hex").slice(0, 12); } catch { /* ignore */ }
-    return join(this.envDir, `.nexus-deps-${digest}`);
+    return join(this.envDir, `.nexus-deps-${detectVoicePlatform()}-${digest}`);
+  }
+
+  private ensureDomesticTermuxMirror(): void {
+    const prefix = String(process.env.PREFIX || "/data/data/com.termux/files/usr");
+    const sources = join(prefix, "etc", "apt", "sources.list");
+    try {
+      if (!existsSync(sources)) return;
+      const text = readFileSync(sources, "utf8");
+      if (!text.includes("packages-cf.termux.dev/apt/termux-main")) return;
+      const backup = `${sources}.bak-nexus`;
+      if (!existsSync(backup)) writeFileSync(backup, text, "utf8");
+      writeFileSync(sources, text.replace(/https:\/\/packages-cf\.termux\.dev\/apt\/termux-main/g, DOMESTIC_TERMUX_MAIN), "utf8");
+    } catch { /* ignore mirror switch errors; pkg will report its own failure */ }
   }
 
   /** Whether the managed venv exists and matches the current requirements file. */
@@ -271,8 +311,8 @@ export class VoiceRuntime {
     return await isProxyReachable(proxy);
   }
 
-  runtimeInfo(): { python: string; venv: string; depsReady: boolean; installJob: JobState } {
-    return { python: this.runtimePython, venv: this.venvPython, depsReady: this.depsReady(), installJob: this.installJob };
+  runtimeInfo(): { python: string; venv: string; depsReady: boolean; installJob: JobState; platform: VoicePlatform } {
+    return { python: this.runtimePython, venv: this.venvPython, depsReady: this.depsReady(), installJob: this.installJob, platform: detectVoicePlatform() };
   }
 
   /** Ensure the managed Python env and requirements are installed; auto-installs on first use. */
@@ -338,9 +378,8 @@ export class VoiceRuntime {
       let child: ChildProcessWithoutNullStreams;
       try {
         mkdirSync(resolve(dest, ".."), { recursive: true });
-        // Downloader needs modelscope/huggingface_hub, so provision the managed venv first.
-        await this.ensureRuntimeReady();
-        if (job.status === "error") return;
+        // Model files are downloaded directly from domestic mirrors with Python stdlib only,
+        // so downloading never depends on platform-specific inference packages being installed.
         const proxy = cfg.proxy && await this.proxyReachable(cfg.proxy) ? cfg.proxy : "";
         if (cfg.proxy && !proxy) job.message = "代理不可用，正在直连下载";
         else job.message = "准备下载";
@@ -372,6 +411,12 @@ export class VoiceRuntime {
           try {
             const ev = JSON.parse(line);
             if (ev.event === "start") { job.step = String(ev.provider || ""); job.message = `正在从 ${ev.provider} 下载 ${ev.repo || ""}`; }
+            else if (ev.event === "progress") {
+              const total = Number(ev.total || 0);
+              const done = Number(ev.done || 0);
+              const pct = total > 0 ? ` (${Math.min(100, Math.floor((done / total) * 100))}%)` : "";
+              job.message = `正在下载 ${String(ev.file || "模型文件")}${pct}`;
+            }
             else if (ev.event === "provider_failed") { job.detail = String(ev.error || ""); job.message = "主下载源失败，尝试备用下载源"; }
             else if (ev.event === "done") { job.message = "下载完成"; job.detail = String(ev.path || ""); }
           } catch { /* non-json progress line */ }
@@ -441,7 +486,7 @@ export class VoiceRuntime {
       }, timeoutMs);
       timer.unref?.();
       try {
-        child = spawn(cmd, args, { env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" }, windowsHide: true });
+        child = spawn(cmd, args, { env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1", DEBIAN_FRONTEND: "noninteractive" }, windowsHide: true });
       } catch (e) {
         done(-1, String((e as Error)?.message || e));
         return;
@@ -459,6 +504,15 @@ export class VoiceRuntime {
     };
     this.installPromise = (async () => {
       try {
+        const platform = detectVoicePlatform();
+        if (platform === "android") {
+          this.ensureDomesticTermuxMirror();
+          const pkg = process.env.PREFIX ? join(String(process.env.PREFIX), "bin", "pkg") : "/data/data/com.termux/files/usr/bin/pkg";
+          const update = await runCmd(pkg, ["update", "-y"], "pkg-update", "正在更新 Termux 软件源（国内镜像）", 180000);
+          if (update.code !== 0) throw new Error(update.out.slice(-1200));
+          const install = await runCmd(pkg, ["install", "-y", ...ANDROID_PACKAGES], "pkg", "正在安装 Android/Termux 原生语音依赖（国内镜像）", 900000);
+          if (install.code !== 0) throw new Error(install.out.slice(-1600));
+        }
         if (!existsSync(this.venvPython)) {
           // Pick the base Python that already ships heavy/frequent packages (conda pythons often already have torch/modelscope).
           let base = this.systemPython;
@@ -471,10 +525,11 @@ export class VoiceRuntime {
           const r = await runCmd(base, ["-m", "venv", "--system-site-packages", this.envDir], "venv", "正在创建 Python 虚拟环境", 180000);
           if (r.code !== 0) throw new Error(r.out.slice(-1200));
         }
-        const pipArgs = ["-m", "pip", "install", "--disable-pip-version-check", "--retries", "2", "--timeout", "60"];
-        if (process.env.NEXUS_PIP_INDEX_URL) pipArgs.push("-i", process.env.NEXUS_PIP_INDEX_URL);
+        const pipArgs = ["-m", "pip", "install", "--disable-pip-version-check", "--retries", "3", "--timeout", "60"];
+        // Default to a domestic PyPI mirror; NEXUS_PIP_INDEX_URL can override it.
+        pipArgs.push("-i", process.env.NEXUS_PIP_INDEX_URL || DOMESTIC_PIP_INDEX);
         pipArgs.push("-r", script);
-        const pip = await runCmd(this.runtimePython, pipArgs, "pip", "正在安装语音识别/合成依赖", 900000);
+        const pip = await runCmd(this.runtimePython, pipArgs, "pip", `正在安装语音识别/合成依赖（${platform}，国内镜像）`, 900000);
         if (pip.code !== 0) throw new Error(pip.out.slice(-1600));
         writeFileSync(this.depsMarkerPath(), new Date().toISOString());
         job.status = "done"; job.message = "依赖安装完成"; job.finishedAt = new Date().toISOString();

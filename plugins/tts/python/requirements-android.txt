@@ -1,0 +1,6 @@
+# Android / Termux: native packages (numpy, scipy, torch, torchaudio,
+# ctranslate2, onnxruntime, cryptography) are installed from the domestic
+# Termux mirror by Nexus; pip only installs packages that work on Android.
+edge-tts>=6.1.0
+soundfile>=0.12.1
+zhconv>=1.4.3

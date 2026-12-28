@@ -578,7 +578,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
                 {cfg.installJob?.status === "running" ? cfg.installJob.message || "安装中…" : cfg.installJob?.status === "done" ? "依赖已安装" : cfg.installJob?.status === "error" ? `安装失败：${String(cfg.installJob.detail || "").slice(0, 200)}` : "未安装或未检测"}
               </span>
             </div>
-            <p className="muted small">依赖通过独立 Python 虚拟环境安装（Windows/Linux 通用，优先复用已有 Python 的重型依赖）；首次下载/识别/合成本地模型时会自动安装，也可在此手动触发。CosyVoice 在 CPU 上可能慢于实时。</p>
+            <p className="muted small">依赖通过独立 Python 虚拟环境安装，按操作系统自动选择对应依赖与国内下载源（Windows / Linux / macOS 使用 PyPI 清华镜像；Android / Termux 使用清华 Termux 镜像安装原生依赖）。模型文件直接从国内 ModelScope（备用 hf-mirror）下载；首次下载/识别/合成本地模型时会自动安装，也可在此手动触发。CosyVoice 在 CPU 上可能慢于实时。</p>
           </div>
         )}
       </section>
