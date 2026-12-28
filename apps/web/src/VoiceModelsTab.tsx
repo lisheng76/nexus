@@ -17,7 +17,7 @@ type VoiceConfig = {
   personal: {
     prefs: {
       ttsProvider: string; ttsVoice: string; sttProvider: string; localAsrProvider: string; localAsrModel: string; localTtsModel: string;
-      recordingEnabled: boolean; micId: string; cameraId: string; voiceSensitivity?: number;
+      recordingEnabled: boolean; micId: string; cameraId: string; voiceSensitivity?: number; realtimeIdleMinutes?: number;
     };
     ttsApi: VoiceApi;
     sttApi: VoiceApi;
@@ -86,6 +86,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
       const prefs = {
         ...data.personal.prefs,
         voiceSensitivity: typeof data.personal.prefs.voiceSensitivity === "number" ? data.personal.prefs.voiceSensitivity : 50,
+        realtimeIdleMinutes: typeof data.personal.prefs.realtimeIdleMinutes === "number" ? data.personal.prefs.realtimeIdleMinutes : 3,
       };
       const engineModels = data.models.filter((m) => m.kind === "asr" && m.engine === (prefs.localAsrProvider || "faster-whisper"));
       if (!engineModels.some((m) => m.id === prefs.localAsrModel)) {
@@ -173,6 +174,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
           realtimeMicId: personal.micId,
           realtimeCameraId: personal.cameraId,
           voiceSensitivity: Number(personal.voiceSensitivity ?? 50),
+          realtimeIdleMinutes: Number(personal.realtimeIdleMinutes ?? 3),
           ttsApi,
           sttApi,
         }),
@@ -440,6 +442,18 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
             <span className="muted small">
               {Number(personal.voiceSensitivity ?? 50) <= 25 ? "偏低（更抗环境噪声）" : Number(personal.voiceSensitivity ?? 50) >= 75 ? "偏高（更灵敏，更容易打断）" : "标准（当前默认灵敏度）"} · 越高越灵敏，越低越不容易被杂音误触发
             </span>
+          </label>
+          <label className="full-span">
+            与智能体通话空闲终止时间（分钟，默认 3，0=不自动终止）
+            <input
+              type="number"
+              min={0}
+              max={120}
+              step={0.5}
+              value={Number(personal.realtimeIdleMinutes ?? 3)}
+              onChange={(e) => setPersonal({ ...personal, realtimeIdleMinutes: Number(e.target.value) })}
+            />
+            <span className="muted small">通话空闲超过该时长后自动结束；智能体回复中不计入空闲时长。</span>
           </label>
           <label>本地 TTS 模型
             <select value={personal.localTtsModel} onChange={(e) => setPersonal({ ...personal, localTtsModel: e.target.value })}>

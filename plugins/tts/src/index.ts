@@ -665,6 +665,7 @@ export class TtsService extends Service {
     ttsProvider: string; ttsVoice: string; sttProvider: string;
     localAsrProvider: string; localAsrModel: string; localTtsModel: string;
     recordingEnabled: boolean; micId: string; cameraId: string; voiceSensitivity: number;
+    realtimeIdleMinutes: number;
   } {
     const legacy = this.getUserPreferences(userId);
     const boolVal = this.getRawPref(userId, "realtimeRecordingEnabled");
@@ -687,7 +688,19 @@ export class TtsService extends Service {
       micId: strVal("realtimeMicId", ""),
       cameraId: strVal("realtimeCameraId", ""),
       voiceSensitivity: this.normalizeVoiceSensitivity(this.getRawPref(userId, "voiceSensitivity")),
+      realtimeIdleMinutes: this.normalizeRealtimeIdleMinutes(this.getRawPref(userId, "realtimeIdleMinutes"), this.getRealtimeConfig().idleMinutes),
     };
+  }
+
+  getUserRealtimeIdleMinutes(userId: string): number {
+    return this.getUserVoicePrefs(userId).realtimeIdleMinutes;
+  }
+
+  private normalizeRealtimeIdleMinutes(value: unknown, fallback: number): number {
+    if (value === undefined || value === null || value === "") return Math.max(0, Math.min(120, Number.isFinite(fallback) ? fallback : 3));
+    const n = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(n)) return Math.max(0, Math.min(120, Number.isFinite(fallback) ? fallback : 3));
+    return Math.max(0, Math.min(120, Math.round(n * 2) / 2));
   }
 
   private normalizeVoiceSensitivity(value: unknown): number {
@@ -716,6 +729,7 @@ export class TtsService extends Service {
     if (patch.realtimeMicId !== undefined) this.setRawPref(userId, "realtimeMicId", typeof patch.realtimeMicId === "string" ? patch.realtimeMicId.trim().slice(0, 200) : "");
     if (patch.realtimeCameraId !== undefined) this.setRawPref(userId, "realtimeCameraId", typeof patch.realtimeCameraId === "string" ? patch.realtimeCameraId.trim().slice(0, 200) : "");
     if (patch.voiceSensitivity !== undefined) this.setRawPref(userId, "voiceSensitivity", this.normalizeVoiceSensitivity(patch.voiceSensitivity));
+    if (patch.realtimeIdleMinutes !== undefined) this.setRawPref(userId, "realtimeIdleMinutes", this.normalizeRealtimeIdleMinutes(patch.realtimeIdleMinutes, this.getRealtimeConfig().idleMinutes));
     const data = this.getUserVoiceData(userId);
     let changed = false;
     if (isRecord(patch.ttsApi)) { data.tts = this.updateUserApiConfig(data.tts, patch.ttsApi); changed = true; }

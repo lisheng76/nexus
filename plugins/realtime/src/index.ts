@@ -2007,9 +2007,10 @@ export class RealtimeService extends Service {
         const agentReplying = this.activeTurns.has(call.id)
           || (call.scope === "chat" ? this.chat.hasActiveRun(call.target_id) : this.groups.hasActiveRun(call.target_id));
         if (agentReplying) this.touchCall(call.id);
+        const idleMinutes = this.tts.getUserRealtimeIdleMinutes(String(call.user_id || ""));
         if (cfg.maxCallMinutes > 0 && now - started > cfg.maxCallMinutes * 60 * 1000) {
           await this.endCallInternal(call, "max_duration");
-        } else if (!agentReplying && cfg.idleMinutes > 0 && now - last > cfg.idleMinutes * 60 * 1000) {
+        } else if (!agentReplying && idleMinutes > 0 && now - last > idleMinutes * 60 * 1000) {
           await this.endCallInternal(call, "idle_timeout");
         }
       }

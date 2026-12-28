@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.80] - 2026-12-27
+
+### Added
+- Voice settings (???? ? ????): added ?????????????????? below ???????, default 3 minutes (0 disables); stored per user (`realtimeIdleMinutes`) and used by realtime call idle timeout checks.
+
 ## [1.7.79] - 2026-12-27
 
 ### Changed
@@ -837,6 +842,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.80]: https://github.com/lisheng76/nexus/releases/tag/v1.7.80
 [1.7.79]: https://github.com/lisheng76/nexus/releases/tag/v1.7.79
 [1.7.78]: https://github.com/lisheng76/nexus/releases/tag/v1.7.78
 [1.7.77]: https://github.com/lisheng76/nexus/releases/tag/v1.7.77
