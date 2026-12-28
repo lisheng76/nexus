@@ -546,6 +546,7 @@ async function runPrimeAgent(input: AgentRunInput, col: ProcCollector, cfg: Reco
 async function runPi(input: AgentRunInput, col: ProcCollector, cfg: Record<string, unknown>): Promise<AgentRunResult> {
   const command = String(cfg.command || "pi");
   const args = ["--mode", "json", "--offline", "--print"];
+  if (typeof cfg.piAgentDir === "string" && cfg.piAgentDir) args.push("--agent-dir", cfg.piAgentDir);
   if (col.sessionId) args.push("--session-id", col.sessionId);
   if (typeof cfg.provider === "string" && cfg.provider) args.push("--provider", cfg.provider);
   if (typeof cfg.model === "string" && cfg.model) args.push("--model", cfg.model);
@@ -858,13 +859,15 @@ async function runCodex(input: AgentRunInput, col: ProcCollector, cfg: Record<st
       input.onEvent({ type: "tool_end", id: "", name: "", output: extractText(ev.message ?? ev.error) || "Codex error", isError: true });
     }
   };
+  const extraEnv = { ...llmEnv(cfg) };
+  if (typeof cfg.codexHome === "string" && cfg.codexHome) extraEnv.CODEX_HOME = cfg.codexHome;
   return await runStreamingProcess(input, col, {
     command,
     args,
     promptVia: "stdin",
     parseLine,
     timeoutMs: agentTimeoutMs(cfg),
-    extraEnv: llmEnv(cfg),
+    extraEnv,
   });
 }
 

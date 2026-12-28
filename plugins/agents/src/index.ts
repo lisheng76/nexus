@@ -648,6 +648,98 @@ export class AgentsService extends Service {
     return target;
   }
 
+  /** Materialize an isolated Pi agent dir that advertises the selected Nexus LLM provider. */
+  private preparePiAgentEnv(resolved: { providerId: string; baseUrl: string; apiKey: string; model: string; models: string[] }): string {
+    const baseDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+    const safeId = resolved.providerId.replace(/[^a-zA-Z0-9_.-]/g, "_");
+    const target = join(this.db.dataDir, "agent-envs", "pi", safeId);
+    mkdirSync(target, { recursive: true });
+    if (existsSync(baseDir)) {
+      for (const ent of readdirSync(baseDir)) {
+        if (["models.json", "settings.json", "auth.json", "sessions", "session-leases", "models-store.json"].includes(ent)) continue;
+        const src = join(baseDir, ent);
+        const dst = join(target, ent);
+        if (existsSync(dst)) continue;
+        try {
+          if (statSync(src).isDirectory()) symlinkSync(src, dst, "junction");
+          else copyFileSync(src, dst);
+        } catch { /* best-effort mirror of extensions/skills */ }
+      }
+    }
+    const modelIds = Array.from(new Set([...(resolved.models || []), resolved.model].filter(Boolean)));
+    const modelsJson = {
+      $schema: "https://pi.dev/schemas/models.schema.json",
+      providers: {
+        nexus: {
+          api: "openai-completions",
+          apiKey: resolved.apiKey,
+          baseUrl: resolved.baseUrl,
+          compat: { sendSessionAffinityHeaders: true },
+          models: modelIds.map((id) => ({
+            id,
+            name: id,
+            contextWindow: 128000,
+            maxTokens: 32000,
+            reasoning: true,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          })),
+        },
+      },
+    };
+    writeFileSync(join(target, "models.json"), JSON.stringify(modelsJson, null, 2), "utf8");
+    let settings: Record<string, unknown> = {};
+    const baseSettings = join(baseDir, "settings.json");
+    if (existsSync(baseSettings)) {
+      try { settings = JSON.parse(readFileSync(baseSettings, "utf8")); } catch { settings = {}; }
+    }
+    settings.defaultProvider = "nexus";
+    settings.defaultModel = resolved.model;
+    writeFileSync(join(target, "settings.json"), JSON.stringify(settings, null, 2), "utf8");
+    const baseAuth = join(baseDir, "auth.json");
+    try {
+      if (existsSync(baseAuth)) copyFileSync(baseAuth, join(target, "auth.json"));
+      else writeFileSync(join(target, "auth.json"), "{}", "utf8");
+    } catch { /* ignore */ }
+    return target;
+  }
+
+  /** Materialize an isolated Codex home that points at the selected Nexus LLM provider. */
+  private prepareCodexEnv(resolved: { providerId: string; baseUrl: string; apiKey: string; model: string; models: string[] }): string {
+    const baseDir = process.env.CODEX_HOME || join(homedir(), ".codex");
+    const safeId = resolved.providerId.replace(/[^a-zA-Z0-9_.-]/g, "_");
+    const target = join(this.db.dataDir, "agent-envs", "codex", safeId);
+    mkdirSync(target, { recursive: true });
+    if (existsSync(baseDir)) {
+      for (const ent of ["AGENTS.md", "skills"]) {
+        const src = join(baseDir, ent);
+        const dst = join(target, ent);
+        if (!existsSync(src) || existsSync(dst)) continue;
+        try {
+          if (statSync(src).isDirectory()) symlinkSync(src, dst, "junction");
+          else copyFileSync(src, dst);
+        } catch { /* best-effort mirror */ }
+      }
+    }
+    const q = (value: string) => JSON.stringify(String(value || ""));
+    const config = [
+      `model = ${q(resolved.model)}`,
+      `model_provider = "nexus"`,
+      `model_context_window = 131072`,
+      `approval_policy = "never"`,
+      `sandbox_mode = "danger-full-access"`,
+      "",
+      "[model_providers.nexus]",
+      `name = "Nexus LLM"`,
+      `base_url = ${q(resolved.baseUrl)}`,
+      `env_key = "NEXUS_LLM_API_KEY"`,
+      `wire_api = "responses"`,
+      "",
+    ].join("\n");
+    writeFileSync(join(target, "config.toml"), config, "utf8");
+    return target;
+  }
+
   private validateRemoteConfig(config: Record<string, unknown>, actor?: UserPublic | null): void {
     const rawAgent = typeof config.remoteAgentId === "string" ? config.remoteAgentId.trim() : "";
     const rawUser = typeof config.remoteUserId === "string" ? config.remoteUserId.trim() : "";
@@ -753,6 +845,21 @@ export class AgentsService extends Service {
           cfg.provider = "nexus";
         } catch (e) {
           return fail(`准备 Prime Agent 模型配置失败：${String((e as Error)?.message || e)}`);
+        }
+      }
+      if (adapter === "pi") {
+        try {
+          cfg.piAgentDir = this.preparePiAgentEnv(resolved);
+          cfg.provider = "nexus";
+        } catch (e) {
+          return fail(`准备 Pi 模型配置失败：${String((e as Error)?.message || e)}`);
+        }
+      }
+      if (adapter === "codex") {
+        try {
+          cfg.codexHome = this.prepareCodexEnv(resolved);
+        } catch (e) {
+          return fail(`准备 Codex 模型配置失败：${String((e as Error)?.message || e)}`);
         }
       }
       const runInput = this.withUserInstruction(runtimeInput, cfg, adapter, customInstruction);

@@ -2,6 +2,11 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.7.82] - 2026-12-28
+
+### Fixed
+- Pi and Codex agents now use the selected Nexus LLM provider/model even when the host CLI has its own global provider config: Pi runs with an isolated agent dir (`models.json`/`settings.json`) advertising the Nexus provider, and Codex runs with an isolated `CODEX_HOME` whose `config.toml` points at the Nexus provider via the Responses API.
+
 ## [1.7.81] - 2026-12-28
 
 ### Changed
@@ -849,6 +854,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.7.82]: https://github.com/lisheng76/nexus/releases/tag/v1.7.82
 [1.7.81]: https://github.com/lisheng76/nexus/releases/tag/v1.7.81
 [1.7.80]: https://github.com/lisheng76/nexus/releases/tag/v1.7.80
 [1.7.79]: https://github.com/lisheng76/nexus/releases/tag/v1.7.79
