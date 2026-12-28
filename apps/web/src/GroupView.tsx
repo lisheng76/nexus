@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import { blocksPlainText, blocksSpeechText, stopSpeech, toggleSpeech, useSpeechState } from "./media";
 import RichText from "./RichText";
@@ -328,6 +328,16 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       .map(({ a }) => a);
     return [...local, ...remote];
   }, [agents]);
+  const agentGroups = useMemo(() => {
+    const groups: Array<{ group: string; items: any[] }> = [];
+    for (const a of groupedAgents) {
+      const group = a.deviceName ? `设备：${a.deviceName}` : "本机";
+      const last = groups[groups.length - 1];
+      if (last && last.group === group) last.items.push(a);
+      else groups.push({ group, items: [a] });
+    }
+    return groups;
+  }, [groupedAgents]);
   const addOptions = addMember.type === "agent"
     ? groupedAgents.filter((a) => !memberKeys.has(`agent:${a.id}`)).map((a) => ({ id: a.id, label: agentLabel(a.id, a.name), group: a.deviceName ? `设备：${a.deviceName}` : "本机" }))
     : addMember.type === "user"
@@ -530,7 +540,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                 <select value={newMode} onChange={(e) => setNewMode(e.target.value as any)}><option value="sequential">顺序发言</option><option value="parallel">并行回答</option></select>
               </div>
               <div className="member-pick-grid">
-                <div><b>智能体</b>{groupedAgents.map((a) => <label key={a.id} className="check-row"><input type="checkbox" checked={pickAgents.includes(a.id)} onChange={(e) => setPickAgents(e.target.checked ? [...pickAgents, a.id] : pickAgents.filter((x) => x !== a.id))} />{agentLabel(a.id, a.name)}<span className="muted small">（{a.deviceName ? `设备：${a.deviceName}` : "本机"}）</span></label>)}</div>
+                <div><b>智能体</b>{agentGroups.map((g) => <Fragment key={g.group}><div className="agent-pick-group">{g.group}</div>{g.items.map((a) => <label key={a.id} className="check-row"><input type="checkbox" checked={pickAgents.includes(a.id)} onChange={(e) => setPickAgents(e.target.checked ? [...pickAgents, a.id] : pickAgents.filter((x) => x !== a.id))} />{agentLabel(a.id, a.name)}</label>)}</Fragment>)}</div>
                 <div><b>好友用户</b>{friends.map((u) => <label key={u.id} className="check-row"><input type="checkbox" checked={pickUsers.includes(u.id)} onChange={(e) => setPickUsers(e.target.checked ? [...pickUsers, u.id] : pickUsers.filter((x) => x !== u.id))} />{u.displayName} <span className="muted small">@{u.username}</span></label>)}{!friends.length && <span className="muted small">暂无好友</span>}</div>
                 <div><b>渠道联系人</b>{contacts.map((c) => <label key={c.id} className="check-row"><input type="checkbox" checked={pickContacts.includes(c.id)} onChange={(e) => setPickContacts(e.target.checked ? [...pickContacts, c.id] : pickContacts.filter((x) => x !== c.id))} />{c.displayName} <span className="muted small">{c.channel}</span></label>)}{!contacts.length && <span className="muted small">暂无</span>}</div>
               </div>
