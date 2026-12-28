@@ -167,6 +167,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   const mockPort = await freePort();
   const mockBase = `http://127.0.0.1:${mockPort}/v1`;
   const ttsInputs = [];
+  const ttsVoices = [];
   const mock = http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -180,7 +181,13 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
         return;
       }
       if (req.url === "/v1/audio/speech" && req.method === "POST") {
-        try { ttsInputs.push(String(JSON.parse(body.toString("utf8")).input || "")); } catch { /* ignore */ }
+        let voice = "";
+        try {
+          const parsed = JSON.parse(body.toString("utf8"));
+          ttsInputs.push(String(parsed.input || ""));
+          voice = String(parsed.voice || "");
+        } catch { /* ignore */ }
+        ttsVoices.push(voice);
         res.writeHead(200, { "content-type": "audio/mpeg" });
         res.end(Buffer.from("ID3MOCK-TTS-AUDIO"));
         return;
@@ -292,6 +299,12 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.equal(voiceCfg.data.personal.prefs.voiceSensitivity, 50);
   assert.equal(voiceCfg.data.personal.prefs.realtimeIdleMinutes, 3);
   assert.equal(voiceCfg.data.effective.tts.provider, "edge-tts");
+  // A CosyVoice voice left in preferences must not be sent to Edge TTS as-is.
+  await admin.api("PUT", "/api/v1/voice/preferences", { ttsProvider: "auto", ttsVoice: "中文女" });
+  const sanitizedVoice = await admin.api("GET", "/api/v1/voice/config");
+  assert.equal(sanitizedVoice.data.effective.tts.provider, "edge-tts");
+  assert.equal(sanitizedVoice.data.effective.tts.voice, "zh-CN-XiaoxiaoNeural");
+  assert.equal(sanitizedVoice.data.personal.prefs.ttsVoice, "");
   // Selecting SenseVoice with an old faster-whisper model id must resolve to the SenseVoice model.
   await admin.api("PUT", "/api/v1/voice/preferences", { sttProvider: "sensevoice", localAsrProvider: "sensevoice", localAsrModel: "faster-whisper-small" });
   const mismatchCfg = await admin.api("GET", "/api/v1/voice/config");
@@ -380,6 +393,22 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.ok(userMsg, JSON.stringify(detail.data.messages));
   assert.ok(detail.data.messages.some((m) => m.role === "assistant" && (m.content || []).some((b) => b.type === "text" && String(b.text).includes("Echo"))));
 
+  // Switching the call voice must apply to the next spoken reply (and invalid voices must be normalized).
+  const badEdgeVoice = await admin.api("PATCH", `/api/v1/realtime/calls/${callId}`, { voiceProvider: "edge-tts", voice: "中文女" });
+  assert.equal(badEdgeVoice.status, 200, JSON.stringify(badEdgeVoice.data));
+  assert.equal(badEdgeVoice.data.call.voiceProvider, "edge-tts");
+  assert.equal(badEdgeVoice.data.call.voiceId, "zh-CN-XiaoxiaoNeural");
+  if (voiceCfg.data.runtime?.cosyvoiceAvailable === false) {
+    const noCosy = await admin.api("PATCH", `/api/v1/realtime/calls/${callId}`, { voiceProvider: "cosyvoice", voice: "中文男" });
+    assert.equal(noCosy.status, 200, JSON.stringify(noCosy.data));
+    assert.equal(noCosy.data.call.voiceProvider, "edge-tts");
+    assert.equal(noCosy.data.call.voiceId, "zh-CN-XiaoxiaoNeural");
+  }
+  const voicePatch = await admin.api("PATCH", `/api/v1/realtime/calls/${callId}`, { voiceProvider: "personal-tts", voice: "nova" });
+  assert.equal(voicePatch.status, 200, JSON.stringify(voicePatch.data));
+  assert.equal(voicePatch.data.call.voiceId, "nova");
+  const voiceMark = ttsVoices.length;
+
   // WebSocket path works too.
   const ws = await openWs(port, admin.cookie, callId);
   try {
@@ -392,6 +421,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   } finally {
     ws.close();
   }
+  assert.ok(ttsVoices.slice(voiceMark).includes("nova"), `expected switched voice, got ${JSON.stringify(ttsVoices.slice(voiceMark))}`);
 
   // Recording upload + private download.
   const recUp = await admin.raw("POST", `/api/v1/realtime/calls/${callId}/recordings`, Buffer.from("MOCK-WEBM-RECORDING"), {

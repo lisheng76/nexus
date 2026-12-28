@@ -24,7 +24,7 @@ type VoiceConfig = {
   };
   models: VoiceModel[];
   installJob: { status: string; message?: string; detail?: string; step?: string };
-  runtime?: { python: string; venv: string; depsReady: boolean; installJob?: { status: string; message?: string; detail?: string; step?: string } };
+  runtime?: { python: string; venv: string; depsReady: boolean; cosyvoiceAvailable?: boolean; installJob?: { status: string; message?: string; detail?: string; step?: string } };
   effective: { tts: { provider: string; voice: string }; stt: { provider: string; model: string } };
 };
 
@@ -366,7 +366,9 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
     return <div className="stack">{err && <div className="banner error">{err}</div>}<section className="card"><p className="muted">正在加载语音模型设置…</p></section></div>;
   }
 
-  const providerOptions = Array.from(new Set(voices.map((v) => v.provider)));
+  const selectedTtsProvider = personal.ttsProvider === "auto" ? cfg.effective.tts.provider : personal.ttsProvider;
+  const visibleVoices = voices.filter((v) => v.provider === selectedTtsProvider);
+  const providerOptions = Array.from(new Set(visibleVoices.map((v) => v.provider)));
 
   return (
     <div className="stack">
@@ -377,23 +379,28 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
         <div className="card-head"><h3>个人语音与实时通话偏好</h3><span className="muted small">生效：TTS {cfg.effective.tts.provider} · STT {cfg.effective.stt.provider}</span></div>
         <form className="form grid2" onSubmit={savePersonal}>
           <label>默认 TTS 方案
-            <select value={personal.ttsProvider} onChange={(e) => setPersonal({ ...personal, ttsProvider: e.target.value })}>
+            <select value={personal.ttsProvider} onChange={(e) => {
+              const nextProvider = e.target.value;
+              const effectiveNext = nextProvider === "auto" ? cfg.effective.tts.provider : nextProvider;
+              const keepVoice = nextProvider === "personal-tts" || voices.some((v) => v.provider === effectiveNext && v.id === personal.ttsVoice);
+              setPersonal({ ...personal, ttsProvider: nextProvider, ttsVoice: keepVoice ? personal.ttsVoice : "" });
+            }}>
               <option value="auto">自动（个人 API &gt; 全局 API &gt; 内置）</option>
               <option value="edge-tts">Edge TTS</option>
               <option value="openai-tts">全局 OpenAI 兼容 TTS</option>
               <option value="personal-tts">个人自定义 TTS API</option>
-              <option value="cosyvoice">CosyVoice 本地合成</option>
+              {cfg.runtime?.cosyvoiceAvailable !== false && <option value="cosyvoice">CosyVoice 本地合成</option>}
             </select>
           </label>
           <label>默认音色 / 声音
             <select value={personal.ttsVoice} onChange={(e) => setPersonal({ ...personal, ttsVoice: e.target.value })}>
               <option value="">跟随供应商默认</option>
-              {personal.ttsVoice && !voices.some((v) => v.id === personal.ttsVoice) && (
+              {personal.ttsVoice && !visibleVoices.some((v) => v.id === personal.ttsVoice) && (
                 <option value={personal.ttsVoice}>{personal.ttsVoice}（当前自定义）</option>
               )}
               {providerOptions.map((provider) => (
                 <optgroup key={provider} label={provider === "edge-tts" ? "Edge TTS" : provider === "openai-tts" ? "OpenAI 兼容 TTS" : provider === "cosyvoice" ? "CosyVoice" : provider}>
-                  {voices.filter((v) => v.provider === provider).map((v) => (
+                  {visibleVoices.filter((v) => v.provider === provider).map((v) => (
                     <option key={`${v.provider}:${v.id}`} value={v.id}>{v.label || v.id}</option>
                   ))}
                 </optgroup>

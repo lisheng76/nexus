@@ -2018,14 +2018,22 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     if (!c || endedRef.current) return;
     const [provider, ...rest] = value.split("::");
     const voice = rest.join("::");
+    const optimistic = { ...c, voiceProvider: provider || "auto", voiceId: voice || "" };
+    // Reflect the chosen voice immediately; the server resolves/normalizes it in the response.
+    callRef.current = optimistic;
+    setCall((cur) => cur ? { ...cur, voiceProvider: optimistic.voiceProvider, voiceId: optimistic.voiceId } : cur);
     try {
       const res = await api<{ call: CallInfo }>(`/api/v1/realtime/calls/${c.id}`, {
         method: "PATCH",
         body: JSON.stringify({ voiceProvider: provider || "auto", voice: voice || "" }),
       });
-      callRef.current = { ...c, ...res.call };
+      callRef.current = { ...callRef.current, ...res.call } as CallInfo;
       setCall((cur) => cur ? { ...cur, ...res.call } : res.call);
-    } catch (e) { setError(errMessage(e)); }
+    } catch (e) {
+      callRef.current = { ...callRef.current, voiceProvider: c.voiceProvider, voiceId: c.voiceId } as CallInfo;
+      setCall((cur) => cur ? { ...cur, voiceProvider: c.voiceProvider, voiceId: c.voiceId } : cur);
+      setError(errMessage(e));
+    }
   }
 
   const voiceValue = useMemo(() => {

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -241,6 +241,7 @@ export class VoiceRuntime {
   private downloadJobs = new Map<string, JobState>();
   private installJob: JobState = { status: "idle" };
   private installPromise: Promise<void> | null = null;
+  private cosyvoiceProbe: { at: number; ok: boolean } | null = null;
   private getConfig: () => VoiceRuntimeConfig;
 
   constructor(dataDir: string, getConfig: () => VoiceRuntimeConfig) {
@@ -311,8 +312,31 @@ export class VoiceRuntime {
     return await isProxyReachable(proxy);
   }
 
-  runtimeInfo(): { python: string; venv: string; depsReady: boolean; installJob: JobState; platform: VoicePlatform } {
-    return { python: this.runtimePython, venv: this.venvPython, depsReady: this.depsReady(), installJob: this.installJob, platform: detectVoicePlatform() };
+  /** Whether the CosyVoice Python runtime can actually be imported in the managed env. */
+  cosyvoiceAvailable(): boolean {
+    const now = Date.now();
+    if (this.cosyvoiceProbe && now - this.cosyvoiceProbe.at < 60000) return this.cosyvoiceProbe.ok;
+    let ok = false;
+    try {
+      const py = this.runtimePython;
+      if (py) {
+        const repoDir = (this.getConfig().cosyvoiceRepoDir || process.env.NEXUS_COSYVOICE_DIR || "").trim();
+        const code = "import os,sys,importlib.util as u; d=os.environ.get('NEXUS_COSYVOICE_DIR',''); d and sys.path.insert(0,d); print('1' if u.find_spec('cosyvoice') else '0')";
+        const r = spawnSync(py, ["-c", code], {
+          env: { ...process.env, NEXUS_COSYVOICE_DIR: repoDir, PYTHONIOENCODING: "utf-8" },
+          encoding: "utf8",
+          timeout: 8000,
+          windowsHide: true,
+        });
+        ok = r.status === 0 && String(r.stdout || "").trim().split(/\s+/).pop() === "1";
+      }
+    } catch { ok = false; }
+    this.cosyvoiceProbe = { at: now, ok };
+    return ok;
+  }
+
+  runtimeInfo(): { python: string; venv: string; depsReady: boolean; cosyvoiceAvailable: boolean; installJob: JobState; platform: VoicePlatform } {
+    return { python: this.runtimePython, venv: this.venvPython, depsReady: this.depsReady(), cosyvoiceAvailable: this.cosyvoiceAvailable(), installJob: this.installJob, platform: detectVoicePlatform() };
   }
 
   /** Ensure the managed Python env and requirements are installed; auto-installs on first use. */

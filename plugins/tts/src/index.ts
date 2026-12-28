@@ -38,6 +38,8 @@ export const EDGE_VOICES = [
   { id: "en-US-AriaNeural", label: "Aria (English female)", language: "en-US", provider: "edge-tts" },
   { id: "en-US-GuyNeural", label: "Guy (English male)", language: "en-US", provider: "edge-tts" },
 ];
+const EDGE_VOICE_IDS = new Set(EDGE_VOICES.map((v) => v.id));
+const COSYVOICE_VOICES = ["中文女", "中文男", "英文女", "英文男", "日语男", "粤语女"];
 
 export interface TtsConfig {
   defaultProvider: "edge-tts" | "openai-tts";
@@ -340,8 +342,8 @@ export class TtsService extends Service {
         }
       }
       const cosy = this.runtime.listModels().find((m) => m.id === "cosyvoice2-0.5b");
-      if (cosy?.downloaded) {
-        for (const v of ["中文女", "中文男", "英文女", "英文男", "日语男", "粤语女"]) {
+      if (cosy?.downloaded && this.runtime.cosyvoiceAvailable()) {
+        for (const v of COSYVOICE_VOICES) {
           voices.push({ id: v, label: `CosyVoice ${v}`, language: "multi", provider: "cosyvoice" });
         }
       }
@@ -747,11 +749,64 @@ export class TtsService extends Service {
 
   private publicUserVoiceConfig(userId: string) {
     const data = this.getUserVoiceData(userId);
+    const prefs = this.getUserVoicePrefs(userId);
+    const cosyAvailable = this.runtime.cosyvoiceAvailable();
+    if (prefs.ttsProvider === "cosyvoice" && !cosyAvailable) {
+      prefs.ttsProvider = "auto";
+      if (COSYVOICE_VOICES.includes(prefs.ttsVoice)) prefs.ttsVoice = "";
+    } else if (prefs.ttsProvider !== "cosyvoice" && COSYVOICE_VOICES.includes(prefs.ttsVoice)) {
+      prefs.ttsVoice = "";
+    }
     return {
-      prefs: this.getUserVoicePrefs(userId),
+      prefs,
       ttsApi: this.publicVoiceApi(data.tts),
       sttApi: this.publicVoiceApi(data.stt),
     };
+  }
+
+  private validEdgeVoice(voice: string, fallback: string): string {
+    const requested = String(voice || "").trim();
+    if (requested && EDGE_VOICE_IDS.has(requested)) return requested;
+    const fb = String(fallback || "").trim();
+    if (fb && EDGE_VOICE_IDS.has(fb)) return fb;
+    return EDGE_VOICES[0].id;
+  }
+
+  private validOpenAiVoice(voice: string, fallback: string): string {
+    const requested = String(voice || "").trim();
+    if (requested && !/Neural$/.test(requested) && !COSYVOICE_VOICES.includes(requested)) return requested;
+    const fb = String(fallback || "").trim();
+    if (fb && !/Neural$/.test(fb) && !COSYVOICE_VOICES.includes(fb)) return fb;
+    return "alloy";
+  }
+
+  private normalizeTtsChoice(
+    providerRaw: string,
+    voiceRaw: string,
+    prefs: { ttsVoice: string },
+    cfg: TtsConfig,
+    data: UserVoiceData,
+  ): { provider: string; voice: string } {
+    let provider = providerRaw;
+    let voice = String(voiceRaw || "").trim();
+    if (provider === "cosyvoice" && !this.runtime.cosyvoiceAvailable()) {
+      provider = cfg.defaultProvider === "openai-tts" && cfg.openai.enabled && cfg.openai.baseUrl ? "openai-tts" : "edge-tts";
+      voice = "";
+    }
+    if (!["edge-tts", "openai-tts", "personal-tts", "cosyvoice"].includes(provider)) provider = cfg.defaultProvider;
+    if (provider === "edge-tts") {
+      return { provider, voice: this.validEdgeVoice(voice, this.validEdgeVoice(prefs.ttsVoice, cfg.edgeTts.defaultVoice)) };
+    }
+    if (provider === "cosyvoice") {
+      return { provider, voice: COSYVOICE_VOICES.includes(voice) ? voice : (COSYVOICE_VOICES.includes(prefs.ttsVoice) ? prefs.ttsVoice : COSYVOICE_VOICES[0]) };
+    }
+    if (provider === "openai-tts") {
+      return { provider, voice: this.validOpenAiVoice(voice, this.validOpenAiVoice(prefs.ttsVoice, cfg.openai.voice)) };
+    }
+    if (provider === "personal-tts") {
+      return { provider, voice: voice || data.tts.voice || prefs.ttsVoice };
+    }
+    return { provider, voice };
   }
 
   private resolveAutoTtsProvider(userId: string): { provider: string; voice: string } {
@@ -763,33 +818,33 @@ export class TtsService extends Service {
     }
     const cfg = this.getConfig();
     if (cfg.defaultProvider === "openai-tts" && cfg.openai.enabled && cfg.openai.baseUrl) {
-      return { provider: "openai-tts", voice: prefs.ttsVoice || cfg.openai.voice };
+      return { provider: "openai-tts", voice: this.validOpenAiVoice(prefs.ttsVoice, cfg.openai.voice) };
     }
-    return { provider: "edge-tts", voice: prefs.ttsVoice || cfg.edgeTts.defaultVoice };
+    return { provider: "edge-tts", voice: this.validEdgeVoice(prefs.ttsVoice, cfg.edgeTts.defaultVoice) };
   }
 
   resolveTtsChoice(userId: string, requestedProvider = "", requestedVoice = ""): { provider: string; voice: string } {
     const prefs = this.getUserVoicePrefs(userId);
+    const cfg = this.getConfig();
+    const data = this.getUserVoiceData(userId);
     let provider = (requestedProvider || "").trim();
     if (!provider || provider === "auto") {
       const pref = (prefs.ttsProvider || "").trim();
       if (pref && pref !== "auto") provider = pref;
       else {
         const auto = this.resolveAutoTtsProvider(userId);
-        provider = auto.provider;
-        return { provider, voice: requestedVoice || auto.voice || prefs.ttsVoice };
+        const voice = requestedVoice.trim() || auto.voice || prefs.ttsVoice;
+        return this.normalizeTtsChoice(auto.provider, voice, prefs, cfg, data);
       }
     }
-    const cfg = this.getConfig();
-    const data = this.getUserVoiceData(userId);
     let voice = requestedVoice.trim();
     if (!voice) {
       if (provider === "personal-tts") voice = data.tts.voice || prefs.ttsVoice;
-      else if (provider === "cosyvoice") voice = prefs.ttsVoice && !/Neural$/.test(prefs.ttsVoice) ? prefs.ttsVoice : "中文女";
-      else if (provider === "openai-tts") voice = prefs.ttsVoice || cfg.openai.voice;
-      else voice = prefs.ttsVoice || cfg.edgeTts.defaultVoice;
+      else if (provider === "cosyvoice") voice = COSYVOICE_VOICES.includes(prefs.ttsVoice) ? prefs.ttsVoice : COSYVOICE_VOICES[0];
+      else if (provider === "openai-tts") voice = this.validOpenAiVoice(prefs.ttsVoice, cfg.openai.voice);
+      else voice = this.validEdgeVoice(prefs.ttsVoice, cfg.edgeTts.defaultVoice);
     }
-    return { provider, voice };
+    return this.normalizeTtsChoice(provider, voice, prefs, cfg, data);
   }
 
   resolveSttProvider(userId: string, requestedProvider = "", overrides: { localAsrProvider?: string; localAsrModel?: string } = {}): { provider: string; model: string } {
@@ -961,7 +1016,7 @@ export class TtsService extends Service {
       } catch (cosyErr) {
         if (signal?.aborted) throw abortError();
         // CosyVoice is optional; if it is not installed/downloaded, fall back to edge-tts so playback still works.
-        const fallbackVoice = /Neural$/.test(prefs.ttsVoice || "") ? prefs.ttsVoice : cfg.edgeTts.defaultVoice;
+        const fallbackVoice = this.validEdgeVoice(prefs.ttsVoice, cfg.edgeTts.defaultVoice);
         try {
           return await this.synthesize(userId, text, "edge-tts", fallbackVoice, signal);
         } catch (fallbackErr) {
