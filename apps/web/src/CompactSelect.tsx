@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export type CompactSelectOption = { value: string; label: string; group?: string };
@@ -20,6 +20,19 @@ export default function CompactSelect({ value, options, onChange, ariaLabel, tit
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const selected = options.find((o) => o.value === value);
+  // Keep same-group options contiguous (and local agents first) even when the
+  // source list interleaves local and federation-device agents.
+  const sortedOptions = useMemo<CompactSelectOption[]>(() => {
+    if (!options.some((o) => o.group)) return options;
+    const local = options.filter((o) => o.group === "本机");
+    const ungrouped = options.filter((o) => !o.group);
+    const grouped = options
+      .map((o, index) => ({ o, index }))
+      .filter(({ o }) => !!o.group && o.group !== "本机")
+      .sort((a, b) => String(a.o.group || "").localeCompare(String(b.o.group || "")) || a.index - b.index)
+      .map(({ o }) => o);
+    return [...local, ...grouped, ...ungrouped];
+  }, [options]);
 
   const place = useCallback(() => {
     const el = triggerRef.current;
@@ -104,8 +117,8 @@ export default function CompactSelect({ value, options, onChange, ariaLabel, tit
                 maxHeight: pos.maxHeight,
               }}
             >
-              {options.map((o, idx) => {
-                const prev = options[idx - 1];
+              {sortedOptions.map((o: CompactSelectOption, idx: number) => {
+                const prev = sortedOptions[idx - 1];
                 const showGroup = !!o.group && o.group !== prev?.group;
                 return (
                   <Fragment key={`${o.group || ""}:${o.value}`}>
