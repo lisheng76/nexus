@@ -79,7 +79,7 @@ const BUILTIN_AGENTS: Array<{
   commands?: string[];
   builtinKey?: boolean;
 }> = [
-  { id: "llm", name: "通用大模型", description: "调用已添加的 LLM 供应商（OpenAI 兼容 API），请在智能体列表中为它选择默认大模型", kind: "remote", config: { adapter: "openai" }, builtinKey: true },
+  { id: "li", name: "li agent", description: "调用已添加的 LLM 供应商（OpenAI 兼容 API），请在智能体列表中为它选择默认大模型", kind: "remote", config: { adapter: "openai" }, builtinKey: true },
   { id: "echo", name: "Echo（内置测试）", description: "回显用户输入，用于测试聊天/群聊链路", kind: "local", config: { adapter: "echo" }, builtinKey: true },
   { id: "prime-agent", name: "Prime Agent", description: "Prime Agent CLI（RLM Harness，流式 JSON）", kind: "local", commands: ["prime-agent"], config: { adapter: "prime-agent", command: "prime-agent" } },
   { id: "pi", name: "Pi", description: "Pi coding agent CLI（--mode json，流式 JSON）", kind: "local", commands: ["pi"], config: { adapter: "pi", command: "pi" } },
@@ -295,6 +295,41 @@ export class AgentsService extends Service {
   /** Discover known local agent CLIs in PATH and common install directories; returns newly added ids. */
   private seedBuiltins(): string[] {
     this.cleanupObsoleteBuiltins();
+    // One-time rename of the builtin general-purpose agent from "llm" to "li".
+    // chat_sessions.agent_id REFERENCES agents(id) ON UPDATE RESTRICT, so the rename
+    // must update every referencing column first, inside one transaction.
+    try {
+      this.db.transaction(() => {
+        const now2 = nowIso();
+        const hasOld = !!this.db.get<any>("SELECT id FROM agents WHERE id = 'llm'");
+        const hasNew = !!this.db.get<any>("SELECT id FROM agents WHERE id = 'li'");
+        if (hasOld || hasNew) {
+          // Repoint every column named agent_id in any table at the new id.
+          const tables = this.db.all<any>("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => String(r.name));
+          for (const t of tables) {
+            if (t === "agents") continue;
+            try {
+              const cols = this.db.all<any>(`PRAGMA table_info(${t})`).map((c) => String(c.name));
+              if (!cols.includes("agent_id")) continue;
+              if (hasNew) {
+                this.db.run(`UPDATE OR IGNORE ${t} SET agent_id = 'li' WHERE agent_id = 'llm'`);
+                this.db.run(`DELETE FROM ${t} WHERE agent_id = 'llm'`);
+              } else {
+                this.db.run(`UPDATE OR IGNORE ${t} SET agent_id = 'li' WHERE agent_id = 'llm'`);
+              }
+            } catch { /* best-effort per table */ }
+          }
+          if (hasOld && hasNew) {
+            // Both rows exist (seed inserted "li" before an earlier failed migration):
+            // drop the stale duplicate after repointing its references.
+            this.db.run("DELETE FROM agents WHERE id = 'llm'");
+          } else if (hasOld) {
+            this.db.run("UPDATE agents SET id = 'li', name = 'li agent', updated_at = ? WHERE id = 'llm'", now2);
+          }
+          this.db.run("UPDATE agents SET name = 'li agent', updated_at = ? WHERE id = 'li' AND name != 'li agent'", now2);
+        }
+      });
+    } catch { /* migration is best-effort */ }
     const now = nowIso();
     const added: string[] = [];
     for (const b of BUILTIN_AGENTS) {
