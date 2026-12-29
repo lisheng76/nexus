@@ -1,6 +1,42 @@
 import { useEffect, useState } from "react";
 import FilePreview from "./FilePreview";
 import { copyText } from "./clipboard";
+import { api } from "./api";
+
+function WebPreview({ endpoint, path, draft }: { endpoint: string; path: string; draft?: string }) {
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let closed = false;
+    let session = "";
+    let timer: number | undefined;
+    const release = () => {
+      if (session) void api(session, { method: "DELETE", keepalive: true }).catch(() => {});
+    };
+    setUrl("");
+    setError("");
+    void api<{ url: string; session: string }>(endpoint, {
+      method: "POST", body: JSON.stringify({ path, draft }),
+    }).then(result => {
+      session = result.session;
+      if (closed) return release();
+      setUrl(result.url);
+      timer = window.setInterval(() => {
+        void api(session, { method: "POST" }).catch(e => {
+          if (!closed && [401, 403, 404].includes(e.status)) {
+            window.clearInterval(timer);
+            setError("预览已过期，请刷新预览");
+          }
+        });
+      }, 120000);
+    }).catch(e => { if (!closed) setError(e.message); });
+    return () => { closed = true; window.clearInterval(timer); release(); };
+  }, [endpoint, path, draft]);
+  if (error) return <div className="banner error">{error}</div>;
+  if (!url) return <div className="muted pad">正在加载网页…</div>;
+  return <iframe className="file-preview-html files-html-preview" title={path} src={url}
+    sandbox="allow-scripts allow-pointer-lock" allow="fullscreen; autoplay; gamepad" allowFullScreen referrerPolicy="no-referrer" />;
+}
 
 export type FileContentPanelProps = {
   path: string;
@@ -13,8 +49,7 @@ export type FileContentPanelProps = {
   saving?: boolean;
   downloadHref?: string;
   onDownload?: () => void;
-  rawUrl?: string;
-  htmlPreviewDoc?: string;
+  webPreviewEndpoint: string;
   previewUrl?: string;
   onShare?: () => Promise<string | null>;
   onClose?: () => void;
@@ -26,10 +61,11 @@ export type FileContentPanelProps = {
 
 export default function FileContentPanel({
   path, name, isText, content, draft, onDraftChange, onSave, saving,
-  downloadHref, onDownload, rawUrl, htmlPreviewDoc, previewUrl, onShare, onClose,
+  downloadHref, onDownload, webPreviewEndpoint, previewUrl, onShare, onClose,
   error, msg, onClearError, onClearMsg,
 }: FileContentPanelProps) {
   const [preview, setPreview] = useState(false);
+  const [reload, setReload] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
   const [shareBusy, setShareBusy] = useState(false);
@@ -82,9 +118,10 @@ export default function FileContentPanel({
               )}
             </div>
             <div className="actions">
-              {isWebFile && (rawUrl || htmlPreviewDoc !== undefined) && (
+              {isWebFile && (
                 <button type="button" onClick={() => setPreview((v) => !v)}>{preview ? "返回编辑" : "预览"}</button>
               )}
+              {isWebFile && preview && <button type="button" onClick={() => setReload(n => n + 1)}>刷新预览</button>}
               {onShare && (
                 <button type="button" onClick={() => void doShare()} disabled={shareBusy}>{shareBusy ? "生成中…" : "分享"}</button>
               )}
@@ -105,10 +142,9 @@ export default function FileContentPanel({
               <button type="button" onClick={() => { setShareUrl(""); setCopied(false); }}>关闭</button>
             </div>
           )}
+          {isWebFile && !preview && <div className="muted small">预览会运行脚本，允许读取当前目录及子目录的网页资源。请仅预览可信网页。</div>}
           {isWebFile && preview && (
-            htmlPreviewDoc !== undefined
-              ? <iframe className="file-preview-html files-html-preview" sandbox="" srcDoc={htmlPreviewDoc} title={path} />
-              : <iframe className="file-preview-html files-html-preview" sandbox="" src={rawUrl} title={path} />
+            <WebPreview key={reload} endpoint={webPreviewEndpoint} path={path} draft={draft === content ? undefined : draft} />
           )}
           {isText && !(isWebFile && preview) && (
             <textarea className="file-editor" value={draft} onChange={(e) => onDraftChange(e.target.value)} spellCheck={false} />

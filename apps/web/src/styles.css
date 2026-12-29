@@ -291,6 +291,14 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .crumbs button { padding: 3px 6px; font-size: 0.78rem; background: transparent; border: 0; color: var(--accent); }
 .files-table tr.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .files-row-actions { white-space: nowrap; }
+.files-table tr[aria-selected] { cursor: pointer; }
+.files-table .file-select { background: transparent; border: 0; padding: 4px; font-size: inherit; min-width: 0; }
+.file-tools, .file-clipboard { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.file-tools { margin: 10px 0; }
+.file-tools input { flex: 1 1 140px; min-width: 0; }
+.file-tools select { width: auto; max-width: 100%; }
+.file-clipboard { flex: 1 0 100%; min-width: 0; background: var(--panel2); border-radius: 8px; padding: 6px 8px; }
+.file-clipboard span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .82rem; }
 .files-row-actions > * + * { margin-left: 4px; }
 .files-row-actions .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; min-width: 28px; padding: 0; font-size: 0.82rem; line-height: 1; vertical-align: middle; }
 .small-link-btn { padding: 4px 8px; font-size: 0.78rem; }

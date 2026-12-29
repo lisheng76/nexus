@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import FileContentPanel from "./FileContentPanel";
+import { useFileTools } from "./FileTools";
 
 type Entry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
+type Listing = { path: string; entries: Entry[]; writable?: boolean };
 
 function errMessage(e: unknown): string {
   if (e instanceof ApiError) return `${e.message} (${e.code})`;
@@ -14,7 +16,7 @@ function fmtSize(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 function isTextName(name: string): boolean {
-  return /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|xml|csv|yml|yaml|toml|ini|log|sh|ps1|sql|conf|env)$/i.test(name) || !/\.[a-z0-9]{2,6}$/i.test(name);
+  return /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|xhtml|xml|csv|yml|yaml|toml|ini|log|sh|ps1|sql|conf|env)$/i.test(name) || !/\.[a-z0-9]{2,6}$/i.test(name);
 }
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -30,6 +32,11 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
   const [devices, setDevices] = useState<any[]>([]);
   const [deviceId, setDeviceId] = useState("");
   const [path, setPath] = useState("");
+  const [pathInput, setPathInput] = useState<string | null>(null);
+  const listing = useRef(0);
+  const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [readOnly, setReadOnly] = useState(false);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [selected, setSelected] = useState("");
   const [content, setContent] = useState("");
@@ -48,18 +55,26 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
   const apiBase = useCallback((suffix: string) => apiBaseFor(suffix, deviceId), [apiBaseFor, deviceId]);
 
   const loadList = useCallback(async (target?: string) => {
+    const request = ++listing.current;
+    setLoading(true);
     try {
       const p = target !== undefined ? target : path;
       const q = p ? `?path=${encodeURIComponent(p)}` : "";
-      const res = await api<{ path: string; parent?: string; entries: Entry[] }>(apiBase(`list${q}`));
+      const res = await api<Listing>(apiBase(`list${q}`));
+      if (request !== listing.current) return;
+      setErr(""); setReadOnly(res.writable === false);
       setEntries(res.entries || []);
       setPath(res.path || p);
-    } catch (e) { setErr(errMessage(e)); }
+      setPathInput(null);
+    } catch (e) { if (request === listing.current) setErr(errMessage(e)); }
+    finally { if (request === listing.current) setLoading(false); }
   }, [apiBase, path]);
 
   // Mode-specific bootstrap (the component is keyed by mode in FilesView, so state never leaks between local/remote).
   useEffect(() => {
     let cancelled = false;
+    const request = ++listing.current;
+    setLoading(true);
     setErr("");
     setRoots([]); setEntries([]); setPath(""); setSelected(""); setPreviewUrl(""); setContent(""); setDraft("");
     if (mode === "local") {
@@ -70,47 +85,54 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           setRoots(r.roots || []);
           if ((r.roots || []).length) {
             const target = r.roots[0].path;
-            const res = await api<{ path: string; entries: Entry[] }>(apiBaseFor(`list?path=${encodeURIComponent(target)}`, ""));
-            if (cancelled) return;
+            const res = await api<Listing>(apiBaseFor(`list?path=${encodeURIComponent(target)}`, ""));
+            if (cancelled || request !== listing.current) return;
+            setReadOnly(res.writable === false);
             setEntries(res.entries || []);
             setPath(res.path || target);
           }
-        } catch (e) { if (!cancelled) setErr(errMessage(e)); }
+        } catch (e) { if (!cancelled && request === listing.current) setErr(errMessage(e)); }
+        finally { if (!cancelled && request === listing.current) setLoading(false); }
       })();
     } else {
       void (async () => {
         try {
           const d = await api<{ devices: any[] }>("/api/v1/federation/devices");
           if (cancelled) return;
-          const list = (d.devices || []).filter((x: any) => x.online !== false);
+          const list = [...(d.devices || [])].sort((a, b) => Number(a.online === false) - Number(b.online === false));
           setDevices(list);
           if (list.length) setDeviceId(list[0].id);
-          else { setDeviceId(""); setEntries([]); setPath(""); }
-        } catch (e) { if (!cancelled) setErr(errMessage(e)); }
+          else { setDeviceId(""); setEntries([]); setPath(""); setLoading(false); }
+        } catch (e) { if (!cancelled) { setErr(errMessage(e)); setLoading(false); } }
       })();
     }
     return () => { cancelled = true; };
-  }, [mode, apiBaseFor]);
+  }, [mode, apiBaseFor, retry]);
 
   // Remote device selected/changed: load that device's roots and first directory.
   useEffect(() => {
     if (mode !== "remote" || !deviceId) return;
     let cancelled = false;
+    const request = ++listing.current;
+    setPathInput(null); setLoading(true); setReadOnly(false);
     setErr("");
     setRoots([]); setEntries([]); setPath(""); setSelected(""); setPreviewUrl(""); setContent(""); setDraft("");
     void (async () => {
       try {
         const r = await api<{ roots: Array<{ name: string; path: string }> }>(apiBaseFor("roots", deviceId));
         if (cancelled) return;
+        if (!r.roots?.length) throw new Error("设备未返回可浏览的目录，请刷新重试。");
         setRoots(r.roots || []);
         if ((r.roots || []).length) {
           const target = r.roots[0].path;
-          const res = await api<{ path: string; entries: Entry[] }>(apiBaseFor(`list?path=${encodeURIComponent(target)}`, deviceId));
-          if (cancelled) return;
+          const res = await api<Listing>(apiBaseFor(`list?path=${encodeURIComponent(target)}`, deviceId));
+          if (cancelled || request !== listing.current) return;
+          setReadOnly(res.writable === false);
           setEntries(res.entries || []);
           setPath(res.path || target);
         }
-      } catch (e) { if (!cancelled) setErr(errMessage(e)); }
+      } catch (e) { if (!cancelled && request === listing.current) setErr(errMessage(e)); }
+      finally { if (!cancelled && request === listing.current) setLoading(false); }
     })();
     return () => { cancelled = true; };
   }, [mode, deviceId, apiBaseFor]);
@@ -218,8 +240,12 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
     } catch (e) { setErr(errMessage(e)); }
   }
 
-  const rawUrl = selected && mode === "local" ? apiBase(`raw?path=${encodeURIComponent(selected)}`) : "";
   const selectedEntry = selected ? entries.find((e) => e.path === selected) || null : null;
+  const home = roots.find(r => r.name === "主目录");
+  const blockWrite = !path || loading || pathInput !== null || readOnly;
+  const tools = useFileTools(entries, { scope: mode, path, deviceId }, mode === "local" ? "本机" : devices.find(d => d.id === deviceId)?.name || deviceId, () => loadList(path), blockWrite);
+  const parent = path.replace(/[\\/]+$/, "").replace(/[^\\/]+$/, "");
+  function navigate(dir: string) { setSelected(""); void loadList(dir); }
 
   return (
     <div className="stack host-files-page">
@@ -227,45 +253,61 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
       {msg && <div className="banner ok">{msg}</div>}
       {mode === "remote" && (
         <div className="inline-form wrap">
-          <label>远程设备 <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)}><option value="">选择设备</option>{devices.map((d) => <option key={d.id} value={d.id}>{d.name || d.id}{d.online === false ? "（离线）" : ""}</option>)}</select></label>
+          <label>远程设备 <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)}><option value="" disabled>选择设备</option>{devices.map((d) => <option key={d.id} value={d.id}>{d.name || d.id}{d.online === false ? "（离线）" : ""}</option>)}</select></label>
         </div>
       )}
       <div className="inline-form wrap">
-        <label>路径 <input value={path} onChange={(e) => setPath(e.target.value)} style={{ minWidth: 320 }} onKeyDown={(e) => { if (e.key === "Enter") void loadList(path); }} /></label>
-        <button type="button" onClick={() => void loadList(path)}>打开</button>
+        <label>路径 <input value={pathInput ?? path} onChange={(e) => { listing.current++; setLoading(false); setPathInput(e.target.value); }} style={{ minWidth: 240 }} onKeyDown={(e) => { if (e.key === "Enter") navigate(pathInput ?? path); }} /></label>
+        <button type="button" onClick={() => navigate(pathInput ?? path)}>打开</button>
+        <button type="button" disabled={!parent} onClick={() => navigate(parent)}>上一级</button>
         {roots.map((r) => <button key={r.path} type="button" className="small-btn" onClick={() => { setSelected(""); setPreviewUrl(""); void loadList(r.path); }}>{r.name}</button>)}
-        <label className="attach-btn">上传文件<input type="file" multiple hidden onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} /></label>
-        <button type="button" onClick={() => void mkdir()}>新建文件夹</button>
-        <button type="button" onClick={() => void loadList()}>刷新</button>
+        <label className="attach-btn" aria-disabled={blockWrite}>上传文件<input type="file" multiple hidden disabled={blockWrite} onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} /></label>
+        <button type="button" disabled={blockWrite} onClick={() => void mkdir()}>新建文件夹</button>
+        <button type="button" disabled={loading} onClick={() => {
+          if (path) void loadList();
+          else { setDeviceId(""); setRetry(n => n + 1); }
+        }}>刷新</button>
       </div>
       <div className={`files-layout${selected ? "" : " no-preview"}`}>
       <section className="card files-list-card">
+        {readOnly && path && <div className="banner" role="status">
+          当前目录 {path} 只读，请进入可写目录后再粘贴。
+          {home && home.path !== path && <button type="button" className="small-btn" onClick={() => navigate(home.path)}>打开主目录</button>}
+        </div>}
+        {tools.toolbar}
         <table className="table files-table">
           <thead><tr><th>名称</th><th>类型 / 大小</th><th>修改时间</th><th></th></tr></thead>
           <tbody>
-            {entries.map((ent) => (
-              <tr key={ent.path} className={selected === ent.path ? "selected" : ""}>
+            {tools.visible.map((ent) => (
+              <tr key={ent.path} {...tools.row(ent)}>
                 <td>
-                  <button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button>
+                  <button type="button" className="file-select" aria-label={`选中 ${ent.name}`} title="选中并显示操作">{ent.type === "dir" ? "📁" : "📄"}</button>
+                  <button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.name}</button>
+                  {tools.parentLabel(ent)}
                   <div className="file-row-date muted small">{new Date(ent.mtimeMs).toLocaleString()}</div>
                 </td>
                 <td className="muted">{ent.type === "dir" ? "目录" : fmtSize(ent.size)}</td>
                 <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
                 <td className="files-row-actions">
+                  {tools.active === ent.path && <>
+                  {tools.actions(ent)}
                   {mode === "local"
                     ? <a className="button-link small-link-btn icon-btn" href={`${apiBase("download")}?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</a>
                     : <button className="small-btn icon-btn" type="button" onClick={() => void downloadEntry(ent)} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</button>}
-                  <button className="small-btn icon-btn" type="button" onClick={() => void rename(ent)} title="重命名" aria-label="重命名">✎</button>
-                  <button className="danger small-btn icon-btn" type="button" onClick={() => void remove(ent)} title="删除" aria-label="删除">🗑</button>
+                  <button className="small-btn icon-btn" type="button" disabled={blockWrite} onClick={() => void rename(ent)} title="重命名" aria-label="重命名">✎</button>
+                  <button className="danger small-btn icon-btn" type="button" disabled={blockWrite} onClick={() => void remove(ent)} title="删除" aria-label="删除">🗑</button>
+                  </>}
                 </td>
               </tr>
             ))}
-            {!entries.length && <tr><td colSpan={4} className="muted">空目录</td></tr>}
+            {loading && <tr><td colSpan={4} className="muted" role="status">{mode === "remote" && !deviceId ? "正在获取设备列表…" : "正在加载目录…"}</td></tr>}
+            {!loading && !tools.visible.length && <tr><td colSpan={4} className="muted">{path ? tools.empty : err ? "加载失败，请刷新重试" : mode === "remote" && !devices.length ? "暂无关联设备，请刷新重试" : "请选择目录"}</td></tr>}
           </tbody>
         </table>
       </section>
       {selected && (
         <FileContentPanel
+          key={`${deviceId}:${selected}`}
           path={selected}
           name={selected.split(/[\\/]/).pop() || selected}
           isText={isText}
@@ -276,8 +318,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           saving={busy}
           downloadHref={mode === "local" ? `${apiBase("download")}?path=${encodeURIComponent(selected)}` : undefined}
           onDownload={mode === "remote" && selectedEntry ? () => void downloadEntry(selectedEntry) : undefined}
-          rawUrl={mode === "local" ? (rawUrl || undefined) : undefined}
-          htmlPreviewDoc={mode === "remote" && isText ? draft : undefined}
+          webPreviewEndpoint={apiBase("preview")}
           previewUrl={isText ? undefined : (previewUrl || undefined)}
           onShare={shareSelected}
           onClose={() => { setSelected(""); setContent(""); setDraft(""); setPreviewUrl(""); }}

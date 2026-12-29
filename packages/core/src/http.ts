@@ -98,12 +98,16 @@ function splitPath(pathname: string): string[] {
 }
 
 function matchRoute(route: Route, pathSegments: string[]): Record<string, string> | null {
-  if (route.segments.length !== pathSegments.length) return null;
+  const tail = route.segments.at(-1)?.startsWith("*");
+  if (tail ? pathSegments.length < route.segments.length : route.segments.length !== pathSegments.length) return null;
   const params: Record<string, string> = {};
   for (let i = 0; i < route.segments.length; i++) {
     const rs = route.segments[i];
     const ps = pathSegments[i];
-    if (rs.startsWith(":")) {
+    if (tail && i === route.segments.length - 1) {
+      // Preserve segment boundaries so handlers can reject encoded separators.
+      params[rs.slice(1)] = pathSegments.slice(i).join("/");
+    } else if (rs.startsWith(":")) {
       params[rs.slice(1)] = decodeURIComponent(ps);
     } else if (rs !== ps) {
       return null;

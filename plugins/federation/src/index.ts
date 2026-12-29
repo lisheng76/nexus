@@ -49,6 +49,9 @@ interface AgentsLike {
   run(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult>;
 }
 interface FilesLike {
+  transferForPeer(request: unknown): Promise<unknown>;
+  openPreview(owner: string, name: string, draft: unknown, load: (asset: string) => Promise<{bytes: Buffer}>): {url: string; session: string};
+  previewForPeer(entry: string, asset: string): Promise<any>;
   workspaceRoot(userId: string): string;
   hostListRootsForPeer(): Array<{ name: string; path: string }>;
   hostListForPeer(path: string): Promise<any>;
@@ -420,6 +423,7 @@ export class FederationService extends Service {
     };
     peerFsProxy("GET", "roots", false);
     peerFsProxy("GET", "list", false);
+    peerFsProxy("POST", "search", false);
     peerFsProxy("GET", "read", false);
     peerFsProxy("GET", "raw", false);
     peerFsProxy("GET", "archive", false);
@@ -428,6 +432,30 @@ export class FederationService extends Service {
     peerFsProxy("POST", "delete", true);
     peerFsProxy("POST", "move", true);
     peerFsProxy("POST", "upload", true);
+
+    http.post("/api/v1/federation/devices/:id/fs/preview", async rc => {
+      const actor = await this.requireSuper(rc);
+      const id = this.requireDevice(rc.params.id).id;
+      const body = await rc.readJson();
+      const entry = String(body?.path || "");
+      const name = entry.split(/[\\/]/).pop() || "";
+      const load = async (asset: string) => {
+        const query = new URLSearchParams({ entry, asset });
+        const data = await this.callPeer(this.requireDevice(id), "GET", `/api/v1/peer/fs/preview?${query}`);
+        return { bytes: Buffer.from(data.dataBase64, "base64") };
+      };
+      // Fetch the entry while the caller can still see peer errors (offline,
+      // old gateway, size limit), and avoid a second transfer on navigation.
+      let initial: { bytes: Buffer } | undefined = await load(name);
+      rc.sendJson(200, this.files.openPreview(actor.id, name, body?.draft, async asset => {
+        if (asset === name && initial) {
+          const page = initial;
+          initial = undefined;
+          return page;
+        }
+        return load(asset);
+      }));
+    });
 
     http.post("/api/v1/federation/devices/:id/fs/share", async (rc) => {
       const actor = await this.requireSuper(rc);
@@ -634,6 +662,15 @@ export class FederationService extends Service {
     });
     wrap("GET", "/api/v1/peer/fs/read", async (rc) => {
       rc.sendJson(200, await this.files.hostReadTextForPeer(String(rc.query.get("path") || "")));
+    });
+    wrap("POST", "/api/v1/peer/fs/search", async (rc, fromId, body) => {
+      rc.sendJson(200, await this.files.searchForPeer(body, fromId));
+    });
+    wrap("POST", "/api/v1/peer/fs/transfer", async (rc, _fromId, body) => {
+      rc.sendJson(200, await this.files.transferForPeer(body));
+    });
+    wrap("GET", "/api/v1/peer/fs/preview", async rc => {
+      rc.sendJson(200, await this.files.previewForPeer(rc.query.get("entry") || "", rc.query.get("asset") || ""));
     });
     wrap("GET", "/api/v1/peer/fs/raw", async (rc) => {
       rc.sendJson(200, await this.files.hostReadBase64ForPeer(String(rc.query.get("path") || "")));
@@ -1116,6 +1153,9 @@ export class FederationService extends Service {
     if (method === "GET" && p === "/api/v1/peer/fs/roots") return { roots: this.files.hostListRootsForPeer() };
     if (method === "GET" && p === "/api/v1/peer/fs/list") return await this.files.hostListForPeer(String(url.searchParams.get("path") || ""));
     if (method === "GET" && p === "/api/v1/peer/fs/read") return await this.files.hostReadTextForPeer(String(url.searchParams.get("path") || ""));
+    if (method === "POST" && p === "/api/v1/peer/fs/search") return await this.files.searchForPeer(body, fromId);
+    if (method === "POST" && p === "/api/v1/peer/fs/transfer") return await this.files.transferForPeer(body);
+    if (method === "GET" && p === "/api/v1/peer/fs/preview") return await this.files.previewForPeer(url.searchParams.get("entry") || "", url.searchParams.get("asset") || "");
     if (method === "GET" && p === "/api/v1/peer/fs/raw") return await this.files.hostReadBase64ForPeer(String(url.searchParams.get("path") || ""));
     if (method === "GET" && p === "/api/v1/peer/fs/archive") return await this.files.hostArchiveBase64ForPeer(String(url.searchParams.get("path") || ""));
     if (method === "POST" && p === "/api/v1/peer/fs/write") return await this.files.hostWriteForPeer(String(body?.path || ""), String(body?.content || ""));
@@ -1196,18 +1236,25 @@ export class FederationService extends Service {
     return Array.from(new Set(urls.filter(Boolean)));
   }
 
+  // Remember a working relay briefly when a mobile network cannot reach LAN addresses.
+  private fileRelayUntil = new Map<string, number>();
+
   async callPeer(deviceOrId: DeviceRow | string, method: string, path: string, body?: unknown): Promise<any> {
     const dev = typeof deviceOrId === "string" ? this.requireDevice(deviceOrId) : deviceOrId;
     const m = method.toUpperCase();
     const bodyText = body === undefined ? undefined : JSON.stringify(body);
     let lastError: unknown = null;
-    for (const base of this.directUrls(dev)) {
+    const fileRequest = path.startsWith("/api/v1/peer/fs/");
+    const canRelay = fileRequest && this.relayOnline && !!dev.public_key;
+    const useRelay = canRelay && (this.fileRelayUntil.get(dev.id) || 0) > Date.now();
+    const browsing = m === "GET" && /^\/api\/v1\/peer\/fs\/(roots|list)(\?|$)/.test(path);
+    for (const base of useRelay ? [] : this.directUrls(dev)) {
       try {
         const res = await fetch(`${base}${path}`, {
           method: m,
           headers: this.peerHeaders(m, path, body, dev.token || ""),
           body: bodyText,
-          signal: AbortSignal.timeout(20000),
+          signal: AbortSignal.timeout(canRelay && browsing ? 1200 : 20000),
         });
         const text = await res.text();
         let data: any = null;
@@ -1216,6 +1263,7 @@ export class FederationService extends Service {
           const err = data?.error || {};
           throw new HttpError(res.status, String(err.code || "PEER_ERROR"), String(err.message || `HTTP ${res.status}`));
         }
+        if (fileRequest) this.fileRelayUntil.delete(dev.id);
         return data;
       } catch (e) {
         if (e instanceof HttpError) {
@@ -1235,7 +1283,11 @@ export class FederationService extends Service {
           clearTimeout(timer); this.pendingRpc.delete(id);
           reject(new HttpError(503, "DEVICE_OFFLINE", `无法连接设备：${String((lastError as Error)?.message || (e as Error)?.message || e)}`));
         });
+      }).catch(error => {
+        if (useRelay) this.fileRelayUntil.delete(dev.id);
+        throw error;
       });
+      if (canRelay && !useRelay && lastError) this.fileRelayUntil.set(dev.id, Date.now() + 60000);
       return result;
     }
     throw new HttpError(503, "DEVICE_OFFLINE", `无法连接设备：${String((lastError as Error)?.message || "offline")}`);

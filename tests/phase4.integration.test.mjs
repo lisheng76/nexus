@@ -191,7 +191,7 @@ process.stdin.on("end", () => {
 
   // 5) Built-in OpenAI-compatible LLM agent exists.
   const agentList = await admin.api("GET", "/api/v1/admin/agents");
-  assert.ok(agentList.data.agents.some((a) => a.id === "llm" && a.config.adapter === "openai"));
+  assert.ok(agentList.data.agents.some((a) => a.id === "li" && a.config.adapter === "openai"));
 
   // 6) Agent LLM selection validation + creation.
   assert.equal((await admin.api("POST", "/api/v1/admin/agents", {
@@ -222,7 +222,7 @@ process.stdin.on("end", () => {
   });
   assert.equal(primeAgent.status, 201);
 
-  assert.equal((await admin.api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["mock-llm", "model-echo", "llm", "prime-model"] })).status, 200);
+  assert.equal((await admin.api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["mock-llm", "model-echo", "li", "prime-model"] })).status, 200);
 
   // 8) Chat uses the agent's selected provider/model (baseUrl/key/model all from provider).
   const sess = await alice.api("POST", "/api/v1/chat/sessions", { agentId: "mock-llm" });

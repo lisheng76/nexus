@@ -126,8 +126,8 @@ test("Per-user agent settings: granted agents configurable per user only (model 
     id: "not-granted", name: "Not Granted", kind: "local", scope: "system", config: { adapter: "echo" },
   });
   assert.equal(notGranted.status, 201);
-  assert.equal((await admin.api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["echo", "ctx-probe", "llm"] })).status, 200);
-  assert.equal((await admin.api("PUT", `/api/v1/users/${bobId}/agents`, { agentIds: ["ctx-probe", "llm"] })).status, 200);
+  assert.equal((await admin.api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["echo", "ctx-probe", "li"] })).status, 200);
+  assert.equal((await admin.api("PUT", `/api/v1/users/${bobId}/agents`, { agentIds: ["ctx-probe", "li"] })).status, 200);
 
   // Users can add personal providers; admin can add a system provider.
   const aliceProv = await alice.api("POST", "/api/v1/providers", { name: "Alice LLM", baseUrl: mockBase, apiKey: "sk-alice", models: ["model-a"], defaultModel: "model-a" });
@@ -144,7 +144,7 @@ test("Per-user agent settings: granted agents configurable per user only (model 
   const aliceList = await alice.api("GET", "/api/v1/agents/settings");
   assert.equal(aliceList.status, 200);
   const ids = aliceList.data.agents.map((a) => a.id);
-  assert.ok(ids.includes("ctx-probe") && ids.includes("llm") && ids.includes("echo"));
+  assert.ok(ids.includes("ctx-probe") && ids.includes("li") && ids.includes("echo"));
   assert.ok(!ids.includes("not-granted"));
   assert.equal(JSON.stringify(aliceList.data).includes("adapter"), false);
   assert.equal(aliceList.data.agents.find((a) => a.id === "ctx-probe").settings.customInstruction, "");
@@ -202,8 +202,8 @@ test("Per-user agent settings: granted agents configurable per user only (model 
   assert.match(groupReply.content.find((b) => b.type === "text").text, /ALICE_ONLY_RULE/);
 
   // Per-user LLM provider/model override: Alice and Bob use their own provider/key/model/instruction on the same agent.
-  assert.equal((await alice.api("PUT", "/api/v1/agents/settings/llm", { llmProviderId: aliceP, llmModel: "model-a", customInstruction: "ALICE_SYSTEM_RULE" })).status, 200);
-  assert.equal((await bob.api("PUT", "/api/v1/agents/settings/llm", { llmProviderId: bobP, llmModel: "model-b", customInstruction: "BOB_SYSTEM_RULE" })).status, 200);
+  assert.equal((await alice.api("PUT", "/api/v1/agents/settings/li", { llmProviderId: aliceP, llmModel: "model-a", customInstruction: "ALICE_SYSTEM_RULE" })).status, 200);
+  assert.equal((await bob.api("PUT", "/api/v1/agents/settings/li", { llmProviderId: bobP, llmModel: "model-b", customInstruction: "BOB_SYSTEM_RULE" })).status, 200);
 
   async function chatOnce(cl, agentId, content) {
     const s = await cl.api("POST", "/api/v1/chat/sessions", { agentId });
@@ -219,7 +219,7 @@ test("Per-user agent settings: granted agents configurable per user only (model 
     return last;
   }
 
-  const aliceLlm = await chatOnce(alice, "llm", "hi");
+  const aliceLlm = await chatOnce(alice, "li", "hi");
   assert.equal(aliceLlm.status, "done", JSON.stringify(aliceLlm));
   assert.equal(aliceLlm.content.find((b) => b.type === "text").text, "MOCK:model-a");
   const aCall = calls.at(-1);
@@ -229,7 +229,7 @@ test("Per-user agent settings: granted agents configurable per user only (model 
   assert.ok(aSystem.includes("ALICE_SYSTEM_RULE"), aSystem);
   assert.ok(!aSystem.includes("BOB_SYSTEM_RULE"), aSystem);
 
-  const bobLlm = await chatOnce(bob, "llm", "hi");
+  const bobLlm = await chatOnce(bob, "li", "hi");
   assert.equal(bobLlm.status, "done", JSON.stringify(bobLlm));
   assert.equal(bobLlm.content.find((b) => b.type === "text").text, "MOCK:model-b");
   const bCall = calls.at(-1);
@@ -241,17 +241,17 @@ test("Per-user agent settings: granted agents configurable per user only (model 
 
   // Global agent config was not modified by per-user settings.
   const adminAgents = (await admin.api("GET", "/api/v1/admin/agents")).data.agents;
-  assert.equal(adminAgents.find((a) => a.id === "llm").config.llmProviderId, undefined);
+  assert.equal(adminAgents.find((a) => a.id === "li").config.llmProviderId, undefined);
   const adminAliceSettings = (await admin.api("GET", "/api/v1/agents/settings"));
   assert.equal(adminAliceSettings.status, 200);
 
   // Reset Bob's settings.
-  const reset = await bob.api("PUT", "/api/v1/agents/settings/llm", { llmProviderId: "", llmModel: "", customInstruction: "" });
+  const reset = await bob.api("PUT", "/api/v1/agents/settings/li", { llmProviderId: "", llmModel: "", customInstruction: "" });
   assert.equal(reset.status, 200);
   assert.equal(reset.data.settings.llmProviderId, "");
   assert.equal(reset.data.settings.customInstruction, "");
-  const bobAfterReset = (await bob.api("GET", "/api/v1/agents/settings")).data.agents.find((a) => a.id === "llm");
+  const bobAfterReset = (await bob.api("GET", "/api/v1/agents/settings")).data.agents.find((a) => a.id === "li");
   assert.equal(bobAfterReset.settings.llmProviderId, "");
-  const aliceStill = (await alice.api("GET", "/api/v1/agents/settings")).data.agents.find((a) => a.id === "llm");
+  const aliceStill = (await alice.api("GET", "/api/v1/agents/settings")).data.agents.find((a) => a.id === "li");
   assert.equal(aliceStill.settings.llmProviderId, aliceP);
 });

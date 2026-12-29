@@ -51,10 +51,19 @@ def http_json(opener, url, timeout=30, retries=3):
     raise last_error or RuntimeError("request failed")
 
 
-def download_file(opener, url, dest, expected_size=0, expected_sha256="", provider="", rel_path=""):
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def download_file(opener, url, dest, expected_size=0, expected_sha256="", provider="", rel_path="", verify=False):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     try:
-        if os.path.isfile(dest) and expected_size and os.path.getsize(dest) == expected_size:
+        if (os.path.isfile(dest) and expected_size and os.path.getsize(dest) == expected_size
+                and (not verify or sha256_file(dest) == expected_sha256)):
             emit({"event": "progress", "provider": provider, "file": rel_path, "done": expected_size, "total": expected_size})
             return dest
     except OSError:
@@ -103,15 +112,9 @@ def download_file(opener, url, dest, expected_size=0, expected_sha256="", provid
             actual = os.path.getsize(part) if os.path.isfile(part) else 0
             if expected_size and actual != expected_size:
                 raise RuntimeError(f"incomplete download: {actual}/{expected_size} bytes")
-            if expected_sha256 and actual <= 100 * 1024 * 1024:
-                h = hashlib.sha256()
-                with open(part, "rb") as fh:
-                    for block in iter(lambda: fh.read(1024 * 1024), b""):
-                        h.update(block)
-                if h.hexdigest().lower() != expected_sha256.lower():
+            if expected_sha256 and (verify or actual <= 100 * 1024 * 1024):
+                if sha256_file(part) != expected_sha256.lower():
                     raise RuntimeError("sha256 mismatch")
-            if os.path.exists(dest):
-                os.remove(dest)
             os.replace(part, dest)
             emit({"event": "progress", "provider": provider, "file": rel_path, "done": actual, "total": expected_size or actual})
             return dest
@@ -215,7 +218,20 @@ def main():
             continue
         emit({"event": "start", "provider": provider, "repo": repo, "dest": args.dest})
         try:
-            if provider == "modelscope":
+            if args.primary_repo == "iic/CosyVoice2-0.5B":
+                # Nexus runs single-utterance inference with its bundled Qwen implementation.
+                # Never download unused training, batch, JIT or duplicate base weights.
+                with open(os.path.join(os.path.dirname(__file__), "cosyvoice2-files.json"), encoding="utf-8") as f:
+                    files = json.load(f)
+                if provider == "modelscope":
+                    base = os.environ.get("NEXUS_MODELSCOPE_ENDPOINT", "").rstrip("/") or "https://modelscope.cn"
+                    prefix = f"{base}/models/{repo}/resolve/master"
+                else:
+                    prefix = f"{hf_endpoint}/{repo}/resolve/main"
+                for path, (size, digest) in files.items():
+                    download_file(opener, f"{prefix}/{path}", os.path.join(args.dest, path), size, digest, provider, path, verify=True)
+                result = args.dest
+            elif provider == "modelscope":
                 result = download_modelscope(opener, ms_endpoint, repo, args.dest)
             else:
                 result = download_hf_mirror(opener, hf_endpoint, repo, args.dest)

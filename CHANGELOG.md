@@ -2,6 +2,25 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.9.0] - 2026-12-30
+
+### Added
+- [li agent handbook](docs/li-agent.md), parallel read operations and bounded delegation with text, file-copy and command modes.
+- Personal tool feedback, evidence-based skill edits, five restore points per skill and a workspace report with usage and tool outcomes.
+- On-demand skill retrieval with incremental updates. Idle maintenance groups duplicates, flags similar procedures and demotes inactive personal skills after 90 days. Original records remain available.
+- Interactive web project previews, recursive file search and cross-device copy and cut for authorized users.
+
+### Changed
+- Web search switches between Bing, 360 Search and Exa, coalesces identical requests and caches successful results per user. Configure `NEXUS_EXA_API_KEY` to prefer Exa.
+- Refined call cues and reduced the CosyVoice2 download manifest. Existing model files are preserved.
+- `pnpm test` now includes the li agent, voice cue and phase 26–29 suites.
+
+### Fixed
+- Load older skills by ID or name beyond the previous 200-row window. Handle command exit status, Windows quoting, partial streams and repeated tool failures.
+
+### Upgrade
+- Back up the data directory and the configured secret. Rebuild the web client and restart each gateway with its existing data directory. SQLite maintenance tables and indexes initialize automatically. Upgrade paired devices together for file transfers.
+
 ## [1.8.3] - 2026-12-29
 
 ### Fixed
@@ -938,6 +957,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.9.0]: https://github.com/lisheng76/nexus/releases/tag/v1.9.0
 [1.8.3]: https://github.com/lisheng76/nexus/releases/tag/v1.8.3
 [1.8.2]: https://github.com/lisheng76/nexus/releases/tag/v1.8.2
 [1.8.1]: https://github.com/lisheng76/nexus/releases/tag/v1.8.1

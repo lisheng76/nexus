@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import FileContentPanel from "./FileContentPanel";
 import HostFilesView from "./HostFilesView";
+import { FileClipboardProvider, useFileTools } from "./FileTools";
 
 type FileEntry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
 type Snapshot = { id: string; label: string; fileCount: number; totalBytes: number; createdAt: string };
@@ -11,7 +12,7 @@ function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 function isTextName(name: string): boolean {
-  return /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|xml|csv|yml|yaml|toml|ini|log|sh|ps1|sql)$/i.test(name);
+  return /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|xhtml|xml|csv|yml|yaml|toml|ini|log|sh|ps1|sql)$/i.test(name);
 }
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -43,12 +44,18 @@ function WorkspaceFiles() {
   const [busy, setBusy] = useState(false);
   const [showSnapshots, setShowSnapshots] = useState(false);
 
+  const listing = useRef(0);
+  const [loading, setLoading] = useState(true);
   const load = useCallback(async (dir: string) => {
+    const request = ++listing.current;
+    setLoading(true);
     try {
       const res = await api<{ path: string; entries: FileEntry[] }>(`/api/v1/files?path=${encodeURIComponent(dir)}`);
-      setEntries([...res.entries].sort((a, b) => (b.mtimeMs - a.mtimeMs) || (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1)));
+      if (request !== listing.current) return;
+      setEntries(res.entries);
       setPath(res.path);
-    } catch (e) { setError(errMessage(e)); }
+    } catch (e) { if (request === listing.current) setError(errMessage(e)); }
+    finally { if (request === listing.current) setLoading(false); }
   }, []);
   const loadSnapshots = useCallback(async () => {
     try { setSnapshots((await api<{ snapshots: Snapshot[] }>("/api/v1/files/snapshots")).snapshots); } catch { /* ignore */ }
@@ -138,6 +145,7 @@ function WorkspaceFiles() {
     } catch (e) { setError(errMessage(e)); return null; }
   }
 
+  const tools = useFileTools(entries, { scope: "workspace", path }, "工作区", () => load(path), loading);
   const crumbs = path ? path.split("/") : [];
   const rawUrl = selected ? `/api/v1/files/raw?path=${encodeURIComponent(selected)}` : "";
 
@@ -161,6 +169,7 @@ function WorkspaceFiles() {
             <button type="button" onClick={() => void load(path)}>刷新</button>
           </div>
         </div>
+        {tools.toolbar}
         {showSnapshots && (
           <div className="snapshot-list">
             {snapshots.slice(0, 10).map((s) => (
@@ -172,27 +181,33 @@ function WorkspaceFiles() {
         <table className="table files-table">
           <thead><tr><th>名称</th><th>类型 / 大小</th><th>修改时间</th><th></th></tr></thead>
           <tbody>
-            {entries.map((ent) => (
-              <tr key={ent.path} className={selected === ent.path ? "selected" : ""}>
+            {tools.visible.map((ent) => (
+              <tr key={ent.path} {...tools.row(ent)}>
                 <td>
-                  <button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.type === "dir" ? "📁" : "📄"} {ent.name}</button>
+                  <button type="button" className="file-select" aria-label={`选中 ${ent.name}`} title="选中并显示操作">{ent.type === "dir" ? "📁" : "📄"}</button>
+                  <button type="button" className="link-btn" onClick={() => void openEntry(ent)}>{ent.name}</button>
+                  {tools.parentLabel(ent)}
                   <div className="file-row-date muted small">{new Date(ent.mtimeMs).toLocaleString()}</div>
                 </td>
                 <td className="muted">{ent.type === "dir" ? "目录" : fmtSize(ent.size)}</td>
                 <td className="muted small">{new Date(ent.mtimeMs).toLocaleString()}</td>
                 <td className="files-row-actions">
+                  {tools.active === ent.path && <>
+                  {tools.actions(ent)}
                   <a className="button-link small-link-btn icon-btn" href={`/api/v1/files/download?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</a>
                   <button type="button" className="small-btn icon-btn" title="重命名" aria-label="重命名" onClick={() => void rename(ent)}>✎</button>
                   <button type="button" className="danger small-btn icon-btn" title="删除" aria-label="删除" onClick={() => void remove(ent)}>🗑</button>
+                  </>}
                 </td>
               </tr>
             ))}
-            {!entries.length && <tr><td colSpan={4} className="muted">空目录</td></tr>}
+            {!tools.visible.length && <tr><td colSpan={4} className="muted">{tools.empty}</td></tr>}
           </tbody>
         </table>
       </section>
       {selected && (
         <FileContentPanel
+          key={selected}
           path={selected}
           name={selected.split("/").pop() || selected}
           isText={isText}
@@ -202,7 +217,7 @@ function WorkspaceFiles() {
           onSave={() => void save()}
           saving={busy}
           downloadHref={`/api/v1/files/download?path=${encodeURIComponent(selected)}`}
-          rawUrl={rawUrl || undefined}
+          webPreviewEndpoint="/api/v1/files/preview"
           previewUrl={!isText ? rawUrl : undefined}
           onShare={shareFile}
           onClose={() => { setSelected(""); setContent(""); setDraft(""); }}
@@ -228,9 +243,11 @@ export default function FilesView({ user }: { user: { role: string } }) {
         {isManager && <button type="button" className={mode === "local" ? "active" : ""} onClick={() => setMode("local")}>本机文件</button>}
         {role === "superadmin" && <button type="button" className={mode === "remote" ? "active" : ""} onClick={() => setMode("remote")}>设备文件</button>}
       </div>
+      <FileClipboardProvider>
       {mode === "workspace" && <WorkspaceFiles />}
       {mode === "local" && isManager && <HostFilesView key="local" mode="local" />}
       {mode === "remote" && role === "superadmin" && <HostFilesView key="remote" mode="remote" />}
+      </FileClipboardProvider>
     </div>
   );
 }

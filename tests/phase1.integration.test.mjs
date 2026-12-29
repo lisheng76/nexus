@@ -98,7 +98,8 @@ test("Phase 1: chat streaming with attachments, agent adapters, per-user workspa
   // Alice login
   assert.equal((await alice.api("POST", "/api/v1/auth/login", { username: "alice", password: "alice12345" })).status, 200);
   const aliceAgents = (await alice.api("GET", "/api/v1/agents")).data.agents;
-  assert.deepEqual(aliceAgents.map((a) => a.id), ["echo"]);
+  // The built-in li agent remains available alongside explicit grants.
+  assert.deepEqual(aliceAgents.map((a) => a.id).sort(), ["echo", "li"]);
   // Unauthorized agent denied (agent exists but is not granted to alice)
   assert.equal((await admin.api("POST", "/api/v1/admin/agents", { id: "secret-agent", name: "Secret", kind: "local", scope: "system", config: { adapter: "echo" } })).status, 201);
   assert.equal((await alice.api("POST", "/api/v1/chat/sessions", { agentId: "secret-agent" })).status, 403);

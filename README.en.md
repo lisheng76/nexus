@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.8.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.9.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -33,6 +33,10 @@ Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and
 ---
 
 ## Highlights
+
+**[li agent handbook (Chinese)](docs/li-agent.md)** · [Release notes](CHANGELOG.md)
+
+Select **li agent** in a new chat and choose a model that supports tool calls. Ask it to inspect files, split independent tasks, verify outputs and save reusable procedures. Each request gets up to five relevant skill summaries. The agent loads full instructions on demand. Open `li-library.md` in your personal workspace to review usage and maintenance results.
 
 ### Accounts, RBAC & Security
 - Local accounts with Argon2id password hashing, HttpOnly session cookies, and personal API tokens (`nx_…`, shown once)
@@ -71,7 +75,7 @@ Nexus is a **Cordis-based**, multi-agent, multi-user collaboration workspace and
   - CLI/generic adapters receive `--model` / `{{model}}` plus `NEXUS_LLM_*` and `OPENAI_*` environment variables
   - **Prime Agent**: Nexus materializes an isolated coding-agent directory under `data/agent-envs/prime-agent/<providerId>/` (`models.json` + `settings.json`) and runs Prime Agent with `PRIME_AGENT_CODING_AGENT_DIR`, making any OpenAI-compatible provider/model work. Sessions and runtime leases are isolated in that directory; orphan Nexus Prime Agent workers are cleaned up on gateway startup/before resume, and lease conflicts are retried once automatically.
 - **Remote agents**: create an agent with kind `remote`, pick a friend and one of the friend's usable agents; execution delegates to that friend agent's adapter/model/provider configuration
-- Built-in **`llm` (Universal LLM)** agent using the OpenAI-compatible adapter with the selected provider/model
+- Built-in **li agent** (ID `li`) is available to all users by default. Its OpenAI-compatible adapter sends model requests to the configured provider.
 - **Shared agent management for admins and regular users (same UI/API, permissions differ)**:
   - Unified APIs `GET/POST /api/v1/agents/manage`, `PATCH/DELETE /api/v1/agents/manage/:id`: admins manage all agents; regular users manage their own personal agents and configure granted shared agents
   - Regular users get the same Settings › Agents interface as admins: create **local or remote personal agents** (remote picks a friend and their usable agent), choose default LLM, enable/disable, view config JSON, delete. User-created agents are forced to `scope=user` with `owner=self` and work in both direct and group chat (including user-created remote agents)
@@ -187,7 +191,7 @@ pnpm dev:web               # Vite 5173 with /api proxy to 8091
 
 On first start (empty `users` table), the superadmin account is bootstrapped from `NEXUS_ADMIN_USER` / `NEXUS_ADMIN_PASSWORD`. Open `http://localhost:8091/` after starting.
 
-- Health: `GET /api/v1/health` → `{ ok, name: "nexus", version: "1.1.0", phase: 3 }`
+- Check `ok`, `name`, `version` and `time` at `GET /api/v1/health`.
 - OpenAPI: `GET /api/v1/openapi.json`
 - Default port: **8091**
 
@@ -196,6 +200,7 @@ On first start (empty `users` table), the superadmin account is bootstrapped fro
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXUS_PORT` | `8091` | HTTP listen port |
+| `NEXUS_EXA_API_KEY` | optional | Prefer Exa for web search. Also accepts `EXA_API_KEY`. Bing is tried first without a key. |
 | `NEXUS_HOST` | `0.0.0.0` | HTTP listen host |
 | `NEXUS_DATA_DIR` | `./data` | Data directory |
 | `NEXUS_WEB_DIST` | `apps/web/dist` | Built frontend directory |
@@ -319,11 +324,18 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - Passwords hashed with Argon2id; session tokens stored hashed
 - API tokens use the `nx_` prefix and are shown once; provider keys are encrypted with AES-256-GCM (master key in `data/.nexus-secret` or `NEXUS_SECRET`)
 - Workspace paths are normalized and checked against traversal/symlink escapes
-- HTML file previews use `sandbox=""` iframes (no scripts, opaque origin)
+- Interactive web previews in Files allow scripts and pointer lock in an opaque-origin iframe. Preview trusted projects only and keep credentials outside preview directories.
+- li file tools restrict paths by default. Shell commands run with the gateway account's OS permissions. Isolate untrusted code in a low-privilege account or container.
 - Third-party plugins run in-process with gateway privileges — install only trusted plugins
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.9.0 — 2026-12-30
+
+- [li agent](docs/li-agent.md) adds parallel delegation, search failover, tool feedback, skill revision and restore, incremental indexing and idle maintenance.
+- Files adds interactive web previews, recursive search and cross-device copy and cut. Voice updates refine call cues and reduce new CosyVoice2 downloads.
+- Back up the data directory and secret before upgrading. Reuse the directory and restart the gateway. Skill statistics initialize during idle time. See the [full changelog](CHANGELOG.md).
 
 ### v1.7.55 — 2026-12-27
 - Three-tier access model (superadmin/admin/user), with admins managing admin-level modules and superadmins retaining system settings, users/roles, system plugins and global providers.
@@ -814,5 +826,5 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 
 - `memory`, `mcp`, and `skills` are fully implemented with scopes/UI/runtime injection; `tools` remains a reserved placeholder
 - Outbound channel messages are best-effort callbacks; personal-account reverse-engineered connectors are out of scope
-- Whether a CLI agent can use an arbitrary OpenAI-compatible provider depends on that CLI; the `openai` adapter, built-in `llm` agent, and Prime Agent are fully wired by Nexus
+- Whether a CLI agent can use an arbitrary OpenAI-compatible provider depends on that CLI; the `openai` adapter, built-in `li` agent, and Prime Agent are fully wired by Nexus
 - Group rollback restores the group owner's workspace snapshot; member workspace snapshots created by file sync are visible in the Files page

@@ -19,6 +19,8 @@ import {
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
 import { adapterFor, runAgentAdapter, resolveBin, type AgentRunInput, type AgentRunResult } from "./adapters";
+import { suggestSkills } from './agentic/skill-catalog.js';
+import { scheduleMaintenance } from './agentic/skill-maintenance.js';
 
 interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
@@ -109,6 +111,10 @@ export class AgentsService extends Service {
       try { this.seedBuiltins(); } catch { /* ignore discovery errors */ }
     }, 30000);
     if (timer.unref) timer.unref();
+    ctx.effect(() => {
+      const stopMaintenance = scheduleMaintenance(this.db);
+      return () => { clearInterval(timer); stopMaintenance(); };
+    });
     // Clean up orphan Prime Agent workers left over from a previous gateway process.
     setTimeout(() => { void this.cleanupOrphanPrimeAgents().catch(() => {}); }, 0);
     const http = ctx.http as HttpServer;
@@ -249,7 +255,7 @@ export class AgentsService extends Service {
     return this.ctx.db as SqliteDatabase;
   }
   private get auth(): AuthLike {
-    return this.ctx.auth as unknown as AuthLike;
+    return (this.ctx as Context & { auth: AuthLike }).auth;
   }
   private get audit(): AuditLike | null {
     const a = (this.ctx as any).audit;
@@ -861,7 +867,7 @@ export class AgentsService extends Service {
     }
     const cfg = { ...(effective.config || {}) } as Record<string, unknown>;
     // Inject visible skills / memories / MCP catalog for the acting user into the prompt.
-    const runtimeCtx = this.buildRuntimeContext(input.userId);
+    const runtimeCtx = this.buildRuntimeContext(input.userId, adapterFor(effective) === 'openai' ? input.prompt : undefined);
     const runtimeInput: AgentRunInput = runtimeCtx.text ? { ...input, prompt: `${input.prompt}\n\n${runtimeCtx.text}` } : input;
     if (runtimeCtx.mcp.length) cfg._mcpServers = runtimeCtx.mcp;
     const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
@@ -897,6 +903,8 @@ export class AgentsService extends Service {
         } catch { /* keep default role */ }
         cfg._agentic = {
           db: this.db,
+          memoryRoot: agent.id === 'li' && input.userId ? this.db.workspaceDir(input.userId) : undefined,
+          originalRequest: input.prompt,
           userRole,
           unrestricted: cfg.unrestricted === true,
           mcpServers: runtimeCtx.mcp,
@@ -934,7 +942,7 @@ export class AgentsService extends Service {
     return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
   }
 
-  private buildRuntimeContext(userId?: string): { text: string; mcp: any[] } {
+  private buildRuntimeContext(userId?: string, query?: string): { text: string; mcp: any[] } {
     if (!userId) return { text: "", mcp: [] };
     const db = this.db;
     let user: any = null;
@@ -956,23 +964,44 @@ export class AgentsService extends Service {
     };
     const parts: string[] = [];
     try {
-      const skills = db.all<any>("SELECT * FROM skills WHERE enabled = 1 ORDER BY scope ASC, updated_at DESC LIMIT 80").filter((r) => visible("skill", r)).slice(0, 30);
+      const skills = query === undefined
+        ? db.all<any>("SELECT id, name, description, scope, owner_user_id, enabled FROM skills WHERE enabled = 1 ORDER BY scope ASC, updated_at DESC LIMIT 80").filter((r) => visible("skill", r)).slice(0, 30)
+        : suggestSkills(db, query, r => visible('skill', r));
       if (skills.length) {
-        const lines = skills.map((r) => `- ${r.name}${r.description ? `: ${String(r.description).slice(0, 160)}` : ""} (${r.scope}, ${join(db.dataDir, "skills", String(r.scope), String(r.id), "SKILL.md")})`);
+        const lines = skills.map((r) => `- ${r.name}${r.description ? `: ${String(r.description).slice(0, 160)}` : ""} (${r.scope}, ${query !== undefined ? r.id : join(db.dataDir, "skills", String(r.scope), String(r.id), "SKILL.md")})`);
         parts.push(`[可用技能]\n${lines.join("\n")}`);
       }
     } catch { /* ignore */ }
     try {
-      const mems = db.all<any>("SELECT * FROM memories WHERE enabled = 1 ORDER BY scope ASC, updated_at DESC LIMIT 80").filter((r) => visible("memory", r));
+      const grouped = query!==undefined && db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='li_memory_groups'");
+      const mems = db.all<any>(grouped ? `SELECT m.* FROM memories m WHERE m.enabled=1 AND NOT EXISTS (
+        SELECT 1 FROM li_memory_groups g JOIN li_memory_groups other ON other.owner=g.owner AND other.digest=g.digest
+        JOIN memories newer ON newer.id=other.memory WHERE g.memory=m.id AND g.owner=? AND newer.enabled=1 AND
+        (newer.updated_at>m.updated_at OR (newer.updated_at=m.updated_at AND newer.id>m.id)))
+        ORDER BY m.scope ASC,m.updated_at DESC LIMIT 80` :
+        'SELECT * FROM memories WHERE enabled=1 ORDER BY scope ASC,updated_at DESC LIMIT 80',...(grouped?[userId]:[])).filter((r) => visible('memory',r));
       if (mems.length) {
         const lines: string[] = [];
-        let budget = 8000;
+        let budget = query === undefined ? 8000 : 4000;
+        if (query !== undefined) {
+          // Rank only visible records. Stable ties preserve recency within a scope.
+          const terms = [...new Set(query.slice(0, 4096).toLowerCase().match(/[a-z0-9_]{2,}|[\u4e00-\u9fff]{2}/g))].slice(0, 64);
+          const scores = new Map(mems.map(m => {
+            const label = `${m.title} ${m.tags_json}`.toLowerCase();
+            const body = String(m.content).slice(0, 2000).toLowerCase();
+            return [m, terms.reduce((n, t) => n + (label.includes(t) ? 4 : body.includes(t) ? 1 : 0), 0)];
+          }));
+          mems.sort((a, b) => scores.get(b)! - scores.get(a)!);
+        }
         for (const m of mems) {
-          const text = `${m.title}: ${String(m.content || "").trim()}`;
-          if (!text.trim()) continue;
-          if (text.length > budget) break;
-          lines.push(text.slice(0, 2000));
-          budget -= text.length;
+          if (budget < 100) break;
+          const prefix = query === undefined ? '' : `[${m.id}] `;
+          const text = `${prefix}${m.title}: ${String(m.content || "").trim()}`;
+          const limit = Math.min(budget, query === undefined ? 2000 : 1000);
+          const line = text.length > limit ? text.slice(0, limit - 1) + '…' : text;
+          if (query !== undefined && lines.some(l => l.slice(l.indexOf('] ') + 2) === line.slice(prefix.length))) continue;
+          lines.push(line);
+          budget -= line.length;
         }
         if (lines.length) parts.push(`[记忆]\n${lines.join("\n")}`);
       }

@@ -1,27 +1,40 @@
 // Built-in tools for the general-purpose LLM agent: file I/O, shell commands, web search
-// (Exa MCP, keyless), memory read/write, skill load/save, and recursive delegation.
+// memory read/write, skill load/save, and recursive delegation.
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { getMcpPool } from "./mcp-client.js";
+import { webSearch } from "./web-search.js";
+import type { skillLearning } from './skill-learning.js';
+import { findSkill } from './skill-catalog.js';
 
 export interface AgenticContext {
   /** session workspace root — sandbox for file/command tools unless unrestricted */
   workspace: string;
   userId?: string;
   userRole?: string;
-  db?: any;
+  signal?: AbortSignal;
+  db?: {
+    dataDir: string;
+    transaction?<T>(fn:()=>T):T;
+    get<T>(sql: string, ...args: unknown[]): T | undefined;
+    all<T>(sql: string, ...args: unknown[]): T[];
+    run(sql: string, ...args: unknown[]): unknown;
+  };
   unrestricted?: boolean;
   /** filled by the agentic loop so delegate can call the same model */
-  delegate?: (task: string, context: string) => Promise<string>;
+  delegate?: (task: string, context: string, mode: string, files: string[]) => Promise<string>;
+  childMode?: 'work' | 'run';
+  memoryRoot?: string;
+  originalRequest?: string;
+  learning?: ReturnType<typeof skillLearning>;
   mcpServers?: any[];
 }
 
 const READ_MAX_CHARS = 64000;
 const CMD_MAX_OUTPUT = 32000;
-const SEARCH_MAX_CHARS = 8000;
 const OFFLOAD_THRESHOLD = 32000;
 
 const DANGEROUS_PATTERNS: Array<[RegExp, string]> = [
@@ -58,6 +71,13 @@ function resolveSafePath(ctx: AgenticContext, rawPath: unknown, mustExist = fals
   }
   if (!(abs === root || abs.startsWith(root + sep))) {
     return { error: `路径越出工作区沙箱，被拒绝：${rel}。工作区为 ${root}` };
+  }
+  if (ctx.childMode) {
+    for (let cursor = abs; cursor !== root; cursor = dirname(cursor)) {
+      try {
+        if (lstatSync(cursor).isSymbolicLink()) return { error: '子任务不能访问符号链接' };
+      } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return { error: '路径不可用' }; }
+    }
   }
   if (mustExist) {
     try { statSync(abs); } catch { return { error: `路径不存在：${rel}` }; }
@@ -109,15 +129,18 @@ function newId(prefix: string): string {
 
 function nowIso(): string { return new Date().toISOString(); }
 
-async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec: number): Promise<string> {
+async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec: number): Promise<ToolExecResult> {
+  if (ctx.childMode && ctx.childMode !== 'run') return err('子任务未授权执行命令');
   const trimmed = String(command || "").trim();
   if (!trimmed) throw new Error("command is required");
   for (const [re, label] of DANGEROUS_PATTERNS) {
     if (re.test(trimmed)) throw new Error(`危险命令被安全策略拒绝（${label}）`);
   }
   const isWin = process.platform === "win32";
-  const shell = isWin ? "cmd.exe" : "/bin/sh";
-  const args = isWin ? ["/d", "/s", "/c", trimmed] : ["-c", trimmed];
+  const shell = isWin ? "cmd.exe" : process.env.PREFIX?.startsWith('/data/data/com.termux/') ? join(process.env.PREFIX, 'bin/sh') : "/bin/sh";
+  const env = ctx.childMode ? Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|lang|prefix|ld_library_path)$/i.test(k))) : { ...process.env };
+  // cmd /s strips one outer quote pair. Let cmd handle inner quotes verbatim.
+  const args = isWin ? ["/d", "/s", "/c", `"${trimmed}"`] : ["-c", trimmed];
   const cwd = ctx.unrestricted ? ctx.workspace : resolve(ctx.workspace);
   // Windows console programs often emit GBK/cp936 instead of UTF-8; decode heuristically.
   const decodeBuf = (buf: unknown): string => {
@@ -133,7 +156,7 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
     } catch { return utf8; }
   };
   return await new Promise((resolvePromise) => {
-    execFile(shell, args, { cwd, timeout: Math.min(Math.max(timeoutSec, 5), 300) * 1000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env }, encoding: "buffer" }, (error, stdout, stderr) => {
+    execFile(shell, args, { cwd, signal: ctx.signal, timeout: Math.min(Math.max(timeoutSec, 5), ctx.childMode ? 60 : 300) * 1000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, windowsVerbatimArguments: isWin, env, encoding: "buffer" }, (error, stdout, stderr) => {
       const outText = decodeBuf(stdout);
       const errText = decodeBuf(stderr);
       let out = "";
@@ -145,20 +168,9 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
       if (error && (error as any).killed) final += `${final ? "\n\n" : ""}[命令超时被终止]`;
       else if (error && typeof (error as any).code === "number") final += `${final ? "\n\n" : ""}[退出码 ${(error as any).code}]`;
       if (!final.trim()) final = error ? `[命令失败] ${String((error as any)?.message || error)}` : "[命令完成，无输出]";
-      resolvePromise(final);
+      resolvePromise(error ? err(final) : ok(final));
     });
   });
-}
-
-async function webSearch(query: string, numResults: number): Promise<string> {
-  const pool = getMcpPool();
-  // Exa MCP works keyless with shared rate limits; NEXUS_EXA_API_KEY (or exaApiKey URL param)
-  // gives a free account's dedicated limits.
-  const key = process.env.NEXUS_EXA_API_KEY || process.env.EXA_API_KEY || "";
-  const url = key ? `https://mcp.exa.ai/mcp?exaApiKey=${encodeURIComponent(key)}` : "https://mcp.exa.ai/mcp";
-  const spec = { name: "exa", transport: "http", url, headers: {} };
-  const text = await pool.callTool(spec as any, "web_search_exa", { query, numResults: Math.min(Math.max(numResults || 5, 1), 10) }, 60000);
-  return truncate(text, SEARCH_MAX_CHARS).text;
 }
 
 function memorySearch(ctx: AgenticContext, query: string, limit: number): string {
@@ -174,6 +186,12 @@ function memorySearch(ctx: AgenticContext, query: string, limit: number): string
 
 function memorySave(ctx: AgenticContext, title: string, content: string, tags: string[]): string {
   if (!ctx.db || !ctx.userId) throw new Error("memory store unavailable");
+  title = title.trim().slice(0, 160);
+  content = content.trim().slice(0, 50000);
+  if (!title || !content) throw new Error("记忆标题和内容不能为空");
+  const existing = ctx.db.get<any>("SELECT id, content FROM memories WHERE scope='user' AND owner_user_id=? AND enabled=1 AND title=? COLLATE NOCASE ORDER BY updated_at DESC LIMIT 1", ctx.userId, title);
+  if (existing?.content === content) return `已有相同记忆：${existing.id}`;
+  if (existing) throw new Error(`已有同名记忆 ${existing.id}，先用 memory_search 核对，合并有效内容后用 memory_update 修正`);
   const id = newId("mem");
   const now = nowIso();
   ctx.db.run(
@@ -195,20 +213,18 @@ function memoryUpdate(ctx: AgenticContext, id: string, title: string | undefined
 }
 
 function skillLoad(ctx: AgenticContext, nameOrId: string): string {
-  if (!ctx.db) throw new Error("skill store unavailable");
-  const q = String(nameOrId || "").trim().toLowerCase();
-  if (!q) throw new Error("name is required");
-  const rows = ctx.db.all<any>("SELECT * FROM skills WHERE enabled = 1 ORDER BY updated_at DESC LIMIT 200")
-    .filter((r) => canSeeRow(ctx, r));
-  const row = rows.find((r) => String(r.id).toLowerCase() === q)
-    || rows.find((r) => String(r.name).toLowerCase() === q)
-    || rows.find((r) => String(r.name).toLowerCase().includes(q));
-  if (!row) return `（未找到技能「${nameOrId}」。可用技能：${rows.slice(0, 30).map((r) => r.name).join("、") || "无"}）`;
-  return `# 技能：${row.name}\n\n${String(row.content || row.description || "").slice(0, 30000)}`;
+  const row = findSkill(ctx,nameOrId);
+  const notes=ctx.learning?.load(row) || '';
+  return `# 技能：${row.name} (${row.id})${notes}\n\n${String(row.content || row.description || "").slice(0, 30000)}`;
 }
 
 function skillSave(ctx: AgenticContext, name: string, description: string, content: string, tags: string[]): string {
   if (!ctx.db || !ctx.userId) throw new Error("skill store unavailable");
+  name = name.trim().slice(0, 120);
+  if (!name || !content.trim()) throw new Error("技能名和内容不能为空");
+  const existing = ctx.db.get<any>("SELECT id, content FROM skills WHERE scope='user' AND owner_user_id=? AND enabled=1 AND name=? COLLATE NOCASE LIMIT 1", ctx.userId, name);
+  if (existing?.content === content) return `已有相同技能：${existing.id}`;
+  if (existing) throw new Error(`同名技能已存在，先用 skill_load 核对 ${existing.id}，避免重复保存`);
   const id = newId("skl");
   const now = nowIso();
   const safeName = String(name).slice(0, 120);
@@ -245,7 +261,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
       const abs = resolveSafePath(ctx, args?.path, true);
       if (typeof abs !== "string") return err(abs.error);
       try {
-        const raw = readFileSync(abs, "utf8");
+        const raw = await readFile(abs, { encoding: 'utf8', signal: ctx.signal });
         const lines = raw.split(/\r?\n/);
         const offset = Math.max(1, Number(args?.offset) || 1);
         const limit = Math.min(Number(args?.limit) || 2000, 4000);
@@ -286,7 +302,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
         const count = raw.split(oldStr).length - 1;
         if (count === 0) return err("oldString 在文件中未找到");
         if (count > 1) return err(`oldString 出现了 ${count} 次，请加入更多上下文使其唯一`);
-        await writeFile(abs, raw.replace(oldStr, newStr), "utf8");
+        await writeFile(abs, raw.replace(oldStr, () => newStr), "utf8");
         return ok(`已修改 ${String(args?.path)}`);
       } catch (e) { return err(`编辑失败：${String((e as Error)?.message || e)}`); }
     },
@@ -360,17 +376,17 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     exec: async (ctx, args) => {
       try {
         const out = await runShellCommand(ctx, String(args?.command ?? ""), Number(args?.timeoutSeconds) || 60);
-        return ok(out);
+        return out;
       } catch (e) { return err(String((e as Error)?.message || e)); }
     },
   },
   {
     name: "web_search",
-    description: "联网搜索（内置 Exa 搜索服务）。用自然语言描述要找的内容，返回标题/链接/摘要。适合查最新资讯、文档、事实核查。",
+    description: "联网搜索，自动切换可用搜索源。返回标题、链接和摘要。适合查最新资讯、文档、事实核查。",
     inputSchema: { type: "object", properties: { query: str("query", "搜索查询，自然语言"), numResults: { type: "number", description: "结果条数 1-10，默认 5" } }, required: ["query"] },
-    exec: async (_ctx, args) => {
+    exec: async (ctx, args) => {
       try {
-        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5));
+        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5, ctx.userId || ctx.workspace));
       } catch (e) { return err(`搜索失败：${String((e as Error)?.message || e)}`); }
     },
   },
@@ -411,6 +427,16 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: 'skill_revise',
+    description: '仅修订本轮唯一加载的个人未共享技能。同一目标失败后重试成功，确认原流程有误才可用 before 和 after 精确修正一处。仅用户明确要求恢复时传 restoreVersion。',
+    inputSchema: { type:'object', properties:{ id:str('id','技能 ID'), before:str('before','唯一原文'), after:str('after','验证过的替换内容，不含敏感信息'), restoreVersion:{type:'integer',minimum:1} }, required:['id'] },
+    exec: async (ctx,args)=>{
+      if (!ctx.learning) return err('本轮不支持技能修订');
+      try { return ok(ctx.learning.revise(args.id,args.before,args.after,args.restoreVersion)); }
+      catch(e) { return err(String((e as Error).message)); }
+    },
+  },
+  {
     name: "skill_save",
     description: "把一套已验证可复用的操作流程沉淀为新技能（SKILL.md 格式），保存到用户技能库。适合：多步操作的成功流程、环境特定的操作要点、易错命令的正确写法。保存后未来任务可经 skill_load 复用。内容用 Markdown，开头建议含 ---\\nname/description\\n--- 前置信息。",
     inputSchema: { type: "object", properties: { name: str("name", "技能名称"), description: str("description", "一句话说明何时使用"), content: str("content", "技能正文 Markdown：触发场景、步骤、命令模板、注意事项"), tags: { type: "array", items: { type: "string" } } }, required: ["name", "description", "content"] },
@@ -421,12 +447,12 @@ export const BUILTIN_TOOLS: ToolDef[] = [
   },
   {
     name: "delegate",
-    description: "把独立的子任务委派给一个全新上下文的子代理（同一模型，无工具），返回其结论文本。适用：阅读/总结大文件内容、独立分析、生成大段文本而不占主上下文。子任务描述必须自包含（子代理看不到当前对话）。",
-    inputSchema: { type: "object", properties: { task: str("task", "子任务描述（自包含）"), context: str("context", "可选，提供给子代理的背景材料（如文件片段）") }, required: ["task"] },
+    description: "同轮调用可并行处理独立子任务。text 仅分析，work 可在独立目录读写和编辑代码，run 还可执行本地命令（需权限）。子任务只看到指定材料和文件副本。主任务必须检查、合并产物并验证。",
+    inputSchema: { type: "object", properties: { task: str("task", "独立任务、交付物和验收条件"), context: str("context", "背景材料"), mode: { type: 'string', enum: ['text', 'work', 'run'], default: 'text' }, files: { type: 'array', items: { type: 'string' }, description: '复制到子目录的工作区相对文件路径，最多 20 个，共 10 MiB，不传密钥' } }, required: ["task"] },
     exec: async (ctx, args) => {
       if (!ctx.delegate) return err("delegate 不可用");
       try {
-        const out = await ctx.delegate(String(args?.task ?? ""), String(args?.context ?? ""));
+        const out = await ctx.delegate(String(args?.task ?? ""), String(args?.context ?? ""), args.mode ?? 'text', args.files ?? []);
         return ok(out || "（子任务无输出）");
       } catch (e) { return err(`委派失败：${String((e as Error)?.message || e)}`); }
     },
@@ -448,12 +474,11 @@ function sanitizeName(s: string): string {
 }
 
 export async function loadMcpToolBindings(servers: any[]): Promise<McpToolBinding[]> {
-  const out: McpToolBinding[] = [];
   const pool = getMcpPool();
-  for (const server of (servers || []).slice(0, 10)) {
-    const key = JSON.stringify([server.name, server.transport, server.url, server.command, server.args]);
+  const groups = await Promise.all((servers || []).slice(0, 10).map(async server => {
+    const key = createHash('sha256').update(JSON.stringify([server.name, server.transport, server.url, server.command, server.args, server.env, server.headers])).digest('hex');
     const cached = loadedMcpTools.get(key);
-    if (cached && Date.now() - cached.at < MCP_TOOLS_CACHE_MS) { out.push(...cached.tools); continue; }
+    if (cached && Date.now() - cached.at < MCP_TOOLS_CACHE_MS) return cached.tools;
     try {
       const spec = { name: server.name, transport: server.transport, command: server.command, args: server.args || [], env: server.env || {}, url: server.url, headers: server.headers || {} };
       const tools = await pool.listTools(spec);
@@ -470,11 +495,12 @@ export async function loadMcpToolBindings(servers: any[]): Promise<McpToolBindin
           toolName: String(t.name),
         });
       }
+      if (loadedMcpTools.size >= 64) loadedMcpTools.delete(loadedMcpTools.keys().next().value!);
       loadedMcpTools.set(key, { at: Date.now(), tools: bindings });
-      out.push(...bindings);
-    } catch { /* server unreachable: skip silently, model never sees it */ }
-  }
-  return out;
+      return bindings;
+    } catch { return []; }
+  }));
+  return groups.flat();
 }
 
 export async function execMcpTool(binding: McpToolBinding, args: Record<string, unknown>): Promise<ToolExecResult> {

@@ -1,0 +1,13 @@
+{
+  "cosyvoice2.yaml": [7330, "0af2c0d010c477187c39f3e8fd5f1ae2e4e6f90ad03ba37c10ed6c6a87b05959"],
+  "CosyVoice-BlankEN/config.json": [659, "168aa1bd401abc3bc262ba15ba4e499627a8b4e006e9d050b47c22de20660185"],
+  "CosyVoice-BlankEN/merges.txt": [1402109, "ac8ff86a72bee70828fbc1119bc4398c6f3a9a6e490d7b0dbe917be025478bd0"],
+  "CosyVoice-BlankEN/tokenizer_config.json": [1287, "482bd979881423375ca5414e4e0d94cd7c5349dbb17fffd46b4d36d71e62a1bc"],
+  "CosyVoice-BlankEN/vocab.json": [2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"],
+  "campplus.onnx": [28303423, "a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73"],
+  "flow.decoder.estimator.fp32.onnx": [286317026, "cd54e4281701e6630730da64502d77b7e8b6e5c057cca65128bffb50f85cbf98"],
+  "speech_tokenizer_v2.onnx": [496082973, "d43342aa12163a80bf07bffb94c9de2e120a8df2f9917cd2f642e7f4219c6f71"],
+  "flow.pt": [450575567, "ff4c2f867674411e0a08cee702996df13fa67c1cd864c06108da88d16d088541"],
+  "hift.pt": [83390254, "3386cc880324d4e98e05987b99107f49e40ed925b8ecc87c1f4939432d429879"],
+  "llm.pt": [2023316821, "b144ef55b51ce8cfb79a73c90dbba0bdaba4e451c0ebcfab20f769264f84a608"]
+}

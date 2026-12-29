@@ -151,7 +151,49 @@ test("# workspace file context, generated file blocks, chat agent switching, gro
   assert.match(rawHtml.headers.get("content-type") || "", /text\/html/);
   assert.equal(await rawHtml.text(), "<h1>Hello</h1>");
 
+  // File manager preview can resolve nested modules without sending session cookies.
+  const entry = "demo/游戏 1.html";
+  for (const [path, content] of [[entry, "<h1>saved</h1>"], ["demo/js/lib/a b.mjs", "export default 42"], ["demo/.hidden.json", "{}"], ["demo/config.env", "private"]]) {
+    assert.equal((await alice.api("POST", "/api/v1/files/write", { path, content })).status, 200);
+  }
+  assert.equal((await client().api("POST", "/api/v1/files/preview", { path: entry })).status, 401);
+  assert.equal((await alice.api("POST", "/api/v1/fs/preview", { path: entry })).status, 403);
+  const preview = await alice.api("POST", "/api/v1/files/preview", { path: entry, draft: '<!doctype html><script type="module" src="/js/lib/a b.mjs"></script>' });
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  const { url, session: lease } = preview.data;
+  const page = await fetch(base + url);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy"), /sandbox allow-scripts/);
+  assert.doesNotMatch(page.headers.get("content-security-policy"), /allow-same-origin/);
+  assert.ok((await page.text()).includes(`${lease}/js/lib/a b.mjs`));
+  const module = await fetch(new URL("js/lib/a%20b.mjs?v=2", base + url));
+  assert.match(module.headers.get("content-type"), /javascript/);
+  assert.equal(module.headers.get("access-control-allow-origin"), "null");
+  assert.equal(await module.text(), "export default 42");
+  for (const path of [".hidden.json", "config.env", "..%5Cpage.html", "..%2Fpage.html", "js%2flib%2fa%20b.mjs", "%ZZ.js"]) {
+    assert.equal((await fetch(`${base}${lease}/${path}`)).status, 404, path);
+  }
+  assert.equal((await bob.api("POST", lease)).status, 404);
+  assert.equal((await alice.api("POST", lease)).status, 200);
+  assert.equal((await alice.api("DELETE", lease)).status, 200);
+  assert.equal((await fetch(base + url)).status, 404);
+  assert.equal((await alice.api("GET", `/api/v1/files/read?path=${encodeURIComponent(entry)}`)).data.content, "<h1>saved</h1>");
+
   // Fork a new chat session from the assistant message (copies history up to that message).
+  const workspace = path => ({ scope: "workspace", path });
+  const search = (path, query) => alice.api("POST", "/api/v1/files/search", { path, query });
+  assert.deepEqual((await search("", "A B.MJS")).data.entries.map(e => e.path), ["demo/js/lib/a b.mjs"]);
+  assert.deepEqual((await search("demo/js", "游戏")).data.entries, []);
+  assert.equal((await search("demo", "lib")).data.entries[0].type, "dir");
+  assert.equal((await search("../other", "lib")).status, 400);
+  const paste = (action, from, to) => alice.api("POST", "/api/v1/files/paste", { action, from, to });
+  assert.equal((await paste("copy", workspace(entry), { scope: "local", path: dataDir })).status, 403);
+  assert.equal((await paste("copy", workspace(entry), { scope: "remote", path: dataDir, deviceId: "other" })).status, 403);
+  assert.equal((await paste("copy", workspace(entry), workspace("../other"))).status, 400);
+  const duplicate = await paste("copy", workspace(entry), workspace("demo"));
+  assert.equal(duplicate.data.name, "游戏 1 (1).html", JSON.stringify(duplicate.data));
+  assert.equal((await paste("cut", workspace(`demo/${duplicate.data.name}`), workspace(""))).status, 200);
+  assert.equal((await alice.api("GET", `/api/v1/files/read?path=${encodeURIComponent(duplicate.data.name)}`)).data.content, "<h1>saved</h1>");
   const chatBeforeFork = chatDetail.messages.length;
   const forkRes = await alice.api("POST", `/api/v1/chat/sessions/${sid}/fork`, { messageId: assist.id });
   assert.equal(forkRes.status, 201);

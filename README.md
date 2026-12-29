@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.8.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.9.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -33,6 +33,10 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
 ---
 
 ## 功能亮点
+
+**[li agent 详细手册](docs/li-agent.md)** · [首次使用](docs/li-agent.md#首次使用) · [技能修订与恢复](docs/li-agent.md#技能修订与恢复) · [故障排查](docs/li-agent.md#故障排查)
+
+新建会话选择 **li agent**，配置支持工具调用的模型，即可让它查找文件、并行处理独立任务、运行检查并保存已验证的操作流程。每轮最多推荐 5 项技能，选中后再加载正文。个人工作区的 `li-library.md` 会列出近期使用情况和整理结果。
 
 ### 账号、权限与安全
 - 本地账号（Argon2id 密码哈希）+ HttpOnly Cookie 会话 + 个人 API Token（`nx_…`，仅创建时显示一次）
@@ -71,7 +75,7 @@ Nexus 是一个基于 **Cordis 插件架构** 的多智能体、多用户协作�
   - CLI/generic 适配器注入 `--model` / `{{model}}` 以及 `NEXUS_LLM_*`、`OPENAI_*` 环境变量
   - **Prime Agent**：在 `data/agent-envs/prime-agent/<providerId>/` 生成独立 `models.json` 与 `settings.json`，通过 `PRIME_AGENT_CODING_AGENT_DIR` 让任意 OpenAI 兼容供应商/模型可用；会话与运行租约隔离在该目录中，网关启动/恢复前会清理遗留的 Nexus Prime Agent 进程，租约冲突时自动清理持有者并重试一次
 - **远程 Agent**：新增 Agent 选择「远程」后从好友列表选择好友，再从该好友可用的智能体中选取；运行时委托给好友智能体的适配器/模型/供应商配置
-- 内置「通用大模型（`llm`）」Agent，使用 OpenAI 兼容适配器并跟随所选供应商/模型
+- 内置 **li agent**（ID `li`），默认向所有用户开放，使用 OpenAI 兼容适配器和所选供应商、模型。模型请求会发送到配置的服务端。
 - **智能体管理（管理员与普通用户共用同一套界面/接口，权限不同）**：
   - 统一接口 `GET/POST /api/v1/agents/manage`、`PATCH/DELETE /api/v1/agents/manage/:id`：管理员可管理全部智能体；普通用户可查看/修改自己添加的智能体以及授权给自己的共享智能体
   - 普通用户「设置 › 智能体」与管理员界面一致：可**添加本地/远程个人智能体**（远程通过好友列表选择好友及其可用智能体）、选择默认大模型、启停、查看配置 JSON、删除；创建的个人智能体强制为 `scope=user`、`owner=self`，可在单聊与群聊使用（包括自己添加的远程智能体）
@@ -187,7 +191,7 @@ pnpm dev:web                # Vite 5173，/api 代理到 8091
 
 首次启动（`users` 表为空）会按 `NEXUS_ADMIN_USER` / `NEXUS_ADMIN_PASSWORD` 创建超级管理员。登录后访问 `http://localhost:8091/`。
 
-- 健康检查：`GET /api/v1/health` 返回 `{ ok, name: "nexus", version: "1.1.0", phase: 3 }`
+- 健康检查 `GET /api/v1/health`，核对 `ok`、`name`、`version` 和 `time`。
 - OpenAPI：`GET /api/v1/openapi.json`
 - 默认端口 **8091**
 
@@ -196,6 +200,7 @@ pnpm dev:web                # Vite 5173，/api 代理到 8091
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `NEXUS_PORT` | `8091` | HTTP 监听端口 |
+| `NEXUS_EXA_API_KEY` | 可选 | 设置后优先使用 Exa 搜索，也可使用 `EXA_API_KEY`。未设置时优先使用必应。 |
 | `NEXUS_HOST` | `0.0.0.0` | HTTP 监听地址 |
 | `NEXUS_DATA_DIR` | `./data`（相对仓库根） | 数据目录 |
 | `NEXUS_WEB_DIST` | `apps/web/dist` | 前端构建产物目录 |
@@ -320,11 +325,18 @@ pnpm test          # 运行全部集成测试
 - 密码使用 Argon2id；会话 Token 仅存哈希
 - API Token 使用 `nx_` 前缀且只返回一次明文；供应商 Key 以 AES-256-GCM 加密，主密钥位于 `data/.nexus-secret` 或 `NEXUS_SECRET`
 - 工作区路径经过规范化、越界与符号链接逃逸检查
-- HTML 文件预览使用 `sandbox=""` iframe，不执行脚本、不共享同源权限
+- 文件管理器的交互式网页预览允许脚本与指针锁定，iframe 不授予同源权限。只预览可信项目，避免在预览目录放置凭据。
+- li 的文件工具默认限制路径。命令以网关进程的操作系统权限运行，处理不可信代码时请使用独立的低权限账号或容器。
 - 第三方插件以管理员权限在网关进程内运行，请只安装可信来源
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.9.0 — 2026-12-30
+
+- [li agent](docs/li-agent.md) 新增并行子任务、多源搜索、工具经验、技能修订与恢复、增量检索和空闲整理。
+- 文件管理器支持交互式网页预览、递归搜索、跨设备复制和剪切。调整通话提示音，精简 CosyVoice2 新下载的文件清单。
+- 升级前备份数据目录和密钥。升级后保留原数据目录，重启网关，空闲时自动初始化个人技能统计。完整版本记录见 [CHANGELOG](CHANGELOG.md)。
 
 ### v1.7.55 — 2026-12-27
 - 三级权限体系（系统管理员/管理员/用户）：管理员可管理管理员级模块（智能体、渠道、语音/TTS、管理员级插件），系统管理员保留系统设置、用户角色、系统插件与全局供应商。
@@ -818,5 +830,5 @@ pnpm test          # 运行全部集成测试
 
 - `memory`、`mcp`、`skills` 已提供完整权限/UI/运行时注入；`tools` 插件仍为预留占位
 - 外部渠道出站消息为 best-effort callback；个人号逆向登录不在范围内
-- CLI 智能体能否使用任意 OpenAI 兼容供应商取决于对应 CLI 本身能力；`openai` 适配器、内置 `llm` Agent 与 Prime Agent 已由 Nexus 完整接入
+- CLI 智能体能否使用任意 OpenAI 兼容供应商取决于对应 CLI 本身能力；`openai` 适配器、内置 `li` Agent 与 Prime Agent 已由 Nexus 完整接入
 - 群聊回滚目前恢复群主工作区快照；成员工作区中的生成文件快照可在文件页查看与使用

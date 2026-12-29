@@ -96,8 +96,8 @@ export const VOICE_MODELS: VoiceModelDef[] = [
     kind: "tts",
     engine: "cosyvoice",
     subdir: "CosyVoice2-0.5B",
-    approxMB: 2200,
-    description: "本地语音合成模型（CosyVoice2，CPU 推理可能慢于实时）",
+    approxMB: 3372,
+    description: "仅下载 Nexus 语音合成所需的 11 个文件，含 CPU 推理加速模型。",
     modelscopeRepo: "iic/CosyVoice2-0.5B",
     huggingfaceRepo: "FunAudioLLM/CosyVoice2-0.5B",
     defaultVoice: "中文女",
@@ -238,6 +238,7 @@ function pythonCandidates(config: VoiceRuntimeConfig): string[] {
 export class VoiceRuntime {
   private readonly dataDir: string;
   readonly scriptDir: string;
+  private readonly cosyFiles: Record<string, [number, string]>;
   private workers = new Map<string, WorkerEntry>();
   private downloadJobs = new Map<string, JobState>();
   private installJob: JobState = { status: "idle" };
@@ -249,6 +250,7 @@ export class VoiceRuntime {
     this.dataDir = dataDir;
     this.getConfig = getConfig;
     this.scriptDir = fileURLToPath(new URL("../python/", import.meta.url));
+    this.cosyFiles = JSON.parse(readFileSync(join(this.scriptDir, "cosyvoice2-files.json"), "utf8"));
   }
 
   private get envDir(): string {
@@ -383,7 +385,11 @@ export class VoiceRuntime {
       const hasFiles = existsSync(dir) && hasModelFiles(dir) && !hasIncompleteTemp(dir);
       // Require at least half the expected model size (or a finished download job) so partial downloads
       // left by an interrupted downloader are never treated as usable models.
-      const enough = sizeBytes >= Math.max(1024 * 1024, Math.floor((def.approxMB || 1) * 1024 * 1024 * 0.5));
+      const enough = def.engine === "cosyvoice"
+        ? Object.entries(this.cosyFiles).every(([path, [bytes]]) => {
+            try { return statSync(join(dir, path)).size === bytes; } catch { return false; }
+          })
+        : sizeBytes >= Math.max(1024 * 1024, Math.floor((def.approxMB || 1) * 1024 * 1024 * 0.5));
       const downloaded = hasFiles && (job ? job.status === "done" && enough : enough);
       return {
         ...def,

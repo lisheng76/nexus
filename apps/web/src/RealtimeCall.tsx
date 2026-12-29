@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import RichText from "./RichText";
+import { cueSamples, defaultReplyLevel, replyLevel } from "./callCues";
 
 type CallInfo = {
   id: string;
@@ -250,6 +251,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   const wakeLockRef = useRef<any>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const outputGainRef = useRef<GainNode | null>(null);
+  const replyLevelRef = useRef(defaultReplyLevel);
+  const cueRef = useRef<AudioBufferSourceNode | null>(null);
   const outputAnalyserRef = useRef<AnalyserNode | null>(null);
   const noiseFloorRef = useRef(0);
   const echoFactorRef = useRef(0);
@@ -405,6 +408,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
   }, [reportPlayback]);
 
   const stopPlayback = useCallback(() => {
+    cueRef.current?.stop();
+    cueRef.current = null;
     finishPlaybackActivity();
     playbackQueueRef.current = [];
     bargeProbeRef.current = null;
@@ -455,38 +460,30 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     setOutputGainLevel(duck ? 0.15 : 1);
   }, [setOutputGainLevel]);
 
-  const playReplyEndCue = useCallback((): Promise<void> => {
+  const playCue = useCallback((kind: "recognized" | "finished"): Promise<void> => {
     const ctx = audioCtxRef.current;
-    if (!ctx) return Promise.resolve();
+    if (!ctx || speakMutedRef.current || endedRef.current) return Promise.resolve();
     try {
       if (ctx.state === "suspended") void ctx.resume().catch(() => {});
-      const now = ctx.currentTime;
-      const master = ctx.createGain();
-      master.gain.setValueAtTime(0.0001, now);
-      master.gain.exponentialRampToValueAtTime(0.2, now + 0.012);
-      master.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
-      master.connect(ctx.destination);
-      const playTone = (freq: number, start: number, dur: number) => {
-        const osc = ctx.createOscillator();
-        osc.type = "triangle";
-        osc.frequency.setValueAtTime(freq, start);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.0001, start);
-        g.gain.exponentialRampToValueAtTime(0.9, start + 0.012);
-        g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
-        osc.connect(g);
-        g.connect(master);
-        osc.start(start);
-        osc.stop(start + dur + 0.02);
-      };
-      // Two-note descending chime ("dong-da"), clearly different from the single high recognition "ding".
-      playTone(659.25, now, 0.11);
-      playTone(440, now + 0.12, 0.19);
+      const samples = cueSamples(kind, ctx.sampleRate, replyLevelRef.current);
+      const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
+      buffer.getChannelData(0).set(samples);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(outputGainRef.current || ctx.destination);
+      cueRef.current?.stop();
+      source.start();
+      cueRef.current = source;
       return new Promise<void>((resolve) => {
-        window.setTimeout(() => {
-          try { master.disconnect(); } catch { /* ignore */ }
+        const done = () => {
+          clearTimeout(timer);
+          source.onended = null;
+          source.disconnect();
+          if (cueRef.current === source) cueRef.current = null;
           resolve();
-        }, 350);
+        };
+        const timer = window.setTimeout(done, buffer.duration * 1000 + 100);
+        source.onended = done;
       });
     } catch {
       return Promise.resolve();
@@ -499,8 +496,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     if (cuedSegmentsRef.current.has(key)) return Promise.resolve();
     cuedSegmentsRef.current.add(key);
     if (speakMutedRef.current || endedRef.current || pendingBargeRef.current) return Promise.resolve();
-    return playReplyEndCue();
-  }, [playReplyEndCue]);
+    return playCue("finished");
+  }, [playCue]);
 
   const drainPlayback = useCallback(async () => {
     if (playbackRunningRef.current) return;
@@ -544,6 +541,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
           if (epoch !== playbackEpochRef.current) continue;
         }
         lastPlayedSegmentRef.current = { turnId: item.turnId, seg };
+        replyLevelRef.current = replyLevel(buffer, replyLevelRef.current);
         await new Promise<void>((resolve) => {
           let settled = false;
           const done = () => { if (settled) return; settled = true; clearTimeout(fallback); resolve(); };
@@ -870,31 +868,6 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     setOutputGainLevel(1);
   }, [cancelTurnAudio, setOutputGainLevel]);
 
-  /** Short "ding" cue when human voice is recognized and the agent starts working. */
-  const playWorkCue = useCallback(() => {
-    const ctx = audioCtxRef.current;
-    if (!ctx) return;
-    try {
-      if (ctx.state === "suspended") void ctx.resume().catch(() => {});
-      const now = ctx.currentTime;
-      const master = ctx.createGain();
-      master.gain.setValueAtTime(0.0001, now);
-      master.gain.exponentialRampToValueAtTime(0.16, now + 0.008);
-      master.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
-      master.connect(ctx.destination);
-      const osc = ctx.createOscillator();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(1046.5, now);
-      osc.connect(master);
-      osc.start(now);
-      osc.stop(now + 0.14);
-      osc.onended = () => {
-        try { osc.disconnect(); } catch { /* ignore */ }
-        try { master.disconnect(); } catch { /* ignore */ }
-      };
-    } catch { /* audio cue is best-effort */ }
-  }, []);
-
   const dispatchEvent = useCallback((ev: any) => {
     if (!ev || typeof ev !== "object") return;
     const type = String(ev.type || "");
@@ -998,7 +971,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         userName: ev.userName ? String(ev.userName) : undefined, userText: "", assistantText: "", status: "streaming",
       }]);
       setStageBoth("thinking");
-      playWorkCue();
+      void playCue("recognized");
       return;
     }
     if (type === "status") {
@@ -1151,7 +1124,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       return;
     }
     if (type === "frame_ready" || type === "heartbeat" || type === "pong" || type === "vision") return;
-  }, [addWarning, cancelTurnAudio, confirmPendingBarge, currentUserId, enqueueAudio, onEnded, playReplyEndCueFor, releasePendingBarge, playWorkCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
+  }, [addWarning, cancelTurnAudio, confirmPendingBarge, currentUserId, enqueueAudio, onEnded, playReplyEndCueFor, releasePendingBarge, playCue, setOutputDuck, setStageBoth, stopPlayback, stopRecSegment, updateTurn, updateTurnReply]);
 
   const readNdjson = useCallback(async (res: Response, onEvent: (ev: any) => void) => {
     const reader = res.body?.getReader();
@@ -1434,6 +1407,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     outputGain.connect(outputAnalyser);
     outputAnalyser.connect(ctx.destination);
     outputGainRef.current = outputGain;
+    replyLevelRef.current = defaultReplyLevel;
     outputAnalyserRef.current = outputAnalyser;
     noiseFloorRef.current = 0.001;
     echoFactorRef.current = 0;

@@ -8,6 +8,8 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, randomToken, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
+import { previewFile, WebPreviews } from "./web-preview";
+import { fileError, transfer, transferStep, writableDirectory, type Endpoint } from "./transfer";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -216,19 +218,86 @@ export function normalizeRelPath(raw: unknown, opts: { allowEmpty?: boolean } = 
 
 export class FilesService extends Service {
   static inject = ["db", "http", "auth"] as string[];
+  private previews: WebPreviews;
+  private searches = new Map<string, { key: string; walk: AsyncGenerator<FileEntry | null>; timer: NodeJS.Timeout }>();
 
   constructor(ctx: Context) {
     super(ctx, "files");
     const http = ctx.http as HttpServer;
+    this.previews = new WebPreviews(http, mimeFor, async rc => (await this.requireUser(rc)).id);
+    for (const scope of ["files", "fs"]) {
+      http.post(`/api/v1/${scope}/preview`, async rc => {
+        const host = scope === "fs";
+        const user = host ? await this.requireManager(rc) : await this.requireUser(rc);
+        const body = await rc.readJson();
+        const path = host ? this.assertHostPath(user, body?.path, false)
+          : await this.resolveSafe(user.id, normalizeRelPath(body?.path, { allowEmpty: false }));
+        const root = await realpath(dirname(path)).catch(() => null);
+        if (!root) throw new HttpError(404, "FILE_NOT_FOUND", "文件夹不存在");
+        const name = basename(path);
+        const load = async (asset: string) => {
+          const source = await previewFile(root, asset);
+          if (host) this.assertHostPath(user, source.file, false);
+          return source;
+        };
+        await load(name);
+        rc.sendJson(200, this.openPreview(user.id, name, body.draft, load));
+      });
+    }
     try {
       this.db.run("CREATE TABLE IF NOT EXISTS file_shares (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL)");
       this.db.run("CREATE TABLE IF NOT EXISTS host_file_shares (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL)");
     } catch { /* ignore */ }
+    const paste = async (rc: RouteContext, federation?: { callPeer(id: string, method: string, path: string, body: unknown): Promise<any> }) => {
+      const user = await this.requireUser(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body) || !["copy", "cut"].includes(String(body.action))) throw new HttpError(400, "INVALID_TRANSFER", "请选择复制或剪切");
+      const endpoint = async (value: unknown, source: boolean): Promise<Endpoint & { device: string }> => {
+        if (!isRecord(value) || typeof value.path !== "string" || (source && !value.path.trim())) throw new HttpError(400, "INVALID_PATH", "请选择路径");
+        if (value.scope === "remote") {
+          if (user.role !== "superadmin") throw new HttpError(403, "FORBIDDEN", "仅超级管理员可以访问远程文件");
+          const device = asString(value.deviceId, "deviceId", { min: 1 });
+          if (!federation) throw new HttpError(503, "DEVICE_OFFLINE", "设备互联未启用");
+          return { device, root: value.path, run: req => federation.callPeer(device, "POST", "/api/v1/peer/fs/transfer", req) };
+        }
+        if (value.scope === "local") {
+          await this.requireManager(rc);
+          const root = this.assertHostPath(user, value.path, !source);
+          return { device: "", root, run: req => transferStep(req, file => this.assertHostPath(user, file, false)) };
+        }
+        if (value.scope !== "workspace") throw new HttpError(400, "INVALID_PATH", "文件来源无效");
+        const rel = normalizeRelPath(value.path, { allowEmpty: !source });
+        const root = await this.resolveSafe(user.id, rel);
+        return { device: "", root, run: req => transferStep(req) };
+      };
+      const from = await endpoint(body.from, true);
+      const to = await endpoint(body.to, false);
+      try {
+        const result = await transfer(from, to, body.action === "cut", from.device === to.device);
+        this.auditHost(user, `files.${body.action}`, from.root, { from: from.device, to: to.device, directory: to.root, ...result });
+        rc.sendJson(200, result);
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(409, "TRANSFER_FAILED", `传输失败，请检查路径、权限和设备连接。${(e as Error).message}`);
+      }
+    };
+    http.post("/api/v1/files/paste", rc => paste(rc));
+    ctx.inject(["federation", "http"], sub => {
+      sub.http.post("/api/v1/federation/files/paste", rc => paste(rc, (sub as any).federation));
+    });
     http.get("/api/v1/files", async (rc) => {
       const user = await this.requireUser(rc);
       const rel = normalizeRelPath(rc.query.get("path") || "");
       const entries = await this.list(user.id, rel);
       rc.sendJson(200, { path: rel, entries });
+    });
+    http.post("/api/v1/files/search", async rc => {
+      const user = await this.requireUser(rc);
+      rc.sendJson(200, await this.searchPage(await rc.readJson(), user, true));
+    });
+    http.post("/api/v1/fs/search", async rc => {
+      const user = await this.requireManager(rc);
+      rc.sendJson(200, await this.searchPage(await rc.readJson(), user, false));
     });
     http.get("/api/v1/files/read", async (rc) => {
       const user = await this.requireUser(rc);
@@ -370,7 +439,7 @@ export class FilesService extends Service {
       const target = this.assertHostPath(user, String(rc.query.get("path") || ""), true);
       const entries = await this.hostList(user, target);
       const parent = dirname(target) !== target ? dirname(target) : "";
-      rc.sendJson(200, { path: target, parent, entries });
+      rc.sendJson(200, { path: target, parent, entries, writable: await writableDirectory(target) });
     });
 
     http.get("/api/v1/fs/read", async (rc) => {
@@ -516,6 +585,21 @@ export class FilesService extends Service {
   private get db(): SqliteDatabase {
     return this.ctx.db as SqliteDatabase;
   }
+  transferForPeer(request: Parameters<typeof transferStep>[0]) { return transferStep(request); }
+  openPreview(owner: string, name: string, draft: unknown, load: (asset: string) => Promise<{file: string; size: number} | {bytes: Buffer}>) {
+    const bytes = typeof draft === "string" ? Buffer.from(draft) : null;
+    if (bytes && bytes.length > MAX_TEXT_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "预览草稿过大，请保存后重试");
+    return this.previews.open(owner, name, async asset => asset === name && bytes ? { bytes } : load(asset));
+  }
+
+  async previewForPeer(entry: string, asset: string) {
+    if (!isAbsolute(entry) || !/\.(?:html?|xhtml)$/i.test(entry)) throw new HttpError(400, "INVALID_PATH", "Invalid page");
+    const root = await realpath(dirname(entry));
+    await previewFile(root, basename(entry));
+    const source = await previewFile(root, asset);
+    return this.hostReadBase64ForPeer(source.file);
+  }
+
   private async requireUser(rc: RouteContext): Promise<UserPublic> {
     return await ((this.ctx as any).auth as AuthLike).requireUser(rc);
   }
@@ -827,13 +911,13 @@ export class FilesService extends Service {
       return out;
     }
     const home = homedir();
-    return [{ name: "根目录 /", path: "/" }, ...(home ? [{ name: "主目录", path: home }] : [])];
+    return [...(home && home !== "/" ? [{ name: "主目录", path: home }] : []), { name: "根目录 /", path: "/" }];
   }
   async hostList(user: UserPublic, dir: string): Promise<FileEntry[]> {
     const st = await stat(dir).catch(() => null);
     if (!st) throw new HttpError(404, "PATH_NOT_FOUND", "Path not found");
     if (!st.isDirectory()) throw new HttpError(400, "NOT_A_DIRECTORY", "Path is not a directory");
-    const entries = await readdir(dir, { withFileTypes: true });
+    const entries = await readdir(dir, { withFileTypes: true }).catch(e => { throw fileError(e, "读取目录"); });
     const out: FileEntry[] = [];
     for (const ent of entries) {
       const abs = join(dir, ent.name);
@@ -845,10 +929,84 @@ export class FilesService extends Service {
     out.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
     return out;
   }
+  // Walk on the device that owns the files. Yield between directories even when
+  // nothing matches so a sparse search can return progress before an RPC timeout.
+  private async *walkNames(root: string, dirPath: string, query: string, workspace: boolean, restricted: boolean): AsyncGenerator<FileEntry | null> {
+    const pending = [root];
+    while (pending.length) {
+      const dir = pending.pop()!;
+      let children;
+      try {
+        const actual = await realpath(dir);
+        if (actual !== dir || (restricted && this.isProtectedPath(actual))) continue;
+        children = await readdir(dir, { withFileTypes: true });
+      } catch (e) {
+        if (dir === root) throw fileError(e, "搜索目录");
+        yield null;
+        continue;
+      }
+      for (const child of children) {
+        if (!child.isDirectory() && !child.isFile()) continue;
+        const absolute = join(dir, child.name);
+        if (restricted && this.isProtectedPath(absolute)) continue;
+        if (child.isDirectory()) pending.push(absolute);
+        if (!child.name.toLowerCase().includes(query)) continue;
+        const info = await lstat(absolute).catch(() => null);
+        if (!info || (!info.isFile() && !info.isDirectory())) continue;
+        const localPath = join(dirPath, relative(root, absolute));
+        const path = workspace ? localPath.split(sep).join("/") : localPath;
+        yield { path, name: child.name, type: info.isDirectory() ? "dir" : "file", size: info.isFile() ? info.size : 0, mtimeMs: info.mtimeMs };
+      }
+      yield null;
+    }
+  }
+
+  async searchPage(body: unknown, user: UserPublic, workspace: boolean) {
+    if (!isRecord(body) || typeof body.path !== "string") throw new HttpError(400, "INVALID_PATH", "请选择搜索目录");
+    const query = asString(body.query, "query", { min: 1, max: 512 }).trim().toLowerCase();
+    if (!query) throw new HttpError(400, "INVALID_QUERY", "请输入文件名");
+    const dir = workspace ? normalizeRelPath(body.path) : this.assertHostPath(user, body.path, true);
+    const key = JSON.stringify([workspace, user.id, user.role, dir, query]);
+    let walk: AsyncGenerator<FileEntry | null>;
+    if (body.cursor) {
+      const cursor = String(body.cursor);
+      const saved = this.searches.get(cursor);
+      if (!saved || saved.key !== key) throw new HttpError(409, "SEARCH_EXPIRED", "搜索已过期，请重新搜索");
+      clearTimeout(saved.timer);
+      this.searches.delete(cursor);
+      walk = saved.walk;
+    } else {
+      const abs = workspace ? await this.resolveSafe(user.id, dir) : dir;
+      const root = await realpath(abs).catch(e => { throw fileError(e, "搜索目录"); });
+      if (!workspace) this.assertHostPath(user, root, true);
+      walk = this.walkNames(root, dir, query, workspace, !workspace && user.role !== "superadmin");
+    }
+    const entries: FileEntry[] = [];
+    const deadline = Date.now() + 900;
+    do {
+      const next = await walk.next();
+      if (next.done) return { entries, cursor: null };
+      if (next.value) entries.push(next.value);
+    } while (entries.length < 250 && Date.now() < deadline);
+    if (this.searches.size >= 32) {
+      const oldest = this.searches.keys().next().value!;
+      clearTimeout(this.searches.get(oldest)!.timer);
+      this.searches.delete(oldest);
+    }
+    const cursor = randomToken(24);
+    const timer = setTimeout(() => this.searches.delete(cursor), 120000);
+    timer.unref();
+    this.searches.set(cursor, { key, walk, timer });
+    return { entries, cursor };
+  }
+
+  searchForPeer(body: unknown, peer: string) {
+    return this.searchPage(body, { id: peer, role: "superadmin" } as UserPublic, false);
+  }
   hostListRootsForPeer() { return this.hostRoots(); }
   async hostListForPeer(dir: string) {
     const d = resolve(String(dir || (IS_WINDOWS ? "C:\\" : "/")));
-    return { path: d, entries: await this.hostList({ id: "peer", role: "superadmin" } as any, d) };
+    return { path: d, entries: await this.hostList({ id: "peer", role: "superadmin" } as any, d), writable: await writableDirectory(d) };
   }
   async hostReadTextForPeer(target: string) {
     const abs = resolve(target);

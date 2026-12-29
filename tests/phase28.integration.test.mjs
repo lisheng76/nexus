@@ -186,6 +186,8 @@ process.stdin.on("data", (d) => {
 
   // ---- Host filesystem permissions ----
   assert.equal((await user.api("GET", "/api/v1/fs/roots")).status, 403);
+  assert.equal((await user.api("POST", "/api/v1/fs/search", { path: fsDir, query: "test" })).status, 403);
+  assert.equal((await manager.api("POST", "/api/v1/fs/search", { path: repoRoot, query: "test" })).status, 403);
   const rootsAdmin = await manager.api("GET", "/api/v1/fs/roots");
   assert.equal(rootsAdmin.status, 200);
   assert.ok(Array.isArray(rootsAdmin.data.roots) && rootsAdmin.data.roots.length > 0);

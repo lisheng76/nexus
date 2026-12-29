@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import http from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -158,6 +158,66 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
   }, 15000, "proxy agent sync");
 
   // Remote management (create / patch / delete) through superadmin.
+  const previewDir = await mkdtemp(join(tmpdir(), "nexus-web-preview-"));
+  dirs.push(previewDir);
+  const entryPath = join(previewDir, "demo page.html");
+  await writeFile(entryPath, '<script src="game.js"></script>');
+  await writeFile(join(previewDir, "game.js"), "window.ready = true;");
+  for (const endpoint of ["/api/v1/fs/preview", `/api/v1/federation/devices/${infoB.id}/fs/preview`]) {
+    const preview = await a.api("POST", endpoint, { path: entryPath });
+    assert.equal(preview.status, 200, JSON.stringify(preview.data));
+    const page = await fetch(baseA + preview.data.url);
+    assert.equal(page.status, 200, endpoint);
+    assert.match(await page.text(), /game\.js/);
+    const script = await fetch(`${baseA}${preview.data.session}/game.js`);
+    assert.equal(await script.text(), "window.ready = true;");
+    assert.equal((await a.api("DELETE", preview.data.session)).status, 200);
+  }
+
+  const paste = (action, from, to) => a.api("POST", "/api/v1/federation/files/paste", { action, from, to });
+  const local = path => ({ scope: "local", path });
+  const remote = path => ({ scope: "remote", deviceId: infoB.id, path });
+  const src = join(previewDir, "测试 1"), dest = join(previewDir, "remote");
+  await mkdir(join(src, "empty"), {recursive: true});
+  await mkdir(dest);
+  const bytes = Buffer.alloc(600000, 237);
+  await writeFile(join(src, "binary.bin"), bytes);
+  await writeFile(join(src, "zero.txt"), "");
+  const copied = await paste("copy", local(src), remote(dest));
+  assert.equal(copied.status, 200, JSON.stringify(copied.data));
+  const received = join(dest, "测试 1");
+  for (const url of ["/api/v1/fs/search", `/api/v1/federation/devices/${infoB.id}/fs/search`]) {
+    const found = await a.api("POST", url, { path: previewDir, query: "BINARY.BIN" });
+    assert.equal(found.status, 200, JSON.stringify(found.data));
+    assert.deepEqual(found.data.entries.map(e => e.path).sort(), [join(src, "binary.bin"), join(received, "binary.bin")].sort());
+  }
+  assert.deepEqual(await readFile(join(received, "binary.bin")), bytes);
+  assert.deepEqual(await readdir(join(received, "empty")), []);
+  const moved = await paste("cut", remote(received), local(previewDir));
+  assert.equal(moved.status, 200, JSON.stringify(moved.data));
+  assert.equal(moved.data.name, "测试 1 (1)");
+  assert.deepEqual(await readdir(dest), []);
+  assert.equal((await readFile(join(previewDir, moved.data.name, "zero.txt"))).length, 0);
+  assert.deepEqual(await readFile(join(src, "binary.bin")), bytes);
+  assert.equal((await paste("cut", local(src), local(join(src, "empty")))).status, 400);
+  const missing = await paste("cut", local(src), remote(join(dest, "missing")));
+  assert.equal(missing.status, 404);
+  assert.equal(missing.data.error.code, "PATH_NOT_FOUND");
+  const listing = await a.api("GET", `/api/v1/federation/devices/${infoB.id}/fs/list?path=${encodeURIComponent(dest)}`);
+  assert.equal(listing.data.writable, true);
+  const searchUrl = `/api/v1/federation/devices/${infoB.id}/fs/search`;
+  await Promise.all(Array.from({length: 260}, (_, i) => writeFile(join(dest, `match-${i}.txt`), "")));
+  const names = new Set();
+  let cursor = null;
+  do {
+    const page = await a.api("POST", searchUrl, { path: dest, query: "MATCH-", cursor });
+    assert.equal(page.status, 200);
+    page.data.entries.forEach(e => names.add(e.name));
+    cursor = page.data.cursor;
+  } while (cursor);
+  assert.equal(names.size, 260);
+  assert.deepEqual(await readFile(join(src, "binary.bin")), bytes);
+
   const remoteCreate = await a.api("POST", `/api/v1/federation/devices/${infoB.id}/agents`, {
     name: "Remote Writer", description: "writes a file", kind: "local", scope: "system", enabled: true,
     config: { adapter: "echo" },
@@ -253,9 +313,9 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
     const p = (await b.api("GET", "/api/v1/providers")).data.providers.find((x) => x.id === providerId);
     return p && p.scope === "system" && p.apiKeySet && p.deviceName;
   }, 15000, "global provider sync to B");
-  const llmProxy = `federation:${infoB.id}:llm`;
+  const llmProxy = `federation:${infoB.id}:li`;
   await waitUntil(async () => (await a.api("GET", "/api/v1/agents")).data.agents.some((x) => x.id === llmProxy), 10000, "llm proxy sync");
-  const llmCfg = await a.api("PATCH", `/api/v1/federation/devices/${infoB.id}/agents/llm`, {
+  const llmCfg = await a.api("PATCH", `/api/v1/federation/devices/${infoB.id}/agents/li`, {
     config: { adapter: "openai", llmProviderId: providerId, llmModel: "fed-model" },
   });
   assert.equal(llmCfg.status, 200, JSON.stringify(llmCfg.data));

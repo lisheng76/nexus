@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { skillLearning } from '../plugins/agents/src/agentic/skill-learning.ts';
+import { runAgenticLoop } from '../plugins/agents/src/agentic/loop.ts';
+
+function fixture(t) {
+  const root=mkdtempSync(join(tmpdir(),'li-skill-'));
+  const sql=new DatabaseSync(':memory:');
+  t.after(()=>{sql.close();rmSync(root,{recursive:true,force:true});});
+  sql.exec(`CREATE TABLE skills(id TEXT PRIMARY KEY, name, scope, owner_user_id, content, updated_at, enabled INTEGER);
+    CREATE TABLE resource_grants(resource_type,resource_id,user_id,granted INTEGER);
+    INSERT INTO skills VALUES ('skl_test','sample','user','u','Run check.js first.','initial',1);`);
+  const db={dataDir:root,...Object.fromEntries(['get','run','all'].map(k=>[k,(q,...args)=>sql.prepare(q)[k](...args)])),
+    transaction(fn){sql.exec('BEGIN IMMEDIATE');try{const r=fn();sql.exec('COMMIT');return r;}catch(e){sql.exec('ROLLBACK');throw e;}}};
+  const ctx={db,userId:'u',workspace:root,memoryRoot:root};
+  const row=()=>db.get('SELECT * FROM skills');
+  const start=(prompt)=>{const l=skillLearning(ctx,prompt);l.load(row());return l;};
+  return {ctx,db,row,start,mirror:join(root,'skills/user/skl_test/SKILL.md'),report:join(root,'li-skill-feedback.md')};
+}
+
+test('actual loop runs a failing command, repairs its input, retests, revises and restores',async t=>{
+  const {ctx,db,row,start,mirror,report}=fixture(t);
+  const calls=[['skill_load',{name:'skl_test'}],['run_command',{command:'node check.js'}],
+    ['write_file',{path:'check.js',content:'console.log(42)'}],['run_command',{command:'node check.js'}],
+    ['skill_revise',{id:'skl_test',before:'Run check.js first.',after:'Create check.js before running it. Check for 42.'}]];
+  t.mock.method(globalThis,'fetch',async()=>{
+    const next=calls.shift();
+    const message=next ? {tool_calls:[{function:{name:next[0],arguments:JSON.stringify(next[1])}}]} : {content:'done'};
+    return Response.json({choices:[{message}]});
+  });
+  const events=[];
+  const result=await runAgenticLoop({ctx,history:[],prompt:'check',baseUrl:'https://example.invalid',model:'mock',apiKey:'',systemPrompt:'',
+    onToolStart(){},onToolEnd(...args){events.push(args)},onTextDelta(){},onThinkingDelta(){}});
+  assert.equal(result.stopReason,'stop');assert.deepEqual(events.map(e=>e[3]),[false,true,false,false,false]);
+  assert.match(events[3][2],/42/);assert.match(row().content,/Create/);assert.equal(readFileSync(mirror,'utf8'),row().content);
+  assert.match(readFileSync(report,'utf8'),/版本 1/);assert.doesNotMatch(readFileSync(report,'utf8'),/check.js/);
+  assert.throws(()=>start().revise('skl_test','','',1),/用户/);
+  assert.throws(()=>start('不要恢复版本 1').revise('skl_test','','',1),/用户/);
+  start('恢复版本 1').revise('skl_test','','',1);
+  assert.equal(row().content,'Run check.js first.');assert.equal(readFileSync(mirror,'utf8'),row().content);
+  assert.equal(db.all('select * from li_skill_versions').length,2);
+});
+
+test('count once per run, ignore outages, require matching evidence, reject stale updates and shared skills',t=>{
+  const {ctx,db,row,start}=fixture(t);
+  const a=start();a.observe('read_file','p',true,'timeout');
+  assert.equal(db.all('select * from li_skill_feedback').length,0);
+  const revise=l=>l.revise('skl_test','first','last');
+  for(const l of [a,start()]){
+    l.observe('read_file','p',true,'ENOENT');l.observe('read_file','p',true,'ENOENT');
+    l.observe('read_file','other',false,'ok');assert.throws(()=>revise(l),/证据/);
+    l.observe('read_file','p',false,'ok');
+  }
+  assert.match(skillLearning(ctx).load(row()),/2 次任务/);
+  assert.throws(()=>a.revise('skl_test','first','password=example'),/凭据/);
+  db.run("update skills set content='manual edit'");assert.throws(()=>revise(a),/变更/);
+  const b=start();b.observe('read_file','p',true,'ENOENT');b.observe('read_file','p',false,'ok');
+  db.run("insert into resource_grants values ('skill','skl_test','someone',1)");
+  assert.throws(()=>revise(b),/变更/);assert.throws(()=>revise(start()),/未共享/);
+  assert.equal(skillLearning({...ctx,userId:'other'}).load(row()),'');
+  assert.equal(row().content,'manual edit');
+});
+
+test('manual changes retire stale advice, retain only five backups and cascade deletion',t=>{
+  const {db,start,row}=fixture(t);
+  for(let i=0;i<2;i++) start().observe('edit_file','p',true,'no match');
+  db.run("update skills set updated_at='edited'");
+  assert.equal(start().load(row()),'');
+  for(let i=0;i<7;i++) {
+    const l=start();l.observe('edit_file','p',true,'no match');l.observe('edit_file','p',false,'ok');
+    l.revise('skl_test',row().content,`step ${i}`);
+  }
+  assert.deepEqual(db.all('select version from li_skill_versions order by version').map(r=>r.version),[3,4,5,6,7]);
+  db.run('delete from skills');assert.equal(db.all('select * from li_skill_versions').length,0);
+});

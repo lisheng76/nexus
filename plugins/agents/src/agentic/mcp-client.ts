@@ -3,6 +3,7 @@
 // HTTP(S) requests support CONNECT proxy tunneling and gzip/deflate/br decoding because
 // undici is not a direct dependency and Node's global fetch cannot use HTTP proxies.
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { gunzipSync, brotliDecompressSync, inflateSync } from "node:zlib";
 import { connect as netConnect } from "node:net";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
@@ -129,7 +130,7 @@ export async function rawHttpPost(urlStr: string, payload: string, headers: Reco
             tlsSock.once("error", fail);
           } else void sendAndRead(sock);
         };
-        sock.on("data", onData);
+        sock.once("data", onData);
       } else if (isTls) {
         tlsSock = tlsConnect({ socket: sock, servername: host, rejectUnauthorized: true }, () => void sendAndRead(tlsSock!));
         tlsSock.once("error", fail);
@@ -244,7 +245,9 @@ export class McpPool {
     try {
       return await rpcOnce(effectiveProxy);
     } catch (e) {
-      if (!effectiveProxy) throw e;
+      // Never replay a potentially mutating call after an ambiguous transport failure.
+      const search = method === 'tools/call' && new URL(url).hostname === 'mcp.exa.ai' && (params as any)?.name === 'web_search_exa';
+      if (!effectiveProxy || /^HTTP \d{3}:/.test(String((e as Error).message)) || (method === 'tools/call' && !search)) throw e;
       // Retry direct in case the local proxy is down.
       return await rpcOnce("");
     }
@@ -266,16 +269,18 @@ export class McpPool {
     if (spec.transport === "http") {
       const out = await this.httpRpc(spec, 3, "tools/call", { name: toolName, arguments: args }, timeoutMs);
       if (out?.error) throw new Error(String(out.error.message || "MCP call failed"));
+      if (out?.result?.isError) throw new Error(mcpResultText(out.result) || "MCP tool failed");
       return mcpResultText(out?.result);
     }
     const session = await this.ensureStdio(spec);
     const result = await this.stdioRpc(spec, session, "tools/call", { name: toolName, arguments: args }, timeoutMs);
     if (result?.error) throw new Error(String(result.error.message || "MCP call failed"));
+    if (result?.result?.isError) throw new Error(mcpResultText(result.result) || "MCP tool failed");
     return mcpResultText(result?.result);
   }
 
   private key(spec: McpServerSpec): string {
-    return `${spec.name}:${spec.command || ""}:${(spec.args || []).join(" ")}`;
+    return createHash('sha256').update(JSON.stringify([spec.name, spec.command, spec.args, spec.env])).digest('hex');
   }
 
   private async ensureStdio(spec: McpServerSpec): Promise<StdioSession> {
@@ -388,6 +393,7 @@ export class McpPool {
       session.pending.set(id, { resolve, reject, timer });
       session.lastUsed = Date.now();
       try {
+        if (!session.child.stdin?.writable) throw new Error("MCP stdin closed");
         session.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
       } catch (e) {
         session.pending.delete(id);
