@@ -2,6 +2,14 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.8.2] - 2026-12-29
+
+### Changed
+- li agent is now registered as a **local** agent (built-in on every Nexus system) and is granted to every user by default: existing users are granted on startup, new users at creation, and rbac always permits it ? nobody starts with an empty agent list, and the chat UI now prefers li agent as the default selection for new sessions
+
+### Fixed
+- Agent kind is displayed as ?? / ?? in the agents table, the grants picker and slash-command hints instead of raw local/remote
+
 ## [1.8.1] - 2026-12-29
 
 ### Changed
@@ -925,6 +933,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.8.2]: https://github.com/lisheng76/nexus/releases/tag/v1.8.2
 [1.8.1]: https://github.com/lisheng76/nexus/releases/tag/v1.8.1
 [1.8.0]: https://github.com/lisheng76/nexus/releases/tag/v1.8.0
 [1.7.91]: https://github.com/lisheng76/nexus/releases/tag/v1.7.91

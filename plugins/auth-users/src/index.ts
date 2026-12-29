@@ -130,6 +130,10 @@ export class AuthService extends Service {
       "INSERT INTO users (id, username, display_name, password_hash, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       id, username, displayName, passwordHash, role, status, now, now,
     );
+    // li agent is the built-in default agent on every Nexus system.
+    try {
+      this.db.run("INSERT OR IGNORE INTO agent_grants (user_id, agent_id, granted_by, created_at) VALUES (?, 'li', NULL, ?)", id, now);
+    } catch { /* best-effort */ }
     return sanitizeUser(this.db.get<any>("SELECT * FROM users WHERE id = ?", id));
   }
 
@@ -502,7 +506,7 @@ export class AuthService extends Service {
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const user = await this.createUser({ username: body.username, password: body.password, displayName: body.displayName, role: body.role, status: body.status });
       this.auditLog(actor, "user.create", "user", user.id, { username: user.username, role: user.role });
-      rc.sendJson(201, { user: { ...user, agentIds: [] } });
+      rc.sendJson(201, { user: this.getUserWithGrants(user.id) || user });
     });
 
     http.patch("/api/v1/users/:id", async (rc) => {

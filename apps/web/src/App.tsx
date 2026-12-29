@@ -434,7 +434,7 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
                 <label key={a.id} className="check-row">
                   <input type="checkbox" checked={grantDraft.includes(a.id)} onChange={(e) => setGrantDraft(e.target.checked ? [...grantDraft, a.id] : grantDraft.filter((x) => x !== a.id))} />
                   <span>{(a.alias || "").trim() || a.name} <code>{a.id}</code>{a.deviceName ? <span className="tag">{a.deviceName}</span> : null}</span>
-                  <span className="muted small">{a.kind} · {a.scope}{a.enabled ? "" : " · 已禁用"}</span>
+                  <span className="muted small">{a.kind === "local" ? "本地" : "远程"} · {a.scope}{a.enabled ? "" : " · 已禁用"}</span>
                 </label>
               ))}
               {!grantAgents.length && <p className="muted">还没有 Agent，请先在「智能体」中创建。</p>}

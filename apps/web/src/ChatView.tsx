@@ -132,7 +132,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
   const [suggest, setSuggest] = useState<Suggest | null>(null);
   const [promptSuggestions, setPromptSuggestions] = useState<string[]>([]);
   const [composerFocused, setComposerFocused] = useState(false);
-  const [agentId, setAgentId] = useState<string>(agents[0]?.id || "echo");
+  const [agentId, setAgentId] = useState<string>((agents.find((a) => a.id === "li") || agents[0])?.id || "echo");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [sending, setSending] = useState(false);
@@ -334,7 +334,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
 
   useEffect(() => { void refreshSessions(); void refreshWorkspaceFiles(); }, [refreshSessions, refreshWorkspaceFiles]);
   useEffect(() => {
-    if (!agents.some((a) => a.id === agentId) && agents.length) setAgentId(agents[0].id);
+    if (!agents.some((a) => a.id === agentId) && agents.length) setAgentId((agents.find((a) => a.id === "li") || agents[0]).id);
   }, [agents, agentId]);
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [messages, live]);
   useEffect(() => {
@@ -386,7 +386,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
       items.push({
         id: `agent:${a.id}`, kind: "agent", agentId: a.id,
         label: `/agent ${agentLabelOf(a, a.id)}`,
-        hint: `${a.id === activeAgentId ? "当前对话智能体" : "切换对话智能体"} · ${a.description || a.kind}`,
+        hint: `${a.id === activeAgentId ? "当前对话智能体" : "切换对话智能体"} · ${a.description || (a.kind === "local" ? "本地" : "远程")}`,
       });
     }
     items.push({ id: "cmd:new", kind: "command", command: "new", label: "/new", hint: "新建会话" });

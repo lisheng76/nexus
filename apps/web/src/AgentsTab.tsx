@@ -369,7 +369,7 @@ export default function AgentsTab({ users, onChanged, isAdmin, isSuperadmin = is
                         aria-label={`${ra.name} 的别名`}
                       />
                     </td>
-                    <td data-label="类型">{ra.kind}</td>
+                    <td data-label="类型">{ra.kind === "local" ? "本地" : "远程"}</td>
                     <td data-label="启用"><input type="checkbox" checked={!!ra.enabled} disabled={remoteBusy === ra.id} onChange={() => void patchRemoteAgent(ra.id, { enabled: !ra.enabled }, ra.enabled ? "已禁用远程智能体" : "已启用远程智能体")} /></td>
                     <td data-label="默认大模型">
                       <LlmModelSelect value={llmVal} onChange={(v) => {
@@ -483,7 +483,7 @@ export default function AgentsTab({ users, onChanged, isAdmin, isSuperadmin = is
                         title="仅对自己生效；留空恢复原名称"
                       />
                     </td>
-                    <td data-label="类型">{a.kind}</td>
+                    <td data-label="类型">{a.kind === "local" ? "本地" : "远程"}</td>
                     <td data-label="范围">{a.scope === "system" ? "system" : `user${a.ownerUserId ? ` · ${a.ownerUserId}` : ""}`}</td>
                     <td data-label="默认大模型 / 远程来源">{isFriendRemote(a) ? <span className="muted small">远程调用：{remoteInfo(a)}</span> : <LlmModelSelect value={llmValue(a)} onChange={(v) => { if (isAdmin || a.own) void setAgentLlm(a, v); else void setPersonalModel(a, v); }} providers={providers} placeholder={isAdmin || a.own ? undefined : "跟随默认配置（不覆盖）"} />}</td>
                     <td data-label="启用">{editable ? <input type="checkbox" checked={a.enabled} onChange={() => void toggle(a)} /> : <input type="checkbox" checked={a.enabled} disabled title="共享智能体由管理员启停" />}</td>

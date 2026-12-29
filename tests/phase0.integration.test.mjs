@@ -83,7 +83,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   const health = await api("GET", "/api/v1/health", undefined, { cookie: false });
   assert.equal(health.status, 200);
   assert.equal(health.data.name, "nexus");
-  assert.equal(health.data.version, "1.8.1");
+  assert.equal(health.data.version, "1.8.2");
   assert.equal("phase" in health.data, false);
 
   const setup = await api("GET", "/api/v1/auth/setup", undefined, { cookie: false });
@@ -109,7 +109,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   const alice = await api("POST", "/api/v1/users", { username: "alice", password: "alice12345", displayName: "Alice" });
   assert.equal(alice.status, 201);
   assert.equal(alice.data.user.role, "user");
-  assert.deepEqual(alice.data.user.agentIds, []);
+  assert.deepEqual(alice.data.user.agentIds, ["li"]);
   const aliceId = alice.data.user.id;
   const grant = await api("PUT", `/api/v1/users/${aliceId}/agents`, { agentIds: ["demo-local"] });
   assert.equal(grant.status, 200);
@@ -138,7 +138,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   assert.ok(cookie.startsWith("nexus_session="));
   const bobAgents = await api("GET", "/api/v1/agents");
   assert.equal(bobAgents.status, 200);
-  assert.deepEqual(bobAgents.data.agents, []);
+  assert.deepEqual(bobAgents.data.agents.map((a) => a.id), ["li"]);
   assert.equal((await api("GET", "/api/v1/users")).status, 403);
   assert.equal((await api("GET", "/api/v1/admin/agents")).status, 403);
 
@@ -148,7 +148,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   const aliceLogin = await api("POST", "/api/v1/auth/login", { username: "alice", password: "alice12345" }, { cookie: false });
   assert.equal(aliceLogin.status, 200);
   const aliceAgents = await api("GET", "/api/v1/agents");
-  assert.deepEqual(aliceAgents.data.agents.map((a) => a.id), ["demo-local"]);
+  assert.deepEqual(aliceAgents.data.agents.map((a) => a.id).sort(), ["demo-local", "li"].sort());
   assert.equal((await api("GET", "/api/v1/users")).status, 403);
 
   // Personal API token + Bearer auth

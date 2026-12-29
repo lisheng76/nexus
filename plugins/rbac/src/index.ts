@@ -69,6 +69,8 @@ export class RbacService extends Service {
     if (user.role === "superadmin") return true;
     const row = this.db.get<any>("SELECT id, enabled, scope, owner_user_id, config_json FROM agents WHERE id = ?", agentId);
     if (!row || Number(row.enabled) === 0) return false;
+    // li is the built-in default agent on every Nexus system: always usable.
+    if (agentId === "li") return true;
     if (row.scope === "user" && row.owner_user_id === user.id) return true;
     let isFederationProxy = false;
     try {

@@ -79,7 +79,7 @@ const BUILTIN_AGENTS: Array<{
   commands?: string[];
   builtinKey?: boolean;
 }> = [
-  { id: "li", name: "li agent", description: "调用已添加的 LLM 供应商（OpenAI 兼容 API），请在智能体列表中为它选择默认大模型", kind: "remote", config: { adapter: "openai" }, builtinKey: true },
+  { id: "li", name: "li agent", description: "调用已添加的 LLM 供应商（OpenAI 兼容 API），请在智能体列表中为它选择默认大模型", kind: "local", config: { adapter: "openai" }, builtinKey: true },
   { id: "echo", name: "Echo（内置测试）", description: "回显用户输入，用于测试聊天/群聊链路", kind: "local", config: { adapter: "echo" }, builtinKey: true },
   { id: "prime-agent", name: "Prime Agent", description: "Prime Agent CLI（RLM Harness，流式 JSON）", kind: "local", commands: ["prime-agent"], config: { adapter: "prime-agent", command: "prime-agent" } },
   { id: "pi", name: "Pi", description: "Pi coding agent CLI（--mode json，流式 JSON）", kind: "local", commands: ["pi"], config: { adapter: "pi", command: "pi" } },
@@ -327,6 +327,9 @@ export class AgentsService extends Service {
             this.db.run("UPDATE agents SET id = 'li', name = 'li agent', updated_at = ? WHERE id = 'llm'", now2);
           }
           this.db.run("UPDATE agents SET name = 'li agent', updated_at = ? WHERE id = 'li' AND name != 'li agent'", now2);
+          // li is a built-in local agent on every Nexus system; normalize kind for
+          // rows created while it was still registered as remote.
+          this.db.run("UPDATE agents SET kind = 'local', updated_at = ? WHERE id = 'li' AND kind != 'local'", now2);
         }
       });
     } catch { /* migration is best-effort */ }
@@ -348,6 +351,17 @@ export class AgentsService extends Service {
       );
       if (result.changes > 0) added.push(b.id);
     }
+    // li agent is the built-in default agent on every Nexus system: grant it to
+    // every existing user (idempotent), so nobody starts with an empty agent list.
+    try {
+      const liRow = this.db.get<any>("SELECT id FROM agents WHERE id = 'li'");
+      if (liRow) {
+        const users = this.db.all<any>("SELECT id FROM users");
+        for (const u of users) {
+          this.db.run("INSERT OR IGNORE INTO agent_grants (user_id, agent_id, granted_by, created_at) VALUES (?, 'li', NULL, ?)", String(u.id), now);
+        }
+      }
+    } catch { /* grants seeding is best-effort */ }
     return added;
   }
 
