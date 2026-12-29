@@ -460,7 +460,7 @@ export default function VoiceModelsTab({ isSuperadmin }: { isSuperadmin: boolean
               value={Number(personal.realtimeIdleMinutes ?? 3)}
               onChange={(e) => setPersonal({ ...personal, realtimeIdleMinutes: Number(e.target.value) })}
             />
-            <span className="muted small">通话空闲超过该时长后自动结束；智能体回复中不计入空闲时长。</span>
+            <span className="muted small">智能体生成、合成和播放回复期间不计时。语音播完或被打断后重新计算空闲时间。</span>
           </label>
           <label>本地 TTS 模型
             <select value={personal.localTtsModel} onChange={(e) => setPersonal({ ...personal, localTtsModel: e.target.value })}>

@@ -386,7 +386,26 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
     });
   }, []);
 
+  const playbackTimer = useRef<number | null>(null);
+  const reportPlayback = useCallback(() => {
+    const cid = callRef.current?.id;
+    if (!cid || endedRef.current) return;
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ type: "playback" })); return; } catch { /* HTTP fallback */ }
+    }
+    void api(`/api/v1/realtime/calls/${cid}/playback`, { method: "POST" }).catch(() => {});
+  }, []);
+
+  const finishPlaybackActivity = useCallback(() => {
+    if (playbackTimer.current === null) return;
+    window.clearInterval(playbackTimer.current);
+    playbackTimer.current = null;
+    reportPlayback();
+  }, [reportPlayback]);
+
   const stopPlayback = useCallback(() => {
+    finishPlaybackActivity();
     playbackQueueRef.current = [];
     bargeProbeRef.current = null;
     playbackEpochRef.current++;
@@ -401,7 +420,7 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       try { src.disconnect(); } catch { /* ignore */ }
     }
     setStageBoth(stageRef.current === "speaking" ? "idle" : stageRef.current);
-  }, [setStageBoth]);
+  }, [finishPlaybackActivity, setStageBoth]);
 
   const cancelTurnAudio = useCallback((turnId: string) => {
     playbackQueueRef.current = playbackQueueRef.current.filter((item) => item.turnId !== turnId);
@@ -492,8 +511,8 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
         if (speakMutedRef.current || ignoredTurnsRef.current.has(item.turnId)) continue;
         const ctx = audioCtxRef.current;
         if (!ctx) continue;
-        if (ctx.state === "suspended") await ctx.resume().catch(() => {});
         const epoch = playbackEpochRef.current;
+        if (ctx.state === "suspended") await ctx.resume().catch(() => {});
         let buffer: AudioBuffer | null = item.buffer;
         if (!buffer) {
           try { buffer = await item.ready; } catch { buffer = null; }
@@ -530,7 +549,15 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
           const done = () => { if (settled) return; settled = true; clearTimeout(fallback); resolve(); };
           const fallback = window.setTimeout(done, Math.max(1500, (buffer?.duration || 1) * 1000 + 800));
           src.onended = done;
-          try { src.start(); } catch { done(); }
+          try { src.start(); } catch { done(); return; }
+          if (playbackTimer.current === null) {
+            // Shorter than the minimum nonzero idle limit (30s). A lost client
+            // stops refreshing activity without leaving the call busy forever.
+            reportPlayback();
+            playbackTimer.current = window.setInterval(() => {
+              if (playingSourceRef.current && audioCtxRef.current?.state === "running") reportPlayback();
+            }, 10000);
+          }
         });
         try { src.disconnect(); } catch { /* ignore */ }
         if (playingSourceRef.current === src) playingSourceRef.current = null;
@@ -552,13 +579,14 @@ export default function RealtimeCall({ scope, targetId, agentId, agentName, curr
       }
     } finally {
       playbackRunningRef.current = false;
+      finishPlaybackActivity();
       if (!playbackQueueRef.current.length) {
         audioPlayingRef.current = false;
         setSpeakingAgent(null);
         if (!endedRef.current && !activeTurnRef.current && stageRef.current === "speaking") setStageBoth("idle");
       }
     }
-  }, [playReplyEndCueFor, setOutputDuck, setStageBoth]);
+  }, [finishPlaybackActivity, playReplyEndCueFor, reportPlayback, setOutputDuck, setStageBoth]);
 
   const enqueueAudio = useCallback((turnId: string, _mime: string, base64: string, meta?: { agentId?: string; agentName?: string; replyId?: string }) => {
     if (!base64 || speakMutedRef.current || ignoredTurnsRef.current.has(turnId)) return;

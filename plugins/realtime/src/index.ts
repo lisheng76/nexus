@@ -474,6 +474,13 @@ export class RealtimeService extends Service {
       rc.sendJson(200, { call: this.publicCall(updated) });
     });
 
+    http.post("/api/v1/realtime/calls/:id/playback", async (rc) => {
+      const user = await this.auth.requireUser(rc);
+      const call = this.requireCallAccess(rc.params.id, user, true);
+      this.touchCall(call.id);
+      rc.sendJson(200, { ok: true });
+    });
+
     http.post("/api/v1/realtime/calls/:id/interrupt", async (rc) => {
       const user = await this.auth.requireUser(rc);
       const call = this.requireCallAccess(rc.params.id, user, true);
@@ -997,6 +1004,8 @@ export class RealtimeService extends Service {
         if (typeof raw !== "string" || raw.length > 8192 || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) return;
         this.emitCallToOthers(callId, user.id, { type, userId: user.id, data: raw, ts: Number(msg.ts) || 0 });
         if (Date.now() - Date.parse(call.last_activity_at) > 10000) this.touchCall(callId);
+      } else if (type === "playback") {
+        this.touchCall(callId);
       } else if (type === "ping") {
         if (call.scope === "group" && (this.conns.get(callId)?.size || 0) > 1) this.touchCall(callId);
         conn.send(JSON.stringify({ type: "pong", time: Date.now() }));
@@ -2002,8 +2011,8 @@ export class RealtimeService extends Service {
         const call = row as CallRow;
         const started = Date.parse(call.started_at || "") || now;
         const last = Date.parse(call.last_activity_at || "") || started;
-        // While the agent is replying (turn active, including TTS playback, or an agent run on the
-        // call's chat/group is still active), do not count time toward the idle timeout.
+        // Server turns cover generation and synthesis. Clients refresh last_activity_at
+        // while playing queued audio after turn_end and once more when playback stops.
         const agentReplying = this.activeTurns.has(call.id)
           || (call.scope === "chat" ? this.chat.hasActiveRun(call.target_id) : this.groups.hasActiveRun(call.target_id));
         if (agentReplying) this.touchCall(call.id);

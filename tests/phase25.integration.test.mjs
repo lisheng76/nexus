@@ -163,6 +163,37 @@ async function openWs(port, cookie, callId, timeoutMs = 8000) {
   });
 }
 
+test("Queued speech gets a full idle window after playback and still respects the call limit", async (t) => {
+  const { RealtimeService } = await import("../plugins/realtime/src/index.ts");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const start = new Date().toISOString();
+  const call = { id: "c", scope: "chat", status: "active", started_at: start, last_activity_at: start };
+  const ended = [];
+  const service = Object.create(RealtimeService.prototype);
+  service.ctx = {
+    db: { all: () => [call], run: (_, at) => { call.last_activity_at = at; } },
+    tts: { getRealtimeConfig: () => ({ maxCallMinutes: 2 }), getUserRealtimeIdleMinutes: () => 0.5 },
+    chat: { hasActiveRun: () => false },
+  };
+  service.activeTurns = new Map();
+  service.endCallInternal = async (_, reason) => ended.push(reason);
+  for (let i = 0; i < 6; i++) {
+    t.mock.timers.tick(10000);
+    await service.checkTimeouts();
+    service.touchCall(call.id);
+  }
+  t.mock.timers.tick(29999);
+  await service.checkTimeouts();
+  assert.deepEqual(ended, []);
+  t.mock.timers.tick(2);
+  await service.checkTimeouts();
+  assert.deepEqual(ended, ["idle_timeout"]);
+  t.mock.timers.tick(30000);
+  service.touchCall(call.id);
+  await service.checkTimeouts();
+  assert.deepEqual(ended, ["idle_timeout", "max_duration"]);
+});
+
 test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vision, recording and session lock", async (t) => {
   const mockPort = await freePort();
   const mockBase = `http://127.0.0.1:${mockPort}/v1`;
@@ -424,6 +455,18 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
     assert.equal(wsEnd.status, "done", JSON.stringify(ws.events));
     assert.ok(ws.events.some((e) => e.type === "transcript" && e.text === "ping"));
     assert.ok(ws.events.some((e) => e.type === "audio" && e.data));
+    // A turn can be over on the server while the client still plays queued audio.
+    const lastActivity = async () => Date.parse((await admin.api("GET", `/api/v1/realtime/calls/${callId}`)).data.call.lastActivityAt);
+    const afterTurn = await lastActivity();
+    await sleep(25);
+    ws.sendJson({ type: "playback" });
+    ws.sendJson({ type: "ping" });
+    await ws.nextEvent((e) => e.type === "pong");
+    const playing = await lastActivity();
+    assert.ok(playing > afterTurn);
+    await sleep(25);
+    assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${callId}/playback`)).status, 200);
+    assert.ok(await lastActivity() > playing);
   } finally {
     ws.close();
   }
@@ -446,6 +489,7 @@ test("Realtime voice/video call: personal STT/TTS, HTTP fallback, WebSocket, vis
   assert.equal(activeAfter.data.call, null);
   const callAfter = await admin.api("GET", `/api/v1/realtime/calls/${callId}`);
   assert.equal(callAfter.data.call.status, "ended");
+  assert.equal((await admin.api("POST", `/api/v1/realtime/calls/${callId}/playback`)).status, 409);
   assert.equal(callAfter.data.recordings.length, 1);
   const afterMsg = await admin.api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "after call" });
   assert.equal(afterMsg.status, 201, JSON.stringify(afterMsg.data));
