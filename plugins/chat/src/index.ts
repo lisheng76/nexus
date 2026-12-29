@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { AgentDefinition, UserPublic } from "@nexus/contracts";
@@ -814,6 +814,28 @@ export class ChatService extends Service {
     return `${text ? text + "\n\n" : ""}[附件与工作区文件]\n${lines.join("\n")}`;
   }
 
+  /** Collect vision-ready images (data URLs) from file blocks of the triggering message. */
+  private async collectImages(userId: string, blocks: ContentBlock[]): Promise<string[]> {
+    const images: string[] = [];
+    for (const b of blocks) {
+      if (b.type !== "file" || images.length >= 4) continue;
+      const mime = String((b as any).mime || "").toLowerCase();
+      const rel = String((b as any).path || "");
+      const isImageMime = mime.startsWith("image/");
+      const isImageExt = /\.(png|jpe?g|gif|webp|bmp)$/i.test(rel);
+      if (!isImageMime && !isImageExt) continue;
+      try {
+        const abs = await this.files.resolveSafe(userId, rel);
+        const st = await stat(abs).catch(() => null);
+        if (!st || st.size <= 0 || st.size > 10 * 1024 * 1024) continue;
+        const buf = await readFile(abs);
+        const finalMime = isImageMime ? mime : mimeFor(rel) || "image/png";
+        images.push(`data:${finalMime};base64,${buf.toString("base64")}`);
+      } catch { /* unreadable image: skip */ }
+    }
+    return images;
+  }
+
   private buildHistory(sessionId: string, excludeMessageId: string): AgentHistoryMessage[] {
     // Only load the most recent messages (DESC) and cap the total context budget; older turns are
     // intentionally dropped so long chats don't inflate the prompt and slow down first-token latency.
@@ -964,12 +986,14 @@ export class ChatService extends Service {
           })
           .catch(() => null);
 
+        const images = await this.collectImages(user.id, blocks).catch(() => [] as string[]);
         const result = await this.agents.run(agent, {
           prompt,
           cwd: prep.root,
           userId: user.id,
           nativeSessionId,
           history,
+          images,
           syncFiles,
           signal: controller.signal,
           onEvent,

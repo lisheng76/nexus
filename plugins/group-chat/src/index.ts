@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { AgentDefinition, UserPublic } from "@nexus/contracts";
@@ -882,9 +882,25 @@ export class GroupChatService extends Service {
         let cfgNa: Record<string, unknown> = {};
         try { cfgNa = JSON.parse(member.config?.nativeSessionId ? member.config_json || "{}" : "{}"); } catch { cfgNa = {}; }
         const nativeSessionId = !prep.ws.created && member.config && typeof member.config.nativeSessionId === "string" ? member.config.nativeSessionId : null;
-        const triggerFiles = parseBlocks(trigger?.content_json)
+        const triggerBlocks = parseBlocks(trigger?.content_json);
+        const triggerFiles = triggerBlocks
           .filter((b): b is Extract<Block, { type: "file" }> => b.type === "file" && typeof b.path === "string" && !!b.path)
           .map((b) => b.path);
+        // Vision: collect image attachments of the trigger message as data URLs.
+        const images: string[] = [];
+        for (const b of triggerBlocks) {
+          if (b.type !== "file" || images.length >= 4) continue;
+          const mime = String(b.mime || "").toLowerCase();
+          const rel = String(b.path || "");
+          if (!(mime.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)$/i.test(rel))) continue;
+          try {
+            const abs = await this.files.resolveSafe(String(group.ownerUserId), rel);
+            const st = await stat(abs).catch(() => null);
+            if (!st || st.size <= 0 || st.size > 10 * 1024 * 1024) continue;
+            const buf = await readFile(abs);
+            images.push(`data:${mime.startsWith("image/") ? mime : mimeFor(rel) || "image/png"};base64,${buf.toString("base64")}`);
+          } catch { /* skip unreadable */ }
+        }
         let result;
         try {
           result = await this.agents.run(agent, {
@@ -893,6 +909,7 @@ export class GroupChatService extends Service {
             userId: actor.id,
             nativeSessionId,
             history: [],
+            images,
             syncFiles: triggerFiles,
             signal: controller.signal,
             onEvent,

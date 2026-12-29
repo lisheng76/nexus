@@ -837,6 +837,21 @@ export class AgentsService extends Service {
       if (adapter === "openai") {
         cfg.baseUrl = resolved.baseUrl;
         cfg.apiKey = resolved.apiKey;
+        // Enable the in-process agentic loop (tools/files/commands/MCP/memory/skills/
+        // delegate/images/compression) for the built-in general-purpose agent.
+        let userRole = "user";
+        try {
+          if (input.userId) {
+            const u = this.db.get<any>("SELECT role FROM users WHERE id = ?", input.userId);
+            userRole = String(u?.role || "user");
+          }
+        } catch { /* keep default role */ }
+        cfg._agentic = {
+          db: this.db,
+          userRole,
+          unrestricted: cfg.unrestricted === true,
+          mcpServers: runtimeCtx.mcp,
+        };
       }
       if (adapter === "prime-agent") {
         await this.killStalePrimeAgentForSession(input.nativeSessionId);

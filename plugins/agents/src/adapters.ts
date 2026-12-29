@@ -28,6 +28,8 @@ export interface AgentRunInput {
   syncFiles?: string[];
   /** Stable key used by remote agents to isolate their workspace per chat session/group. */
   workspaceId?: string;
+  /** Data-URL images attached to the triggering message (vision-capable agents). */
+  images?: string[];
   signal?: AbortSignal;
   onEvent: (event: AgentStreamEvent) => void;
 }
@@ -879,6 +881,41 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
   if (!baseUrl || !model) {
     return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: "error", error: "缺少 LLM 配置：请在智能体列表中为该 Agent 选择默认大模型（或提供 config.baseUrl 与 config.model）" };
   }
+
+  // Agentic path: tools, file/command execution, MCP, memory, skills, delegation,
+  // image input, and automatic history compression — all in-process.
+  const agentic = (cfg as any)._agentic;
+  if (agentic && typeof agentic === "object") {
+    const { runAgenticLoop } = await import("./agentic/loop.js");
+    const ctx = {
+      workspace: input.cwd,
+      userId: input.userId,
+      userRole: String((agentic as any).userRole || "user"),
+      db: (agentic as any).db,
+      unrestricted: !!(agentic as any).unrestricted || (cfg as any).unrestricted === true,
+      mcpServers: Array.isArray((agentic as any).mcpServers) ? (agentic as any).mcpServers : [],
+    };
+    const out = await runAgenticLoop({
+      baseUrl,
+      apiKey,
+      model,
+      systemPrompt: typeof cfg.systemPrompt === "string" ? cfg.systemPrompt : "",
+      history: input.history || [],
+      prompt: input.prompt,
+      images: Array.isArray((input as any).images) ? (input as any).images : [],
+      ctx,
+      maxIterations: Number((cfg as any).maxIterations) || 40,
+      compressChars: Number((cfg as any).compressChars) || 60000,
+      timeoutMs: agentTimeoutMs(cfg) || 0,
+      signal: input.signal,
+      onTextDelta: (delta) => emitText(input, col, delta),
+      onThinkingDelta: (delta) => emitThinking(input, col, delta),
+      onToolStart: (id, name, args) => input.onEvent({ type: "tool_start", id, name, args }),
+      onToolEnd: (id, name, output, isError) => input.onEvent({ type: "tool_end", id, name, output, isError }),
+    });
+    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: out.stopReason, error: out.error };
+  }
+
   const messages: Array<{ role: string; content: string }> = [];
   if (typeof cfg.systemPrompt === "string" && cfg.systemPrompt) messages.push({ role: "system", content: cfg.systemPrompt });
   for (const h of input.history || []) messages.push({ role: h.role, content: h.content });

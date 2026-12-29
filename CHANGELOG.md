@@ -2,6 +2,26 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] - 2026-12-29
+
+### Added
+- The built-in general-purpose LLM agent (?????) is now a full in-process agentic loop:
+  - 12 built-in tools: read_file / write_file / edit_file / list_dir / grep / run_command / web_search / memory_search / memory_save / memory_update / skill_load / skill_save / delegate
+  - File and command tools are sandboxed to the session workspace (dangerous commands blocked); superadmin can set agent config `unrestricted: true` to lift the sandbox
+  - MCP tools from enabled MCP servers are exposed as `mcp_<server>_<tool>` with persistent stdio sessions and stateless streamable-http calls (CONNECT proxy support with automatic local proxy probing, browser UA for Cloudflare)
+  - Built-in keyless Exa web search as the default search service (`web_search`), optional `NEXUS_EXA_API_KEY` for dedicated rate limits
+  - Self-improving memory and skills: the agent can save/update long-term memories and distill reusable workflows into skills (pi-style SKILL.md), which future conversations automatically pick up
+  - Recursive delegation (RLM-style): `delegate` spins up a fresh-context sub-task with the same model for reading/analysis/writing without bloating the main context
+  - Large tool outputs are offloaded to workspace files with only a preview in context; history is automatically compressed (cached, chained) when it exceeds ~60k chars (configurable via agent config `compressChars` / `maxIterations`)
+  - Vision input: image attachments are sent as OpenAI `image_url` parts (chat and group chat); endpoints without vision support degrade gracefully to a text note
+  - Graceful degradation when the selected endpoint does not support tool calling: falls back to plain streaming chat
+  - Tool calls stream through the existing tool_start/tool_end pipeline and render as toolCall blocks in the web UI with no frontend changes
+
+### Fixed
+- Windows shell command output is decoded as GBK when it is not valid UTF-8, eliminating garbled Chinese in tool results
+- grep tool now works when pointed directly at a single file
+- Pre-existing type error in plugin-manager (`scope` widening) so the gateway typecheck passes again
+
 ## [1.7.91] - 2026-12-29
 
 ### Fixed
@@ -900,6 +920,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.8.0]: https://github.com/lisheng76/nexus/releases/tag/v1.8.0
 [1.7.91]: https://github.com/lisheng76/nexus/releases/tag/v1.7.91
 [1.7.90]: https://github.com/lisheng76/nexus/releases/tag/v1.7.90
 [1.7.89]: https://github.com/lisheng76/nexus/releases/tag/v1.7.89

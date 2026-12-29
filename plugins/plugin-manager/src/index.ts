@@ -207,11 +207,11 @@ export class PluginManagerService extends Service {
     }));
     const externals = this.db.all<any>("SELECT * FROM external_plugins ORDER BY created_at ASC").map((r) => ({
       id: String(r.id), name: String(r.name), version: String(r.version || "0.0.0"), description: String(r.description || ""),
-      kind: "external" as const, scope: r.scope === "admin" ? "admin" : "system", requires: [] as string[],
+      kind: "external" as const, scope: (r.scope === "admin" ? "admin" : "system") as "admin" | "system", requires: [] as string[],
       enabled: overrides.has(String(r.id)) ? !!overrides.get(String(r.id)) : true,
       configurable: true,
     }));
-    return [...builtins, ...externals];
+    return [...builtins, ...externals] as PluginManifest[];
   }
 
   listExternalRows() {

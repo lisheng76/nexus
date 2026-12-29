@@ -1,0 +1,489 @@
+// Built-in tools for the general-purpose LLM agent: file I/O, shell commands, web search
+// (Exa MCP, keyless), memory read/write, skill load/save, and recursive delegation.
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { getMcpPool } from "./mcp-client.js";
+
+export interface AgenticContext {
+  /** session workspace root — sandbox for file/command tools unless unrestricted */
+  workspace: string;
+  userId?: string;
+  userRole?: string;
+  db?: any;
+  unrestricted?: boolean;
+  /** filled by the agentic loop so delegate can call the same model */
+  delegate?: (task: string, context: string) => Promise<string>;
+  mcpServers?: any[];
+}
+
+const READ_MAX_CHARS = 64000;
+const CMD_MAX_OUTPUT = 32000;
+const SEARCH_MAX_CHARS = 8000;
+const OFFLOAD_THRESHOLD = 32000;
+
+const DANGEROUS_PATTERNS: Array<[RegExp, string]> = [
+  [/\brm\s+-[a-z]*r[a-z]*f?\b/i, "rm -r"],
+  [/\brmdir\s+\/s\b/i, "rmdir /s"],
+  [/\bformat\b\s*[a-z]:/i, "format drive"],
+  [/\b(diskpart|mkfs|fdisk)\b/i, "disk partitioning"],
+  [/\b(shutdown|restart-computer|stop-computer)\b/i, "power control"],
+  [/\breg\s+(delete|add)\b/i, "registry write"],
+  [/\b(net\s+user|net\s+localgroup)\b/i, "user account management"],
+  [/\btakeown\b|\bicacls\b/i, "permission takeover"],
+  [/\bbcdedit\b|\bbootrec\b/i, "boot configuration"],
+  [/\bdel\s+\/[fqs]/i, "forced deletion"],
+  [/curl[^|]*\|\s*(sh|bash|powershell|pwsh|cmd)/i, "download-and-execute"],
+  [/wget[^|]*\|\s*(sh|bash|powershell|pwsh|cmd)/i, "download-and-execute"],
+  [/invoke-(webrequest|restmethod)[^|;]*\|\s*(iex|invoke-expression)/i, "download-and-execute"],
+  [/\biex\s*\(/i, "invoke-expression"],
+  [/>\s*\\\\\.\\phys/i, "raw disk write"],
+];
+
+function err(text: string): ToolExecResult { return { text, isError: true }; }
+function ok(text: string): ToolExecResult { return { text, isError: false } }
+
+export interface ToolExecResult { text: string; isError: boolean }
+
+function resolveSafePath(ctx: AgenticContext, rawPath: unknown, mustExist = false): string | { error: string } {
+  const rel = String(rawPath ?? "").trim();
+  if (!rel) return { error: "path is required" };
+  const root = resolve(ctx.workspace);
+  const abs = isAbsolute(rel) ? resolve(rel) : resolve(root, rel.split("/").join(sep));
+  if (ctx.unrestricted) {
+    if (!isAbsolute(rel)) return abs;
+    return abs;
+  }
+  if (!(abs === root || abs.startsWith(root + sep))) {
+    return { error: `路径越出工作区沙箱，被拒绝：${rel}。工作区为 ${root}` };
+  }
+  if (mustExist) {
+    try { statSync(abs); } catch { return { error: `路径不存在：${rel}` }; }
+  }
+  return abs;
+}
+
+function truncate(text: string, max: number): { text: string; truncated: boolean } {
+  if (text.length <= max) return { text, truncated: false };
+  return { text: text.slice(0, max), truncated: true };
+}
+
+/** Offload large tool outputs to a workspace file, keeping only a preview in context. */
+function maybeOffload(ctx: AgenticContext, toolName: string, text: string): string {
+  if (text.length <= OFFLOAD_THRESHOLD) return text;
+  try {
+    const dir = join(resolve(ctx.workspace), ".nexus-tool-output");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `${toolName}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.txt`);
+    writeFileSync(file, text, "utf8");
+    const preview = text.slice(0, 4000);
+    return `${preview}\n\n[输出过长（${text.length} 字符），完整内容已保存到工作区文件：${file}。可用 read_file 分段读取，或用 delegate 委派子任务分析该文件。]`;
+  } catch {
+    return truncate(text, OFFLOAD_THRESHOLD).text + "\n\n[输出已截断]";
+  }
+}
+
+function isSubquery(q: string, hay: string): boolean {
+  return hay.toLowerCase().includes(q.toLowerCase());
+}
+
+function canSeeRow(ctx: AgenticContext, row: any): boolean {
+  if (!ctx.db || !ctx.userId) return false;
+  if (ctx.userRole === "superadmin") return true;
+  const scope = row.scope === "system" || row.scope === "admin" ? row.scope : "user";
+  if (scope === "user") {
+    if (String(row.owner_user_id || "") === ctx.userId) return true;
+    const g = ctx.db.get<any>("SELECT granted FROM resource_grants WHERE resource_type IN ('memory','skill') AND resource_id = ? AND user_id = ?", String(row.id), ctx.userId);
+    return Number(g?.granted) === 1;
+  }
+  if (Number(row.enabled) === 0) return false;
+  const g = ctx.db.get<any>("SELECT granted FROM resource_grants WHERE resource_type IN ('memory','skill') AND resource_id = ? AND user_id = ?", String(row.id), ctx.userId);
+  return Number(g?.granted) !== 0 || g === undefined;
+}
+
+function newId(prefix: string): string {
+  return `${prefix}_${randomUUID().replace(/-/g, "")}`;
+}
+
+function nowIso(): string { return new Date().toISOString(); }
+
+async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec: number): Promise<string> {
+  const trimmed = String(command || "").trim();
+  if (!trimmed) throw new Error("command is required");
+  for (const [re, label] of DANGEROUS_PATTERNS) {
+    if (re.test(trimmed)) throw new Error(`危险命令被安全策略拒绝（${label}）`);
+  }
+  const isWin = process.platform === "win32";
+  const shell = isWin ? "cmd.exe" : "/bin/sh";
+  const args = isWin ? ["/d", "/s", "/c", trimmed] : ["-c", trimmed];
+  const cwd = ctx.unrestricted ? ctx.workspace : resolve(ctx.workspace);
+  // Windows console programs often emit GBK/cp936 instead of UTF-8; decode heuristically.
+  const decodeBuf = (buf: unknown): string => {
+    if (!buf) return "";
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), "utf8");
+    const utf8 = b.toString("utf8");
+    if (!isWin || !utf8.includes("�")) return utf8;
+    try {
+      const gbk = new TextDecoder("gbk").decode(b);
+      // Prefer whichever decoding has fewer replacement characters.
+      const countBad = (s: string) => (s.match(/�/g) || []).length;
+      return countBad(gbk) < countBad(utf8) ? gbk : utf8;
+    } catch { return utf8; }
+  };
+  return await new Promise((resolvePromise) => {
+    execFile(shell, args, { cwd, timeout: Math.min(Math.max(timeoutSec, 5), 300) * 1000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env }, encoding: "buffer" }, (error, stdout, stderr) => {
+      const outText = decodeBuf(stdout);
+      const errText = decodeBuf(stderr);
+      let out = "";
+      if (outText) out += outText;
+      if (errText) out += `${out ? "\n" : ""}[stderr]\n${errText}`;
+      const { text, truncated } = truncate(out, CMD_MAX_OUTPUT);
+      let final = text;
+      if (truncated) final += "\n\n[输出已截断，可用重定向写入文件后分段读取]";
+      if (error && (error as any).killed) final += `${final ? "\n\n" : ""}[命令超时被终止]`;
+      else if (error && typeof (error as any).code === "number") final += `${final ? "\n\n" : ""}[退出码 ${(error as any).code}]`;
+      if (!final.trim()) final = error ? `[命令失败] ${String((error as any)?.message || error)}` : "[命令完成，无输出]";
+      resolvePromise(final);
+    });
+  });
+}
+
+async function webSearch(query: string, numResults: number): Promise<string> {
+  const pool = getMcpPool();
+  // Exa MCP works keyless with shared rate limits; NEXUS_EXA_API_KEY (or exaApiKey URL param)
+  // gives a free account's dedicated limits.
+  const key = process.env.NEXUS_EXA_API_KEY || process.env.EXA_API_KEY || "";
+  const url = key ? `https://mcp.exa.ai/mcp?exaApiKey=${encodeURIComponent(key)}` : "https://mcp.exa.ai/mcp";
+  const spec = { name: "exa", transport: "http", url, headers: {} };
+  const text = await pool.callTool(spec as any, "web_search_exa", { query, numResults: Math.min(Math.max(numResults || 5, 1), 10) }, 60000);
+  return truncate(text, SEARCH_MAX_CHARS).text;
+}
+
+function memorySearch(ctx: AgenticContext, query: string, limit: number): string {
+  if (!ctx.db) throw new Error("memory store unavailable");
+  const q = String(query || "").trim().toLowerCase();
+  const rows = ctx.db.all<any>("SELECT * FROM memories WHERE enabled = 1 ORDER BY updated_at DESC LIMIT 200")
+    .filter((r) => canSeeRow(ctx, r))
+    .filter((r) => !q || isSubquery(q, String(r.title)) || isSubquery(q, String(r.content || "")) || isSubquery(q, String(r.tags_json || "")))
+    .slice(0, Math.min(Math.max(limit || 5, 1), 20));
+  if (!rows.length) return "（没有找到匹配的记忆）";
+  return rows.map((r) => `--- ${r.id} | ${r.title} | scope=${r.scope} | updated=${String(r.updated_at).slice(0, 10)}\n${String(r.content || "").slice(0, 2000)}`).join("\n\n");
+}
+
+function memorySave(ctx: AgenticContext, title: string, content: string, tags: string[]): string {
+  if (!ctx.db || !ctx.userId) throw new Error("memory store unavailable");
+  const id = newId("mem");
+  const now = nowIso();
+  ctx.db.run(
+    "INSERT INTO memories (id, title, content, tags_json, scope, owner_user_id, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 'user', ?, 1, ?, ?)",
+    id, String(title).slice(0, 160), String(content).slice(0, 50000), JSON.stringify(tags || []), ctx.userId, now, now,
+  );
+  return `记忆已保存：${id}「${title}」。下次对话会自动注入上下文。`;
+}
+
+function memoryUpdate(ctx: AgenticContext, id: string, title: string | undefined, content: string | undefined): string {
+  if (!ctx.db || !ctx.userId) throw new Error("memory store unavailable");
+  const row = ctx.db.get<any>("SELECT * FROM memories WHERE id = ?", String(id || ""));
+  if (!row) throw new Error(`记忆不存在：${id}`);
+  if (String(row.owner_user_id) !== ctx.userId && ctx.userRole !== "superadmin") throw new Error("只能修改自己的记忆");
+  const nextTitle = title !== undefined ? String(title).slice(0, 160) : String(row.title);
+  const nextContent = content !== undefined ? String(content).slice(0, 50000) : String(row.content || "");
+  ctx.db.run("UPDATE memories SET title = ?, content = ?, updated_at = ? WHERE id = ?", nextTitle, nextContent, nowIso(), row.id);
+  return `记忆已更新：${row.id}「${nextTitle}」`;
+}
+
+function skillLoad(ctx: AgenticContext, nameOrId: string): string {
+  if (!ctx.db) throw new Error("skill store unavailable");
+  const q = String(nameOrId || "").trim().toLowerCase();
+  if (!q) throw new Error("name is required");
+  const rows = ctx.db.all<any>("SELECT * FROM skills WHERE enabled = 1 ORDER BY updated_at DESC LIMIT 200")
+    .filter((r) => canSeeRow(ctx, r));
+  const row = rows.find((r) => String(r.id).toLowerCase() === q)
+    || rows.find((r) => String(r.name).toLowerCase() === q)
+    || rows.find((r) => String(r.name).toLowerCase().includes(q));
+  if (!row) return `（未找到技能「${nameOrId}」。可用技能：${rows.slice(0, 30).map((r) => r.name).join("、") || "无"}）`;
+  return `# 技能：${row.name}\n\n${String(row.content || row.description || "").slice(0, 30000)}`;
+}
+
+function skillSave(ctx: AgenticContext, name: string, description: string, content: string, tags: string[]): string {
+  if (!ctx.db || !ctx.userId) throw new Error("skill store unavailable");
+  const id = newId("skl");
+  const now = nowIso();
+  const safeName = String(name).slice(0, 120);
+  const safeContent = String(content).slice(0, 200000);
+  ctx.db.run(
+    "INSERT INTO skills (id, name, description, content, tags_json, scope, owner_user_id, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'user', ?, 1, ?, ?)",
+    id, safeName, String(description).slice(0, 1000), safeContent, JSON.stringify(tags || []), ctx.userId, now, now,
+  );
+  // Mirror to disk like the skills service does (SKILL.md convention).
+  try {
+    const dir = join(ctx.db.dataDir, "skills", "user", id);
+    mkdirSync(dir, { recursive: true });
+    const body = safeContent.trim() ? safeContent : `---\nname: ${safeName}\ndescription: ${description}\n---\n\n# ${safeName}\n\n${description}\n`;
+    writeFileSync(join(dir, "SKILL.md"), body, "utf8");
+  } catch { /* mirror best-effort */ }
+  return `技能已保存：${id}「${safeName}」，今后会出现在[可用技能]目录中，可用 skill_load 加载。`;
+}
+
+interface ToolDef {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  exec: (ctx: AgenticContext, args: any) => Promise<ToolExecResult>;
+}
+
+function str(p: string, desc: string) { return { type: "string", description: desc }; }
+
+export const BUILTIN_TOOLS: ToolDef[] = [
+  {
+    name: "read_file",
+    description: "读取工作区中的文本文件内容（默认最多 2000 行 / 64000 字符，超出截断）。大文件请用 offset/limit 分段读取。",
+    inputSchema: { type: "object", properties: { path: str("path", "文件路径，相对工作区或绝对路径（沙箱内）"), offset: { type: "number", description: "起始行号（1 起）" }, limit: { type: "number", description: "最多读取行数" } }, required: ["path"] },
+    exec: async (ctx, args) => {
+      const abs = resolveSafePath(ctx, args?.path, true);
+      if (typeof abs !== "string") return err(abs.error);
+      try {
+        const raw = readFileSync(abs, "utf8");
+        const lines = raw.split(/\r?\n/);
+        const offset = Math.max(1, Number(args?.offset) || 1);
+        const limit = Math.min(Number(args?.limit) || 2000, 4000);
+        const slice = lines.slice(offset - 1, offset - 1 + limit);
+        const { text, truncated } = truncate(slice.join("\n"), READ_MAX_CHARS);
+        const note = truncated || offset + slice.length - 1 < lines.length ? `\n\n[共 ${lines.length} 行；已显示第 ${offset}~${offset + slice.length - 1} 行${truncated ? "，内容超长截断" : ""}，用 offset 继续读取]` : "";
+        return ok(text + note);
+      } catch (e) { return err(`读取失败：${String((e as Error)?.message || e)}`); }
+    },
+  },
+  {
+    name: "write_file",
+    description: "将完整内容写入文件（覆盖已存在的文件），自动创建父目录。大文件分多次 write_file+追加方式请改用 run_command。",
+    inputSchema: { type: "object", properties: { path: str("path", "文件路径"), content: str("content", "要写入的完整内容") }, required: ["path", "content"] },
+    exec: async (ctx, args) => {
+      const abs = resolveSafePath(ctx, args?.path);
+      if (typeof abs !== "string") return err(abs.error);
+      try {
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, String(args?.content ?? ""), "utf8");
+        return ok(`已写入 ${String(args?.path)}（${String(args?.content ?? "").length} 字符）`);
+      } catch (e) { return err(`写入失败：${String((e as Error)?.message || e)}`); }
+    },
+  },
+  {
+    name: "edit_file",
+    description: "精确替换文件中的文本片段：把 oldString 替换为 newString。oldString 必须在文件中唯一出现，否则替换失败（可附带更多上下文使其唯一）。",
+    inputSchema: { type: "object", properties: { path: str("path", "文件路径"), oldString: str("oldString", "要被替换的原始文本（必须唯一匹配）"), newString: str("newString", "替换后的新文本") }, required: ["path", "oldString", "newString"] },
+    exec: async (ctx, args) => {
+      const abs = resolveSafePath(ctx, args?.path, true);
+      if (typeof abs !== "string") return err(abs.error);
+      try {
+        const raw = await readFile(abs, "utf8");
+        const oldStr = String(args?.oldString ?? "");
+        const newStr = String(args?.newString ?? "");
+        if (!oldStr) return err("oldString 不能为空");
+        if (oldStr === newStr) return err("oldString 与 newString 相同");
+        const count = raw.split(oldStr).length - 1;
+        if (count === 0) return err("oldString 在文件中未找到");
+        if (count > 1) return err(`oldString 出现了 ${count} 次，请加入更多上下文使其唯一`);
+        await writeFile(abs, raw.replace(oldStr, newStr), "utf8");
+        return ok(`已修改 ${String(args?.path)}`);
+      } catch (e) { return err(`编辑失败：${String((e as Error)?.message || e)}`); }
+    },
+  },
+  {
+    name: "list_dir",
+    description: "列出目录内容（名称 + 类型 + 大小），默认列出工作区根目录。",
+    inputSchema: { type: "object", properties: { path: str("path", "目录路径，默认为工作区根目录") } },
+    exec: async (ctx, args) => {
+      const abs = resolveSafePath(ctx, args?.path || ".", true);
+      if (typeof abs !== "string") return err(abs.error);
+      try {
+        const entries = readdirSync(abs, { withFileTypes: true }).slice(0, 500);
+        const lines = entries.map((e) => {
+          let size = "";
+          try { if (e.isFile()) size = ` ${statSync(join(abs, e.name)).size}B`; } catch { /* ignore */ }
+          return `${e.isDirectory() ? "[dir] " : e.isFile() ? "[file]" : "[othr]"} ${e.name}${size}`;
+        });
+        return ok(lines.join("\n") || "（空目录）");
+      } catch (e) { return err(`列目录失败：${String((e as Error)?.message || e)}`); }
+    },
+  },
+  {
+    name: "grep",
+    description: "在工作区文件中搜索文本内容（正则），返回匹配的文件路径与行。可选 include 过滤扩展名（如 .ts,.md）。",
+    inputSchema: { type: "object", properties: { pattern: str("pattern", "正则表达式"), path: str("path", "搜索目录，默认工作区根目录"), include: str("include", "可选，逗号分隔扩展名过滤，如 .ts,.md") }, required: ["pattern"] },
+    exec: async (ctx, args) => {
+      const abs = resolveSafePath(ctx, args?.path || ".", true);
+      if (typeof abs !== "string") return err(abs.error);
+      let re: RegExp;
+      try { re = new RegExp(String(args?.pattern ?? ""), "i"); } catch (e) { return err(`正则无效：${String((e as Error)?.message || e)}`); }
+      const exts = String(args?.include || "").split(",").map((s) => s.trim()).filter(Boolean);
+      const skipDirs = new Set(["node_modules", ".git", "dist", ".next", "__pycache__", ".venv", "venv", ".nexus-tool-output"]);
+      const hits: string[] = [];
+      const scanFile = (full: string, display: string) => {
+        try {
+          const st = statSync(full);
+          if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
+          const lines = readFileSync(full, "utf8").split(/\r?\n/);
+          for (let i = 0; i < lines.length && hits.length < 80; i++) {
+            if (re.test(lines[i])) hits.push(`${display}:${i + 1}: ${lines[i].slice(0, 200)}`);
+          }
+        } catch { /* binary or unreadable */ }
+      };
+      const walk = (dir: string, depth: number) => {
+        if (depth > 8 || hits.length >= 80) return;
+        let entries: any[] = [];
+        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          if (hits.length >= 80) break;
+          const full = join(dir, ent.name);
+          if (ent.isDirectory()) {
+            if (!skipDirs.has(ent.name)) walk(full, depth + 1);
+          } else if (ent.isFile()) {
+            if (exts.length && !exts.some((x) => ent.name.endsWith(x))) continue;
+            scanFile(full, `${full.slice(abs.length + 1) || ent.name}`);
+          }
+        }
+      };
+      try {
+        if (statSync(abs).isFile()) scanFile(abs, String(args?.path || abs).split(/[\\/]/).pop() || abs);
+        else walk(abs, 0);
+      } catch { /* not accessible */ }
+      return ok(hits.length ? hits.join("\n") : "（无匹配）");
+    },
+  },
+  {
+    name: "run_command",
+    description: "在工作区目录执行 shell 命令（Windows 用 cmd /c，其他用 sh -c）。默认超时 60 秒（可调，最大 300）。输出限 32000 字符。危险命令（删除、格式化、注册表、下载执行等）会被安全策略拒绝。",
+    inputSchema: { type: "object", properties: { command: str("command", "要执行的 shell 命令"), timeoutSeconds: { type: "number", description: "超时秒数，默认 60，最大 300" } }, required: ["command"] },
+    exec: async (ctx, args) => {
+      try {
+        const out = await runShellCommand(ctx, String(args?.command ?? ""), Number(args?.timeoutSeconds) || 60);
+        return ok(out);
+      } catch (e) { return err(String((e as Error)?.message || e)); }
+    },
+  },
+  {
+    name: "web_search",
+    description: "联网搜索（内置 Exa 搜索服务）。用自然语言描述要找的内容，返回标题/链接/摘要。适合查最新资讯、文档、事实核查。",
+    inputSchema: { type: "object", properties: { query: str("query", "搜索查询，自然语言"), numResults: { type: "number", description: "结果条数 1-10，默认 5" } }, required: ["query"] },
+    exec: async (_ctx, args) => {
+      try {
+        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5));
+      } catch (e) { return err(`搜索失败：${String((e as Error)?.message || e)}`); }
+    },
+  },
+  {
+    name: "memory_search",
+    description: "搜索记忆库（标题/内容/标签子串匹配）。用于回忆用户偏好、历史事实、环境信息。",
+    inputSchema: { type: "object", properties: { query: str("query", "搜索关键词"), limit: { type: "number", description: "最多返回条数，默认 5" } }, required: ["query"] },
+    exec: async (ctx, args) => {
+      try { return ok(memorySearch(ctx, String(args?.query ?? ""), Number(args?.limit) || 5)); }
+      catch (e) { return err(String((e as Error)?.message || e)); }
+    },
+  },
+  {
+    name: "memory_save",
+    description: "把值得长期记住的信息保存到用户的记忆库：用户偏好/习惯/身份信息、环境配置事实、被用户纠正后的正确结论、可复用经验。保存后下次对话自动生效。不要保存一次性的任务细节。",
+    inputSchema: { type: "object", properties: { title: str("title", "简短标题"), content: str("content", "记忆内容，应自包含、清晰"), tags: { type: "array", items: { type: "string" }, description: "可选标签" } }, required: ["title", "content"] },
+    exec: async (ctx, args) => {
+      try { return ok(memorySave(ctx, String(args?.title ?? ""), String(args?.content ?? ""), Array.isArray(args?.tags) ? args.tags.map(String) : [])); }
+      catch (e) { return err(String((e as Error)?.message || e)); }
+    },
+  },
+  {
+    name: "memory_update",
+    description: "更新/修正已存在的记忆条目（只能修改自己的记忆）。当旧记忆过时或被用户纠正时使用。",
+    inputSchema: { type: "object", properties: { id: str("id", "记忆 ID（memory_search 结果中给出）"), title: str("title", "可选，新标题"), content: str("content", "可选，新内容") }, required: ["id"] },
+    exec: async (ctx, args) => {
+      try { return ok(memoryUpdate(ctx, String(args?.id ?? ""), args?.title !== undefined ? String(args.title) : undefined, args?.content !== undefined ? String(args.content) : undefined)); }
+      catch (e) { return err(String((e as Error)?.message || e)); }
+    },
+  },
+  {
+    name: "skill_load",
+    description: "按名称或 ID 加载技能的完整内容（SKILL.md）到上下文。当任务命中[可用技能]目录中的某个技能时，先加载再按其指引执行。",
+    inputSchema: { type: "object", properties: { name: str("name", "技能名称或 ID") }, required: ["name"] },
+    exec: async (ctx, args) => {
+      try { return ok(skillLoad(ctx, String(args?.name ?? ""))); }
+      catch (e) { return err(String((e as Error)?.message || e)); }
+    },
+  },
+  {
+    name: "skill_save",
+    description: "把一套已验证可复用的操作流程沉淀为新技能（SKILL.md 格式），保存到用户技能库。适合：多步操作的成功流程、环境特定的操作要点、易错命令的正确写法。保存后未来任务可经 skill_load 复用。内容用 Markdown，开头建议含 ---\\nname/description\\n--- 前置信息。",
+    inputSchema: { type: "object", properties: { name: str("name", "技能名称"), description: str("description", "一句话说明何时使用"), content: str("content", "技能正文 Markdown：触发场景、步骤、命令模板、注意事项"), tags: { type: "array", items: { type: "string" } } }, required: ["name", "description", "content"] },
+    exec: async (ctx, args) => {
+      try { return ok(skillSave(ctx, String(args?.name ?? ""), String(args?.description ?? ""), String(args?.content ?? ""), Array.isArray(args?.tags) ? args.tags.map(String) : [])); }
+      catch (e) { return err(String((e as Error)?.message || e)); }
+    },
+  },
+  {
+    name: "delegate",
+    description: "把独立的子任务委派给一个全新上下文的子代理（同一模型，无工具），返回其结论文本。适用：阅读/总结大文件内容、独立分析、生成大段文本而不占主上下文。子任务描述必须自包含（子代理看不到当前对话）。",
+    inputSchema: { type: "object", properties: { task: str("task", "子任务描述（自包含）"), context: str("context", "可选，提供给子代理的背景材料（如文件片段）") }, required: ["task"] },
+    exec: async (ctx, args) => {
+      if (!ctx.delegate) return err("delegate 不可用");
+      try {
+        const out = await ctx.delegate(String(args?.task ?? ""), String(args?.context ?? ""));
+        return ok(out || "（子任务无输出）");
+      } catch (e) { return err(`委派失败：${String((e as Error)?.message || e)}`); }
+    },
+  },
+];
+
+/** MCP tools discovered for this run, exposed as mcp_<server>_<tool>. */
+export interface McpToolBinding {
+  def: { name: string; description: string; inputSchema: Record<string, unknown> };
+  server: any;
+  toolName: string;
+}
+
+const loadedMcpTools = new Map<string, { at: number; tools: McpToolBinding[] }>();
+const MCP_TOOLS_CACHE_MS = 10 * 60 * 1000;
+
+function sanitizeName(s: string): string {
+  return s.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 40);
+}
+
+export async function loadMcpToolBindings(servers: any[]): Promise<McpToolBinding[]> {
+  const out: McpToolBinding[] = [];
+  const pool = getMcpPool();
+  for (const server of (servers || []).slice(0, 10)) {
+    const key = JSON.stringify([server.name, server.transport, server.url, server.command, server.args]);
+    const cached = loadedMcpTools.get(key);
+    if (cached && Date.now() - cached.at < MCP_TOOLS_CACHE_MS) { out.push(...cached.tools); continue; }
+    try {
+      const spec = { name: server.name, transport: server.transport, command: server.command, args: server.args || [], env: server.env || {}, url: server.url, headers: server.headers || {} };
+      const tools = await pool.listTools(spec);
+      const bindings: McpToolBinding[] = [];
+      for (const t of tools.slice(0, 30)) {
+        if (!t?.name) continue;
+        bindings.push({
+          def: {
+            name: `mcp_${sanitizeName(String(server.name))}_${sanitizeName(String(t.name))}`,
+            description: `[MCP:${server.name}] ${String(t.description || t.name).slice(0, 300)}`,
+            inputSchema: (t.inputSchema && typeof t.inputSchema === "object") ? t.inputSchema : { type: "object", properties: {} },
+          },
+          server: spec,
+          toolName: String(t.name),
+        });
+      }
+      loadedMcpTools.set(key, { at: Date.now(), tools: bindings });
+      out.push(...bindings);
+    } catch { /* server unreachable: skip silently, model never sees it */ }
+  }
+  return out;
+}
+
+export async function execMcpTool(binding: McpToolBinding, args: Record<string, unknown>): Promise<ToolExecResult> {
+  try {
+    const text = await getMcpPool().callTool(binding.server, binding.toolName, args, 120000);
+    return ok(text || "（无输出）");
+  } catch (e) {
+    return err(`MCP 调用失败：${String((e as Error)?.message || e)}`);
+  }
+}
+
+export { maybeOffload };
