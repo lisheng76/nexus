@@ -1,4 +1,5 @@
 import { getMcpPool, mcpResultText } from "./mcp-client.js";
+import { rankResults } from './lookup.js';
 
 type Source = { name: string; run: (query: string, count: number) => Promise<string> };
 class Throttled extends Error {
@@ -57,9 +58,8 @@ function htmlSource(name: string, base: string, bing: boolean): Source {
   } };
 }
 
-function exaSource(key: string): Source {
-  return { name: "Exa", async run(query, numResults) {
-    const url = "https://mcp.exa.ai/mcp" + (key ? `?exaApiKey=${encodeURIComponent(key)}` : "");
+const exa:Source = { name: "Exa", async run(query, numResults) {
+    const url = "https://mcp.exa.ai/mcp";
     const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url }, 3, "tools/call",
       { name: "web_search_exa", arguments: { query, numResults } }, 7000);
     const text = mcpResultText(response?.result).trim();
@@ -68,15 +68,17 @@ function exaSource(key: string): Source {
     }
     return text;
   } };
-}
 
 export function createSearch(sources: Source[], now = Date.now) {
   const cooldown = new Map<string, { until: number; reason: string }>();
   const cache = new Map<string, { expires: number; text: string }>();
   const pending = new Map<string, Promise<string>>();
-  async function lookup(query: string, count: number, alternate:boolean) {
+  async function lookup(query: string, count: number, alternate:boolean,goal:string) {
     const failures: string[] = [];
-    for (const source of alternate ? [...sources.slice(1),...sources.slice(0,1)] : sources) {
+    // Keep the preferred provider first, rotate only the fallbacks on a refined query.
+    const order=alternate && sources[0]?.name==='Exa' ? [sources[0],...sources.slice(1).reverse()] :
+      alternate ? [...sources.slice(1),...sources.slice(0,1)] : sources;
+    for (const source of order) {
       const backoff = cooldown.get(source.name);
       if (backoff && backoff.until > now()) {
         failures.push(`${source.name} ${backoff.reason}，${Math.ceil((backoff.until - now()) / 1000)} 秒后重试`);
@@ -85,7 +87,20 @@ export function createSearch(sources: Source[], now = Date.now) {
       try {
         const text = await source.run(query, count);
         if (!text.trim()) { failures.push(`${source.name} 未返回有效结果`); continue; }
-        return `搜索来源：${source.name}\n${text.slice(0, 8000)}`;
+        const result=`搜索来源：${source.name}\n${text.slice(0, 24000)}`;
+        if (goal) {
+          const useful=rankResults(goal,result,now());
+          if (!useful) { failures.push(`${source.name} 未提供所需事实`);continue; }
+          return useful.slice(0,8000);
+        }
+        // A result page about only the first word is common for multi-term queries.
+        const tokens=query.replace(/site:\S+/gi,'').match(/[\u4e00-\u9fff]{2,}|[a-zA-Z]{3,}/g) || [];
+        const terms=tokens.flatMap(t=>/^[\u4e00-\u9fff]{4,}$/.test(t)?[t.slice(0,2),t.slice(-2)]:[t]);
+        const body=text.replace(/^URL:.*$/gm,'').toLowerCase();
+        if (terms.length>1 && /^Title:/m.test(text) && terms.filter(t=>body.includes(t.toLowerCase())).length<Math.min(2,terms.length)) {
+          failures.push(`${source.name} 仅匹配部分关键词`);continue;
+        }
+        return result.slice(0,8000);
       } catch (error) {
         const msg = String((error as Error)?.message || "");
         const limited = error instanceof Throttled || /HTTP 429\b|rate[ _-]?limit|too many requests|quota exceeded/i.test(msg);
@@ -97,16 +112,16 @@ export function createSearch(sources: Source[], now = Date.now) {
     }
     throw new Error(failures.join("；"));
   }
-  return async (raw: string, requested: number, user: string, alternate=false) => {
+  return async (raw: string, requested: number, user: string, alternate=false,goal='') => {
     const query = raw.trim();
     if (!query || query.length > 1500) throw new Error("请输入 1 至 1500 个字符的搜索词");
     const count = Math.max(1, Math.min(10, Math.floor(requested || 5)));
-    const key = JSON.stringify([user, query, count,alternate]);
+    const key = JSON.stringify([user, query, count,alternate,goal]);
     const hit = cache.get(key);
     if (hit && hit.expires > now()) return hit.text;
     const running = pending.get(key);
     if (running) return running;
-    const job = lookup(query, count,alternate).then(text => {
+    const job = lookup(query, count,alternate,goal).then(text => {
       if (cache.size >= 128) cache.delete(cache.keys().next().value!);
       cache.set(key, { text, expires: now() + 60_000 });
       return text;
@@ -116,8 +131,6 @@ export function createSearch(sources: Source[], now = Date.now) {
   };
 }
 
-const key = process.env.NEXUS_EXA_API_KEY || process.env.EXA_API_KEY || "";
 const bing = htmlSource("必应", "https://cn.bing.com/search?q=", true);
 const so = htmlSource("360 搜索", "https://www.so.com/s?q=", false);
-const exa = exaSource(key);
-export const webSearch = createSearch(key ? [exa, bing, so] : [bing, so, exa]);
+export const webSearch = createSearch([exa, so, bing]);

@@ -10,7 +10,7 @@ import { toolMemory } from './tool-memory.js';
 import { skillLearning } from './skill-learning.js';
 import type { LiveInput } from '../adapters.js';
 import { personalPolicy } from './personal-policy.js';
-import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead } from './lookup.js';
+import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup } from './lookup.js';
 import {
   BUILTIN_TOOLS,
   execMcpTool,
@@ -319,6 +319,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const request=(opts.ctx.originalRequest ?? opts.prompt).trim();
   const live=opts.live;
   let quick=!opts.ctx.childMode && !opts.images?.length && quickLookup(request);
+  const place=quick ? placeLookup(request) : undefined;
   let readTarget=!opts.ctx.childMode && !opts.images?.length ? simpleRead(request) : undefined;
   const day=quick && bulletinDate(request);
   if (day && !live?.pending) {
@@ -435,7 +436,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const seenEvidence=new Set<string>();
   let searches=0, searchRounds=0, dryCommands=0, noSearch=false;
   let satisfied=false, fallback='';
-  const lookupHint='只查询当前事实。一次只用一个精确搜索词，优先权威来源，得到足够信息立即回答并附链接。日期不符不能当作当天消息。';
+  const lookupHint='必须先搜索。只引用检索材料支持的具体事实，给出对应链接。只有目录页或只有地名不算命中，缺少信息就换关键词补查。不得凭印象补充店名、评分、价格或日期。路线建议和已查实的事实分开写。旧资料标明时效。';
   if (quick) messages[0].content+=`\n${lookupHint}${day?' 目标北京时间日期 '+day:''}`;
   let stalled=0, finishOnly=false, steered=false;
   const remember = (name:string,args:Record<string,unknown>)=>{
@@ -501,8 +502,11 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
     const requestTimeout = AbortSignal.timeout(300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
-    policy?.round();
-    const outcome = await streamCompletion(url, opts.apiKey, body, signal, opts.onTextDelta, opts.onThinkingDelta);
+    const planned=quick && place && searches<2 && !finishOnly;
+    if (!planned) policy?.round();
+    const outcome:CompletionOutcome = planned ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
+      id:`lookup_${searches+1}`,name:'web_search',argsText:JSON.stringify({query:searches?place.retry:place.query,numResults:5})
+    }]} : await streamCompletion(url, opts.apiKey, body, signal, opts.onTextDelta, opts.onThinkingDelta);
     if (live?.pending && !opts.signal?.aborted) { iteration--; continue; }
     if (requestTimeout.aborted && !opts.signal?.aborted) return { ...result, stopReason: 'error', error: '模型请求超时' };
 
@@ -619,7 +623,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           if (readTarget==='read_file' && args.path!==request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]) throw new Error('请按用户指定的文件路径读取');
           if (readTarget==='list_dir' && args.path && args.path!=='.') throw new Error('请列出当前目录');
           const alternate=quick && !steered && (Boolean(policy?.alternate)!==Boolean(searches));
-          const r = await builtin.exec(alternate ? {...opts.ctx,alternateSearch:true} : opts.ctx, args);
+          const r = await builtin.exec(quick ? {...opts.ctx,alternateSearch:alternate,searchGoal:request} : opts.ctx, args);
           outputText = r.text;
           isError = r.isError;
           if (quick && !isError) {
@@ -699,8 +703,14 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
     stalled=progress?0:stalled+1;
     if (quick && onlySearch) searches++;
-    const threshold=policy?.stopEarlier && onlySearch && !steered ? 1 : 2;
-    if (satisfied || stalled>=threshold || (quick && (searches>=2 || iteration>=3 || (searches>0 && !progress)))) {
+    const threshold=policy?.stopEarlier && onlySearch && !steered && seenEvidence.size && successful.size ? 1 : 2;
+    if (opts.signal?.aborted) return interrupted();
+    if (quick && !satisfied && searches>=2 && !live?.pending) {
+      state.stalled=true;live?.close();
+      result.text='这次搜索未能核实所需信息。'+(place?`已尝试“${place.query}”和“${place.retry}”。`:'');
+      opts.onTextDelta(result.text);return result;
+    }
+    if (satisfied || stalled>=threshold || (quick && iteration>=4)) {
       finishOnly=true;state.stalled=!satisfied;
     }
     if (!onlySearch) noSearch=false;

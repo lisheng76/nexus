@@ -12,6 +12,7 @@ import { findSkill } from './skill-catalog.js';
 
 export interface AgenticContext {
   alternateSearch?:boolean;
+  searchGoal?:string;
   /** session workspace root — sandbox for file/command tools unless unrestricted */
   workspace: string;
   userId?: string;
@@ -376,7 +377,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { query: str("query", "搜索查询，自然语言"), numResults: { type: "number", description: "结果条数 1-10，默认 5" } }, required: ["query"] },
     exec: async (ctx, args) => {
       try {
-        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5, ctx.userId || ctx.workspace,ctx.alternateSearch));
+        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5, ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal));
       } catch (e) { return err(`搜索失败：${String((e as Error)?.message || e)}`); }
     },
   },

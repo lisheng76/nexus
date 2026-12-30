@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createSearch, parseResults, webSearch } from '../plugins/agents/src/agentic/web-search.ts';
 import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
+import { quickLookup,placeLookup,rankResults } from '../plugins/agents/src/agentic/lookup.ts';
 
 const bing = '<li class="b_algo"><h2><a href="https://example.org/a?a=1&amp;b=2"><strong>中文</strong>示例</a></h2><p>结果&#183;摘要</p></li>';
 const so = '<h3 class="res-title"><a href="https://www.so.com/link" data-mdurl="https://example.org/b">备用</a></h3><div class="res-comm-con"><p></p><span data-result-summary>正确摘要</span></div>';
@@ -33,6 +34,17 @@ test('a stale hit can be retried via another source without reusing the first ca
   assert.match(await lookup('same',5,'a',true),/new/);
 });
 
+test('built-in search calls anonymous Exa before other engines and stops on useful hits',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>assert.fail('unnecessary fallback'));
+  let checked=false;
+  t.mock.method(getMcpPool(),'httpRpc',async(spec,id,method,params)=>{
+    assert.equal(spec.url,'https://mcp.exa.ai/mcp');assert.equal(method,'tools/call');assert.equal(params.name,'web_search_exa');checked=true;
+    return {result:{content:[{type:'text',text:'Title: 鸭绿江断桥门票\nURL: https://example.org/price\nHighlights:\n成人票-标准价\n¥ 30预订'}]}};
+  });
+  assert.match(await webSearch('门票',5,'keyless',true,'鸭绿江断桥门票多少钱'),/搜索来源：Exa/);
+  assert.ok(checked);
+});
+
 test('real tool switches on 429, skips cooled sources and rejects Exa quota text', async t => {
   let first=0, second=0, exa=0;
   t.mock.method(globalThis,'fetch',async url=>{
@@ -49,4 +61,33 @@ test('real tool switches on 429, skips cooled sources and rejects Exa quota text
   assert.equal(bad.isError,true);assert.match(bad.text,/限流/);assert.doesNotMatch(bad.text,/Sign in/);
   await assert.rejects(webSearch('重试',3,'u'));
   assert.deepEqual([first,second,exa],[1,3,1]);
+});
+
+test('place requests need factual details, not a matching city name or a booking page heading',()=>{
+  const make=(title,body)=>`搜索来源：test\nTitle: ${title}\nURL: https://example.org/details\n${body}`;
+  for(const [goal,body] of [
+    ['丹东旅游景点有哪些？','丹东必去景点有鸭绿江断桥、虎山长城、锦江山公园'],
+    ['鸭绿江断桥门票多少钱','鸭绿江断桥门票成人票-标准价\n- 可订明日\n¥ 30预订'],
+    ['丹东有什么好吃的餐厅推荐','丹东餐饮场所推荐 佳天下海鲜烧烤 地址:迎江街'],
+    ['丹东三日游怎么安排行程','丹东三日游攻略 首日参观纪念馆，次日游览河口景区'],
+    ['丹东三日游住哪个酒店比较好','丹东富力万达嘉华酒店(安东老街万达广场店)'],
+    ['今天辽宁丹东的天气','今天丹东天气为大雪，气温-4℃']]) {
+    assert.equal(quickLookup(goal),true,goal);
+    assert.equal(rankResults(goal,make('丹东市_百度百科','辽宁省辖地级市')),'');
+    assert.ok(rankResults(goal,make('旅行资讯',body)),goal);
+  }
+  assert.equal(rankResults('鸭绿江断桥门票多少钱',make('鸭绿江断桥门票预订','介绍：')),'');
+  assert.equal(quickLookup('丹东三日游怎么安排行程并保存文件'),false);
+  assert.equal(placeLookup('帮我订丹东酒店'),undefined);
+});
+
+test('Exa stays first, unrelated hits trigger another source and weak results never poison the cache',async()=>{
+  const calls=[];
+  const source=(name,body)=>({name,async run(){calls.push(name);return `Title: 鸭绿江断桥门票\nURL: https://example.org/${name}\n${body}`;}});
+  const search=createSearch([source('Exa','购票指南'),source('A','全票30元'),source('B','成人票30元')]);
+  const goal='鸭绿江断桥门票多少钱';
+  assert.match(await search('test',5,'a',false,goal),/全票30元/);
+  assert.match(await search('test',5,'a',true,goal),/成人票30元/);
+  assert.deepEqual(calls,['Exa','A','Exa','B']);
+  assert.match(await search('test',5,'a'),/购票指南/);
 });

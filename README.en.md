@@ -199,7 +199,7 @@ On first start (empty `users` table), the superadmin account is bootstrapped fro
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXUS_PORT` | `8091` | HTTP listen port |
-| `NEXUS_EXA_API_KEY` | optional | Prefer Exa for web search. Also accepts `EXA_API_KEY`. Bing is tried first without a key. |
+| `NEXUS_EXA_PROXY` | optional | Proxy for public Exa MCP search. Exa is tried first without an API key. |
 | `NEXUS_HOST` | `0.0.0.0` | HTTP listen host |
 | `NEXUS_DATA_DIR` | `./data` | Data directory |
 | `NEXUS_WEB_DIST` | `apps/web/dist` | Built frontend directory |

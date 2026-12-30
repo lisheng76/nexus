@@ -55,6 +55,23 @@ test('quick lookup uses one good search, rejects side effects, retries only stal
   for(const request of ['搜索新闻并保存文件','搜索新闻并对比多家报道','查一下我的记忆','搜索工作区文件','编写新闻脚本']) assert.equal(quickLookup(request),false);
 });
 
+test('place lookup retries weak evidence with a new query before summarizing, never guesses if both attempts fail',async t=>{
+  let answers=0,valid=true;
+  const {run,events}=await fixture(t,({tools,messages})=>{
+    answers++;assert.equal(tools,undefined);assert.match(messages.at(-2).content,/30元/);return message('成人票30元');
+  });
+  const queries=[];
+  t.mock.method(BUILTIN_TOOLS.find(v=>v.name==='web_search'),'exec',async(ctx,args)=>{
+    queries.push(args.query);
+    const body=valid && queries.length===2?'鸭绿江断桥门票成人票30元':'仅提供订票服务';
+    return {text:`搜索来源：test\nTitle: 鸭绿江断桥门票\nURL: https://example.org/ticket\n${body}`,isError:false};
+  });
+  const prompt='鸭绿江断桥门票多少钱';
+  assert.equal((await run({prompt})).text,'成人票30元');assert.notEqual(queries[0],queries[1]);
+  assert.deepEqual(events.map(e=>e[3]),[true,false]);valid=false;
+  assert.match((await run({prompt})).text,/未能核实/);assert.equal(answers,1);assert.equal(queries.length,4);
+});
+
 test('simple reads finish immediately, changed search keywords without new links do not extend the loop',async t=>{
   let n=0;
   const {run,events,workspace}=await fixture(t,({tools})=>{

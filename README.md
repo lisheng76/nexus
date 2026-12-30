@@ -199,7 +199,7 @@ pnpm dev:web                # Vite 5173，/api 代理到 8091
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `NEXUS_PORT` | `8091` | HTTP 监听端口 |
-| `NEXUS_EXA_API_KEY` | 可选 | 设置后优先使用 Exa 搜索，也可使用 `EXA_API_KEY`。未设置时优先使用必应。 |
+| `NEXUS_EXA_PROXY` | 可选 | 内置搜索优先使用免密钥的 Exa MCP，连接受限时可设置代理。 |
 | `NEXUS_HOST` | `0.0.0.0` | HTTP 监听地址 |
 | `NEXUS_DATA_DIR` | `./data`（相对仓库根） | 数据目录 |
 | `NEXUS_WEB_DIST` | `apps/web/dist` | 前端构建产物目录 |
