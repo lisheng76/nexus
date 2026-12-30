@@ -1,6 +1,6 @@
 # li agent 使用与运维手册
 
-适用版本 **Nexus v1.10.0** · [项目首页](../README.md) · [更新记录](../CHANGELOG.md) · [执行循环源码](../plugins/agents/src/agentic/loop.ts)
+适用版本 **Nexus v1.10.1** · [项目首页](../README.md) · [更新记录](../CHANGELOG.md) · [执行循环源码](../plugins/agents/src/agentic/loop.ts)
 
 ## 运行中补充与结束
 
