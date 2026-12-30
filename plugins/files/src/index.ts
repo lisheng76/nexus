@@ -1268,13 +1268,27 @@ export class FilesService extends Service {
   }
 
   /** Copy one workspace-relative file from one user's workspace into another user's workspace. */
-  async copyFileToWorkspace(fromUserId: string, toUserId: string, rel: string): Promise<void> {
+  async stageLiveFile(userId:string,key:string,rel:string) {
+    const file=normalizeRelPath(rel,{allowEmpty:false});
+    const src=await this.resolveSafe(userId,file);
+    const root=resolve(this.sessionWorkspaceRoot(userId,key));
+    const dest=resolve(root,file);
+    if (!dest.startsWith(root+sep)) throw new Error('Invalid destination');
+    for (let dir=dirname(dest);dir!==root;dir=dirname(dir)) {
+      if ((await lstat(dir).catch(()=>null))?.isSymbolicLink()) throw new Error('Invalid directory');
+    }
+    await mkdir(dirname(dest),{recursive:true});
+    // Never overwrite a file already edited by this run.
+    await copyFile(src,dest,1).catch(e=>{if(e.code!=='EEXIST') throw e;});
+  }
+
+  async copyFileToWorkspace(fromUserId: string, toUserId: string, rel: string, exclusive=false): Promise<void> {
     const relNorm = normalizeRelPath(rel, { allowEmpty: false });
     const fromAbs = await this.resolveSafe(fromUserId, relNorm);
     const toAbs = await this.resolveSafe(toUserId, relNorm);
     const buf = await readFile(fromAbs);
     await mkdir(dirname(toAbs), { recursive: true });
-    await writeFile(toAbs, buf);
+    await writeFile(toAbs, buf, {flag:exclusive?'wx':'w'});
   }
 
   listSnapshots(userId: string, limit = 100): Array<{ id: string; label: string; fileCount: number; totalBytes: number; createdAt: string }> {

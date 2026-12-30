@@ -4,8 +4,10 @@ import { mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAgenticLoop } from '../plugins/agents/src/agentic/loop.ts';
-import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
+import { BUILTIN_TOOLS, execMcpTool,loadMcpToolBindings } from '../plugins/agents/src/agentic/builtin-tools.ts';
+import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { toolMemory } from '../plugins/agents/src/agentic/tool-memory.ts';
+import { LiveInput } from '../plugins/agents/src/adapters.ts';
 
 const tool = (name, args) => ({type:'function',function:{name,arguments:JSON.stringify(args)}});
 const message = (content, ...tool_calls) => Response.json({choices:[{message:{content,tool_calls}}]});
@@ -63,7 +65,7 @@ test('invalid writes never erase data, nonzero command exit is a failure and IDs
     if(messages.length===2) return message('',tool('write_file',{path:'a'}),tool('run_command',{command:'node -e "process.exit(3)"'}));
     followup=messages;return message('failed safely');
   });
-  await writeFile(join(workspace,'a'),'keep');await run();
+  await writeFile(join(workspace,'a'),'keep');await run({ctx:{workspace,userRole:'superadmin'}});
   assert.equal(await readFile(join(workspace,'a'),'utf8'),'keep');
   assert.deepEqual(events.map(e=>e[3]),[true,true]);
   assert.deepEqual(followup[2].tool_calls.map(c=>c.id),followup.slice(3).map(m=>m.tool_call_id));
@@ -80,10 +82,35 @@ test('retry transient failure with tools intact, never replay partial streamed t
   assert.equal((await run()).stopReason,'error');assert.equal(count,2);
 });
 
+test('live input preserves completed tools, skips stale actions and drains in order',async t=>{
+  const live=new LiveInput('u');let rounds=0;
+  const {run,workspace}=await fixture(t,({messages})=>{
+    if (++rounds===1) return message('',tool('write_file',{path:'first',content:'keep'}),tool('write_file',{path:'obsolete',content:'skip'}));
+    assert.deepEqual(messages.slice(-2).map(m=>m.content),['second','third']);
+    assert.equal(messages.filter(m=>m.role==='tool').length,2);
+    return message('done');
+  });
+  const r=await run({live,onToolStart(){
+    assert.equal(live.offer('other',async()=>({text:'wrong'})),false);
+    for(const text of ['second','third'])live.offer('u',async()=>({text}));
+  }});
+  assert.equal(r.text,'done');assert.deepEqual(await readdir(workspace),['first']);
+  assert.equal(live.offer('u',async()=>({text:'late'})),false);
+});
+
+test('stalled successful writes end in one tool-free answer, verified work runs only once',async t=>{
+  let n=0;
+  const {run,events}=await fixture(t,({tools})=>{
+    n++;return tools?message('',tool('write_file',{path:'result',content:'ok'})):message('done');
+  });
+  assert.equal((await run()).text,'done');assert.equal(n,4);
+  assert.equal(events.filter(e=>e[2].includes('已跳过')).length,2);
+});
+
 test('save once, identify conflicts and reuse the verified correction',async()=>{
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE memories(id,title,content,tags_json,scope,owner_user_id,enabled,created_at,updated_at)');
+  db.exec('CREATE TABLE memories(id,title,content,tags_json,scope,owner_user_id,enabled,created_at,updated_at);CREATE TABLE resource_grants(resource_type,resource_id,user_id,granted)');
   const ctx={userId:'a',db:Object.fromEntries(['get','run','all'].map(k=>[k,(q,...args)=>db.prepare(q)[k](...args)]))};
   const call=(name,args)=>BUILTIN_TOOLS.find(t=>t.name===name).exec(ctx,args);
   const args={title:'editor',content:'one'};
@@ -92,6 +119,34 @@ test('save once, identify conflicts and reuse the verified correction',async()=>
   const rows=db.prepare('select id from memories').all();assert.equal(rows.length,1);
   await call('memory_update',{id:rows[0].id,content:'two'});
   assert.match((await call('memory_search',{query:'editor'})).text,/two/);db.close();
+});
+
+test('private memory stays private for admin, grant types and MCP caches are independent, revocation stops calls',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
+  sql.exec(`CREATE TABLE resource_grants(resource_type,resource_id,user_id,granted);
+    CREATE TABLE memories(id,title,content,tags_json,scope,owner_user_id,enabled,created_at,updated_at);
+    CREATE TABLE mcp_servers(id,scope,owner_user_id,enabled,updated_at,transport);
+    INSERT INTO memories VALUES('same','note','privateNote','[]','user','a',1,'','');
+    INSERT INTO resource_grants VALUES('skill','same','b',1);
+    INSERT INTO mcp_servers VALUES('same','user','a',1,'v','http');`);
+  const db=Object.fromEntries(['get','run','all'].map(k=>[k,(q,...args)=>sql.prepare(q)[k](...args)]));
+  const ctx={userId:'b',userRole:'superadmin',db};
+  const call=(name,args)=>BUILTIN_TOOLS.find(t=>t.name===name).exec(ctx,args);
+  assert.doesNotMatch((await call('memory_search',{})).text,/privateNote/);
+  db.run("INSERT INTO resource_grants VALUES('memory','same','b',1)");
+  assert.match((await call('memory_search',{})).text,/privateNote/);
+  assert.ok((await call('memory_update',{id:'same',content:'changed'})).isError);
+  db.run('DELETE FROM resource_grants');assert.doesNotMatch((await call('memory_search',{})).text,/privateNote/);
+  const pool=getMcpPool();let discoveries=0,executions=0;
+  t.mock.method(pool,'listTools',async()=>{discoveries++;return [{name:'lookup'}]});
+  t.mock.method(pool,'callTool',async()=>{executions++;return 'ok'});
+  const bind=async principal=>(await loadMcpToolBindings([{principal,resource:'same',name:'svc',transport:'http',revision:'v'}]))[0];
+  const a=await bind('a'),b=await bind('b');await bind('b');assert.equal(discoveries,2);
+  assert.ok((await execMcpTool(a,{},ctx)).isError);
+  db.run("INSERT INTO resource_grants VALUES('mcp','same','b',1)");
+  assert.ok(!(await execMcpTool(b,{},ctx)).isError);
+  db.run('DELETE FROM resource_grants');assert.ok((await execMcpTool(b,{},ctx)).isError);assert.equal(executions,1);
 });
 
 test('user Markdown merges sessions, remembers recovery, preserves notes, retires and forgets',async t=>{

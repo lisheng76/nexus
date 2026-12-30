@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skillLearning } from '../plugins/agents/src/agentic/skill-learning.ts';
 import { runAgenticLoop } from '../plugins/agents/src/agentic/loop.ts';
+import { personalPolicy } from '../plugins/agents/src/agentic/personal-policy.ts';
 
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'li-skill-'));
@@ -16,7 +17,7 @@ function fixture(t) {
     INSERT INTO skills VALUES ('skl_test','sample','user','u','Run check.js first.','initial',1);`);
   const db={dataDir:root,...Object.fromEntries(['get','run','all'].map(k=>[k,(q,...args)=>sql.prepare(q)[k](...args)])),
     transaction(fn){sql.exec('BEGIN IMMEDIATE');try{const r=fn();sql.exec('COMMIT');return r;}catch(e){sql.exec('ROLLBACK');throw e;}}};
-  const ctx={db,userId:'u',workspace:root,memoryRoot:root};
+  const ctx={db,userId:'u',userRole:'superadmin',workspace:root,memoryRoot:root};
   const row=()=>db.get('SELECT * FROM skills');
   const start=(prompt)=>{const l=skillLearning(ctx,prompt);l.load(row());return l;};
   return {ctx,db,row,start,mirror:join(root,'skills/user/skl_test/SKILL.md'),report:join(root,'li-skill-feedback.md')};
@@ -73,7 +74,32 @@ test('manual changes retire stale advice, retain only five backups and cascade d
   for(let i=0;i<7;i++) {
     const l=start();l.observe('edit_file','p',true,'no match');l.observe('edit_file','p',false,'ok');
     l.revise('skl_test',row().content,`step ${i}`);
+    const competing=start();competing.observe('edit_file','p',true,'no match');competing.observe('edit_file','p',false,'ok');
+    assert.throws(()=>competing.revise('skl_test',row().content,'other'),/试用/);
+    for(let j=0;j<3;j++){const x=start();x.observe('edit_file','p',false,'ok');x.finish(true);}
   }
   assert.deepEqual(db.all('select version from li_skill_versions order by version').map(r=>r.version),[3,4,5,6,7]);
   db.run('delete from skills');assert.equal(db.all('select * from li_skill_versions').length,0);
+});
+
+test('trial skill improves after three observations then rolls back on two failures',t=>{
+  const {db,row,start,mirror}=fixture(t);
+  const l=start();l.observe('read_file','p',true,'not found');l.observe('read_file','p',false,'ok');l.revise('skl_test','first','last');
+  const sample=error=>{const x=start();x.observe('read_file','p',error,'result');x.finish(true);};
+  sample(false);sample(false);assert.equal(db.get('SELECT kept FROM li_skill_trials').kept,0);
+  sample(false);assert.equal(db.get('SELECT kept FROM li_skill_trials').kept,1);
+  sample(true);sample(true);assert.match(row().content,/first/);assert.equal(readFileSync(mirror,'utf8'),row().content);
+});
+
+test('personal policies collect, trial, promote, correct and never learn raw text across accounts',t=>{
+  const {ctx,db}=fixture(t);
+  const run=(error)=>{const p=personalPolicy(ctx,'修改');p.observe('edit_file',error,'private input');p.finish(false);};
+  const state=()=>JSON.parse(db.get('SELECT state FROM li_personal_policy').state);
+  run(true);run(true);run(false);assert.equal(state().phase,'trial');
+  assert.match(personalPolicy(ctx,'编辑').prompt,/唯一匹配/);
+  assert.equal(personalPolicy({...ctx,userId:'v'},'编辑').prompt,'');
+  assert.equal(personalPolicy({...ctx,shared:true},'编辑'),undefined);
+  run(false);run(false);run(false);assert.equal(state().phase,'kept');
+  assert.doesNotMatch(JSON.stringify(state()),/private input/);
+  personalPolicy(ctx,'回退个人策略 编辑');assert.deepEqual(state().current,[]);
 });

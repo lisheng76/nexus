@@ -248,6 +248,9 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
       else if (t === "member_start") {
         delete pending[data.agentId];
         setLive((cur) => ({ ...cur, [data.agentId]: { messageId: data.messageId, agentId: data.agentId, agentName: data.agentName, text: "", thinking: "", tools: [] } }));
+      } else if (t==='draft_reset') {
+        delete pending[data.agentId];
+        setLive(cur=>cur[data.agentId] ? {...cur,[data.agentId]:{...cur[data.agentId],text:data.text,thinking:''}} : cur);
       } else if (t === "thinking_delta") {
         const p = pending[data.agentId] || (pending[data.agentId] = { messageId: data.messageId, text: "", thinking: "" });
         p.messageId = data.messageId;
@@ -675,7 +678,7 @@ export default function GroupView({ agents, currentUserId, isAdmin }: { agents: 
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   rows={1}
                   placeholder={callLocked ? "当前群聊正在实时通话中，请先挂断" : "发送群消息（@ 智能体才会回复，# 文件）"}
-                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "运行中继续发送将追加到当前任务之后执行"}
+                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "发起人可单独 @li 补充正在执行的任务，其他请求排队"}
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {
                       if (e.key === "ArrowDown") { e.preventDefault(); setSuggest((s) => s ? { ...s, index: (s.index + 1) % suggestionItems.length } : s); return; }

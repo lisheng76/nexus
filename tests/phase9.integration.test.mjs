@@ -52,8 +52,13 @@ test("Per-user agent settings: granted agents configurable per user only (model 
       if (req.url === "/v1/chat/completions" && req.method === "POST") {
         let parsed = {};
         try { parsed = JSON.parse(body); } catch { /* ignore */ }
-        calls.push({ auth, model: parsed.model, messages: parsed.messages || [] });
+        calls.push({ auth, model: parsed.model, messages: parsed.messages || [],tools:parsed.tools });
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        if (String(parsed.messages?.at(-1)?.content).includes('HOLD_FIRST') && !String(parsed.messages.at(-1).content).includes('OTHER_REQUEST')) {
+          res.write('data: {"choices":[{"delta":{"content":"obsolete"}}]}\n\n');
+          const timeout=setTimeout(()=>res.end('data: [DONE]\n\n'),5000);
+          res.on('close',()=>clearTimeout(timeout));return;
+        }
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `MOCK:${parsed.model}` } }] })}\n\n`);
         res.write("data: [DONE]\n\n");
         res.end();
@@ -163,7 +168,7 @@ test("Per-user agent settings: granted agents configurable per user only (model 
   assert.equal(bobProbeSettings.settings.customInstruction, "");
   assert.equal(bobProbeSettings.settings.llmProviderId, "");
 
-  // Runtime custom instruction applies only to Alice in direct chat and group chat.
+  // Runtime custom instruction applies only to Alice in direct chat.
   const aliceSess = await alice.api("POST", "/api/v1/chat/sessions", { agentId: "ctx-probe" });
   const asid = aliceSess.data.session.id;
   assert.equal((await alice.api("POST", `/api/v1/chat/sessions/${asid}/messages`, { content: "hello" })).status, 201);
@@ -199,7 +204,7 @@ test("Per-user agent settings: granted agents configurable per user only (model 
     if (!d.running) { groupReply = d.messages.filter((m) => m.senderType === "agent").at(-1); if (groupReply?.status === "done") break; }
   }
   assert.ok(groupReply && groupReply.status === "done", JSON.stringify(groupReply));
-  assert.match(groupReply.content.find((b) => b.type === "text").text, /ALICE_ONLY_RULE/);
+  assert.doesNotMatch(groupReply.content.find((b) => b.type === "text").text, /ALICE_ONLY_RULE/);
 
   // Per-user LLM provider/model override: Alice and Bob use their own provider/key/model/instruction on the same agent.
   assert.equal((await alice.api("PUT", "/api/v1/agents/settings/li", { llmProviderId: aliceP, llmModel: "model-a", customInstruction: "ALICE_SYSTEM_RULE" })).status, 200);
@@ -238,6 +243,34 @@ test("Per-user agent settings: granted agents configurable per user only (model 
   const bSystem = bCall.messages.find((m) => m.role === "system")?.content || "";
   assert.ok(bSystem.includes("BOB_SYSTEM_RULE"), bSystem);
   assert.ok(!bSystem.includes("ALICE_SYSTEM_RULE"), bSystem);
+
+  assert.ok(!bCall.tools.some(t=>t.function.name==='run_command'));
+  const friend=await alice.api('POST','/api/v1/friends/requests',{username:'bob'});
+  assert.equal((await bob.api('POST',`/api/v1/friends/requests/${friend.data.request.id}/respond`,{accept:true})).status,200);
+  const awaitLive=async fn=>{for(let i=0;i<120;i++){const result=await fn();if(result)return result;await sleep(25);}assert.fail('live input deadline');};
+  for (const group of [false,true]) {
+    const path=group?'/api/v1/groups':'/api/v1/chat/sessions';
+    const data=(await alice.api('POST',path,group?{title:'live',mode:'parallel',members:[{type:'agent',id:'li'},{type:'user',id:bobId}]}:{agentId:'li'})).data;
+    const url=path+'/'+(group?data.group.group.id:data.session.id);
+    const post=(content,client=alice)=>client.api('POST',url+'/messages',{content});
+    const count=calls.length;
+    const first=await post('@li HOLD_FIRST');
+    await awaitLive(()=>calls.length>count);
+    if(group){
+      assert.doesNotMatch(JSON.stringify(calls.at(-1).messages),/ALICE_SYSTEM_RULE/);
+      assert.ok(!calls.at(-1).tools.some(t=>/^(memory|skill)_/.test(t.function.name)));
+      assert.equal((await post('@li OTHER_REQUEST',bob)).data.queued,true);
+    }
+    const second=await post('@li NEW_REQUIREMENT');
+    assert.equal(second.data.steered,true,JSON.stringify(second.data));
+    assert.equal(second.data.runId,first.data.runId);
+    const done=await awaitLive(async()=>{const d=(await alice.api('GET',url)).data;return !d.running&&d;});
+    assert.equal(calls.length-count,group?3:2);
+    assert.match(calls[count+1].messages.at(-1).content,/NEW_REQUIREMENT/);
+    assert.doesNotMatch(JSON.stringify(calls[count+1].messages),/OTHER_REQUEST/);
+    assert.doesNotMatch(JSON.stringify(done.messages),/obsolete/);
+    assert.ok(!done.messages.some(m=>m.status==='queued'));
+  }
 
   // Global agent config was not modified by per-user settings.
   const adminAgents = (await admin.api("GET", "/api/v1/admin/agents")).data.agents;

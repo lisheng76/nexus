@@ -79,7 +79,7 @@ async function testMcp(server: any, env: Record<string, string>, headers: Record
   const args = parseArgs(server.args_json);
   return await new Promise((resolve, reject) => {
     const child = spawn(command, args, {
-      env: { ...process.env, ...env },
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|lang|prefix|ld_library_path)$/i.test(key))), ...env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -242,7 +242,7 @@ export class McpService extends Service {
     http.post("/api/v1/mcp/servers/:id/test", async (rc) => {
       const user = await this.requireUser(rc);
       const row = this.requireServer(rc.params.id);
-      if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot test this MCP server");
+      if (!canManage(user, row) || (row.transport!=='http' && user.role!=='superadmin')) throw new HttpError(403, "FORBIDDEN", "Cannot test this MCP server");
       try {
         const env = this.decryptRecord(row.env_encrypted);
         const headers = this.decryptRecord(row.headers_encrypted);

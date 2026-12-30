@@ -271,7 +271,10 @@ test("WeChat channel: bridge proxy, QR login, group binding, @-mention trigger r
   const up = await admin.api("POST", "/api/v1/files/upload", { name: "ref-test.png", path: "ref-test.png", dataBase64: Buffer.from("fake-png-bytes").toString("base64") });
   assert.equal(up.status, 201, JSON.stringify(up.data));
   const beforeRefFiles = calls.files.length;
-  const refMsg = await admin.api("POST", `/api/v1/groups/${gid}/messages`, { content: "看这个 ![图](ref-test.png)" });
+  await admin.api('POST',`/api/v1/groups/${gid}/messages`,{content:'![private](ref-test.png)'});
+  await waitIdle();
+  assert.equal(calls.files.length,beforeRefFiles);
+  const refMsg = await admin.api("POST", `/api/v1/groups/${gid}/messages`, { content: "看这个 ![图](ref-test.png)",contextFiles:['ref-test.png'] });
   assert.equal(refMsg.status, 201, JSON.stringify(refMsg.data));
   await waitIdle();
   for (let i = 0; i < 40 && calls.files.length <= beforeRefFiles; i++) await sleep(100);

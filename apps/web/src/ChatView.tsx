@@ -266,6 +266,9 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
         gotFinalMessage = false;
         setRunning(true);
         setLive({ messageId: data.assistantMessageId, text: "", thinking: "", tools: [] });
+      } else if (t==='draft_reset') {
+        clearLiveBuffer();
+        setLive(cur=>cur ? {...cur,text:data.text,thinking:data.thinking} : cur);
       } else if (t === "thinking_delta") {
         pendingThinking += String(data.delta || "");
         scheduleLive();
@@ -839,7 +842,7 @@ export default function ChatView({ agents, preferences }: { agents: Agent[]; pre
                   onClick={(e) => detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length)}
                   onKeyUp={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) detectSuggest(draft, e.currentTarget.selectionStart ?? draft.length); }}
                   placeholder={callLocked ? "当前会话正在实时通话中，请先挂断" : "输入消息…（/ 命令，# 文件）"}
-                  title={callLocked ? "实时通话进行中，文字消息已锁定" : "运行中继续发送将追加到当前任务之后执行"}
+                  title={callLocked ? "实时通话进行中，文字消息已锁定" : activeAgentId==='li' ? '立即补充当前任务，保留已执行的步骤' : '当前任务结束后执行'}
                   rows={1}
                   onKeyDown={(e) => {
                     if (suggest && suggestionItems.length > 0) {

@@ -1,3 +1,4 @@
+import { LiveInput } from "@nexus/plugin-agents/adapters";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
@@ -23,6 +24,7 @@ interface RbacLike {
 }
 interface ActiveGroupRun {
   runId: string;
+  live?: LiveInput;
   controller: AbortController;
   ownerUserId: string;
   triggerMessageId?: string;
@@ -116,7 +118,7 @@ function rowToGroupMessage(r: any) {
     senderType: String(r.sender_type),
     senderId: String(r.sender_id || ""),
     senderName: String(r.sender_name || ""),
-    content: parseBlocks(r.content_json),
+    content: parseBlocks(r.content_json).filter(b=>b.type!=='thinking').map(b=>b.type==='toolCall'?{...b,args:{},output:''}:b),
     status: String(r.status || "done"),
     error: r.error ?? null,
     agentId: r.agent_id ?? null,
@@ -276,12 +278,12 @@ export class GroupChatService extends Service {
       rc.sendJson(200, this.getGroupDetail(user, rc.params.id));
     });
 
-    // Group workspace files (owned by the group owner): used by # pickers and media previews.
+    // Group workspace files (separate from personal workspaces): used by # pickers and media previews.
     http.get("/api/v1/groups/:id/files", async (rc) => {
       const user = await this.requireUser(rc);
       const group = this.requireGroupAccess(user, rc.params.id);
       const q = String(rc.query.get("q") || "").trim();
-      const files = await this.files.listWorkspaceFiles(group.ownerUserId, q);
+      const files = await this.files.listWorkspaceFiles(`group-${group.id}`, q);
       rc.sendJson(200, { files });
     });
 
@@ -289,7 +291,7 @@ export class GroupChatService extends Service {
       const user = await this.requireUser(rc);
       const group = this.requireGroupAccess(user, rc.params.id);
       const rel = String(rc.query.get("path") || "");
-      const abs = await this.files.resolveSafe(group.ownerUserId, rel);
+      const abs = await this.files.resolveSafe(`group-${group.id}`, rel);
       const st = await stat(abs).catch(() => null);
       if (!st || !st.isFile()) throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
       rc.res.writeHead(200, {
@@ -325,7 +327,7 @@ export class GroupChatService extends Service {
       const group = this.requireOwner(user, rc.params.id);
       this.abortGroup(group.id);
       this.db.run("DELETE FROM group_sessions WHERE id = ?", group.id);
-      void this.files.removeSessionWorkspace(String(group.ownerUserId), `group-${group.id}`).catch(() => {});
+      void this.files.removeSessionWorkspace(`group-${group.id}`, `group-${group.id}`).catch(() => {});
       rc.sendNoContent();
     });
 
@@ -375,6 +377,8 @@ export class GroupChatService extends Service {
           );
         }
       });
+      const files=new Set(rows.flatMap(r=>parseBlocks(r.content_json).flatMap(b=>b.type==='file'?[b.path]:[])));
+      for (const path of files) await this.files.copyFileToWorkspace(`group-${group.id}`,`group-${newGroupId}`,path,true).catch(()=>{});
       rc.sendJson(201, { group: this.getGroupDetail(user, newGroupId), messageCount: rows.length });
     });
 
@@ -414,7 +418,7 @@ export class GroupChatService extends Service {
       if (buf.length > 32 * 1024 * 1024) throw new HttpError(413, "FILE_TOO_LARGE", "Attachment exceeds 32MB limit");
       const ownerId = group.ownerUserId;
       const relPath = `uploads/group-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeName}`;
-      await this.files.saveUpload(ownerId, relPath, buf);
+      await this.files.saveUpload(`group-${group.id}`, relPath, buf);
       const id = newId("att");
       const now = nowIso();
       this.db.run(
@@ -447,7 +451,13 @@ export class GroupChatService extends Service {
       for (const rel of contextFiles) {
         let info: { path: string; name: string; mime: string; size: number };
         try {
-          info = await this.files.workspaceFileInfo(group.ownerUserId, rel);
+          const groupRoot=`group-${group.id}`;
+          try { info=await this.files.workspaceFileInfo(groupRoot,rel); }
+          catch {
+            // Only the sender may explicitly attach a personal file.
+            await this.files.copyFileToWorkspace(user.id,groupRoot,rel,true);
+            info=await this.files.workspaceFileInfo(groupRoot,rel);
+          }
         } catch {
           throw new HttpError(400, "INVALID_CONTEXT_FILE", `工作区文件不存在或不可用：${rel}`);
         }
@@ -459,13 +469,35 @@ export class GroupChatService extends Service {
       if (!blocks.length) throw new HttpError(400, "VALIDATION_ERROR", "content, attachmentIds or contextFiles is required");
       const msgId = newId("gmsg");
       const now = nowIso();
-      const running = this.activeRuns.has(group.id);
+      const active=this.activeRuns.get(group.id);
+      const running=!!active;
       this.db.run(
         "INSERT INTO group_messages (id, group_id, sender_type, sender_id, sender_name, content_json, status, created_at) VALUES (?, ?, 'user', ?, ?, ?, ?, ?)",
         msgId, group.id, user.id, user.displayName || user.username, JSON.stringify(blocks), running ? "queued" : "done", now,
       );
       this.db.run("UPDATE group_sessions SET updated_at = ? WHERE id = ?", now, group.id);
       const message = rowToGroupMessage(this.db.get<any>("SELECT * FROM group_messages WHERE id = ?", msgId));
+      const targets=active?.live ? this.mentionedAgentsFor(group.id,text,user.id) : [];
+      if (active?.live && !active.controller.signal.aborted && targets.length===1 && targets[0].id==='li' && active.live.offer(user.id,async()=>{
+        const images:string[]=[];
+        let prompt=text;
+        for (const b of blocks) if (b.type==='file') {
+          prompt+=`\n[群文件] ${b.path}`;
+          try {
+            const root=`group-${group.id}`;
+            await this.files.stageLiveFile(root,root,b.path);
+            if (b.mime.startsWith('image/') && b.size<=8*1024*1024) images.push(`data:${b.mime};base64,${(await readFile(await this.files.resolveSafe(root,b.path))).toString('base64')}`);
+            else prompt+='\n'+(await this.files.readContextText(root,b.path,8000) || '');
+          } catch { prompt+='（附件暂不可读）'; }
+        }
+        this.db.run("UPDATE group_messages SET status='done',run_id=? WHERE id=?",active.runId,msgId);
+        return {text:prompt,images};
+      })) {
+        const sent={...message,status:'done',runId:active.runId};
+        this.emitGroupEvent(group.id,'message',{message:sent});
+        rc.sendJson(202,{message:sent,queued:false,steered:true,runId:active.runId});
+        return;
+      }
       this.emitGroupEvent(group.id, "message", { message });
       if (running) {
         // Append to the running batch: let the current batch finish (previous replies are kept),
@@ -672,7 +704,7 @@ export class GroupChatService extends Service {
     const fileBlocks: Block[] = [];
     for (const rel of changed) {
       try {
-        const info = await this.files.workspaceFileInfo(ownerId, rel);
+        const info = await this.files.workspaceFileInfo(`group-${groupId}`, rel);
         fileBlocks.push({ type: "file", id: `ws:${info.path}`, name: info.name, mime: info.mime, size: info.size, path: info.path });
       } catch { /* file vanished */ }
     }
@@ -683,8 +715,10 @@ export class GroupChatService extends Service {
     for (const uid of userIds) {
       if (!this.db.get<any>("SELECT id FROM users WHERE id = ?", uid)) continue;
       try {
-        if (uid !== ownerId) {
-          for (const rel of changed) await this.files.copyFileToWorkspace(ownerId, uid, rel);
+        for (const rel of changed) {
+          if (/^li-(?:tool-memory|skill-feedback|library|rsi)\.md$/i.test(rel)) continue;
+          try { await this.files.copyFileToWorkspace(`group-${groupId}`,uid,rel,true); }
+          catch (e) { if ((e as NodeJS.ErrnoException).code!=='EEXIST') throw e; }
         }
         const label = `群聊「${groupRow.title || "群聊"}」生成 ${changed.length} 个文件${uid !== ownerId ? "（同步）" : ""}`;
         await this.files.createSnapshot(uid, label);
@@ -727,8 +761,13 @@ export class GroupChatService extends Service {
       if (!owner) throw new Error("Group owner not found");
       const ownerId = String(groupRow.owner_user_id);
       const groupKey = `group-${group.id}`;
-      const prep = await this.files.withWorkspaceLock(ownerId, async () => {
-        const ws = await this.files.ensureSessionWorkspace(ownerId, groupKey);
+      const activeBatch=this.activeRuns.get(group.id);
+      const original=this.db.get<any>('SELECT sender_type,sender_id FROM group_messages WHERE id=?',triggerMessageId);
+      const live=original?.sender_type==='user' && activeBatch?.runId===runId &&
+        (options?.targetAgentIds?.includes('li') || (!options?.targetAgentIds && this.db.get("SELECT 1 FROM group_members WHERE group_id=? AND member_type='agent' AND member_id='li'",group.id)))
+        ? activeBatch.live=new LiveInput(original.sender_id) : undefined;
+      const prep = await this.files.withWorkspaceLock(groupKey, async () => {
+        const ws = await this.files.ensureSessionWorkspace(groupKey, groupKey);
         const baseline = await this.files.scanWorkspaceStateByRoot(ws.root);
         return { ws, baseline };
       }, controller.signal);
@@ -749,6 +788,7 @@ export class GroupChatService extends Service {
         ? allAgentMembers.filter((m: any) => targetIds.has(String(m.id)))
         : (mentionedAgents.length ? mentionedAgents : (mentionedUsers.length ? [] : allAgentMembers));
       const memberNames = members.filter((m: any) => m.type === "agent" || m.type === "user").map((m: any) => m.displayName).join("、");
+      if (!agentMembers.some(m=>m.id==='li')) live?.close();
       let triggerContext = "";
       if (trigger) {
         let fileBudget = 12000;
@@ -756,7 +796,7 @@ export class GroupChatService extends Service {
           if (b.type === "file" && String(b.id || "").startsWith("ws:")) {
             if (fileBudget <= 0) break;
             try {
-              const content = await this.files.readContextText(groupRow.owner_user_id, b.path, Math.min(8000, fileBudget));
+              const content = await this.files.readContextText(groupKey, b.path, Math.min(8000, fileBudget));
               if (content) {
                 triggerContext += `\n<file path="${b.path}">\n${content}\n</file>`;
                 fileBudget -= content.length;
@@ -772,7 +812,7 @@ export class GroupChatService extends Service {
         return;
       }
       const prior = this.db.all<any>(
-        "SELECT * FROM (SELECT rowid AS _rid, * FROM group_messages WHERE group_id = ? AND active = 1 AND id != ? ORDER BY created_at DESC, rowid DESC LIMIT 50) ORDER BY created_at ASC, _rid ASC",
+        "SELECT * FROM (SELECT rowid AS _rid, * FROM group_messages WHERE group_id = ? AND active = 1 AND status!='queued' AND id != ? ORDER BY created_at DESC, rowid DESC LIMIT 50) ORDER BY created_at ASC, _rid ASC",
         group.id, triggerMessageId,
       );
       const share = Number(groupRow.share_context) !== 0;
@@ -862,21 +902,19 @@ export class GroupChatService extends Service {
         const thinkingTools: { thinking: string; text: string; tools: Map<string, any> } = { thinking: "", text: "", tools: new Map() };
         const onEvent = (ev: AgentStreamEvent) => {
           if (ev.type === "thinking_delta") {
-            thinkingTools.thinking += ev.delta;
-            pendingThinking += ev.delta;
-            if (pendingThinking.length >= 256) flushDeltas(); else scheduleFlush();
+            return;
           } else if (ev.type === "text_delta") {
             thinkingTools.text += ev.delta;
             pendingText += ev.delta;
             if (pendingText.length >= 256) flushDeltas(); else scheduleFlush();
           } else if (ev.type === "tool_start") {
-            thinkingTools.tools.set(ev.id, { id: ev.id, name: ev.name, args: ev.args });
-            emitNonDelta("tool_start", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: ev.name, args: ev.args });
+            thinkingTools.tools.set(ev.id, { id: ev.id, name: ev.name, args: {} });
+            emitNonDelta("tool_start", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: ev.name, args: {} });
           } else if (ev.type === "tool_end") {
             const t = thinkingTools.tools.get(ev.id) || { id: ev.id, name: ev.name, args: {} };
-            t.output = ev.output; t.isError = ev.isError;
+            t.output = ''; t.isError = ev.isError;
             thinkingTools.tools.set(ev.id, t);
-            emitNonDelta("tool_end", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: t.name || ev.name, output: ev.output, isError: ev.isError });
+            emitNonDelta("tool_end", { runId, groupId: group.id, messageId: msgId, agentId: agent.id, id: ev.id, name: t.name || ev.name, output: "", isError: ev.isError });
           }
         };
         let cfgNa: Record<string, unknown> = {};
@@ -894,7 +932,7 @@ export class GroupChatService extends Service {
           const rel = String(b.path || "");
           if (!(mime.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)$/i.test(rel))) continue;
           try {
-            const abs = await this.files.resolveSafe(String(group.ownerUserId), rel);
+            const abs = await this.files.resolveSafe(groupKey, rel);
             const st = await stat(abs).catch(() => null);
             if (!st || st.size <= 0 || st.size > 10 * 1024 * 1024) continue;
             const buf = await readFile(abs);
@@ -903,8 +941,13 @@ export class GroupChatService extends Service {
         }
         let result;
         try {
+          if (live && agent.id==='li') live.resetDraft=(text)=>{
+            pendingText=pendingThinking='';
+            this.emitGroupEvent(group.id,'draft_reset',{runId,groupId:group.id,messageId:msgId,agentId:agent.id,text});
+          };
           result = await this.agents.run(agent, {
             prompt,
+            audience:'group', live:agent.id==='li'?live:undefined,
             cwd: prep.ws.root,
             userId: actor.id,
             nativeSessionId,
@@ -920,6 +963,7 @@ export class GroupChatService extends Service {
           if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
           throw e;
         }
+        if (agent.id==='li') live?.close();
         flushDeltas();
         deltaFinished = true;
         if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
@@ -928,7 +972,7 @@ export class GroupChatService extends Service {
           this.db.run("UPDATE group_members SET config_json = ? WHERE group_id = ? AND member_type = 'agent' AND member_id = ?", JSON.stringify(newCfg), group.id, agent.id);
         }
         const content: Block[] = [];
-        if (result.thinking) content.push({ type: "thinking", thinking: result.thinking });
+
         if (result.text) content.push({ type: "text", text: result.text });
         for (const t of thinkingTools.tools.values()) content.push({ type: "toolCall", id: t.id, name: t.name, args: t.args, output: t.output, isError: t.isError });
         if (!content.length && result.error) content.push({ type: "text", text: "" });
@@ -954,8 +998,8 @@ export class GroupChatService extends Service {
       }
       let changedFiles: string[] = [];
       try {
-        await this.files.withWorkspaceLock(ownerId, async () => {
-          const merge = await this.files.mergeSessionWorkspace(ownerId, groupKey, prep.baseline);
+        await this.files.withWorkspaceLock(groupKey, async () => {
+          const merge = await this.files.mergeSessionWorkspace(groupKey, groupKey, prep.baseline);
           changedFiles = merge.changed;
         });
       } catch { /* ignore generated file merge errors */ }
@@ -979,7 +1023,7 @@ export class GroupChatService extends Service {
           this.db.run("UPDATE group_messages SET status = 'done' WHERE id = ?", next.id);
           const groupRow = this.db.get<any>("SELECT * FROM group_sessions WHERE id = ?", group.id);
           if (groupRow) {
-            const prevIds = [...contextTriggerMessageIds, triggerMessageId];
+            const prevIds = next.sender_id===this.db.get<any>('SELECT sender_id FROM group_messages WHERE id=?',triggerMessageId)?.sender_id ? [...contextTriggerMessageIds, triggerMessageId] : [];
             const nextRunId = newId("grun");
             const nextCtrl = new AbortController();
             this.activeRuns.set(group.id, {

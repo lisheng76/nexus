@@ -30,6 +30,7 @@ test('grant edits, disable, insert, content edit and delete are immediately visi
   const {db,ctx,search}=fixture(t);
   search('地质');
   assert.throws(()=>findSkill(ctx,'secret'));
+  assert.throws(()=>findSkill({...ctx,userRole:'superadmin'},'secret'));
   db.run("INSERT INTO resource_grants VALUES('skill','secret','u',1)");
   assert.equal(findSkill(ctx,'secret').content,'private');
   db.run('UPDATE resource_grants SET granted=0');

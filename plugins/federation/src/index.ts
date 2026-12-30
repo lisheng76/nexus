@@ -1446,16 +1446,14 @@ export class FederationService extends Service {
     if (!agent) return fail(`远程智能体不存在：${agentId}`);
     if (!agent.enabled) return fail(`远程智能体已禁用：${agent.name || agentId}`);
     if (this.isProxyAgent(agent)) return fail("不允许递归调用跨设备代理智能体");
-    const actor = this.superadminUser();
-    if (!actor) return fail("远程设备没有可用的超级管理员");
     const workspaceId = typeof body?.workspaceId === "string" ? body.workspaceId : "";
     const cwd = this.federationWorkspaceDir(fromId, workspaceId);
     await mkdir(cwd, { recursive: true });
     const history = Array.isArray(body?.history) ? body.history.filter((h: any) => h && (h.role === "user" || h.role === "assistant") && typeof h.content === "string") : [];
     return await this.agents.run(agent, {
+      audience: "peer",
       prompt: String(body?.prompt || ""),
       cwd,
-      userId: actor.id,
       nativeSessionId: typeof body?.nativeSessionId === "string" ? body.nativeSessionId : null,
       history,
       onEvent,

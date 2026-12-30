@@ -1,3 +1,4 @@
+import { LiveInput } from "@nexus/plugin-agents/adapters";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
@@ -44,6 +45,7 @@ type ContentBlock =
 
 interface ActiveRun {
   runId: string;
+  live?: LiveInput;
   controller: AbortController;
   messageId: string;
   agentId: string;
@@ -496,6 +498,17 @@ export class ChatService extends Service {
         }
       });
       const message = rowToMessage(this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", msgId));
+      if (activeRun?.live && !activeRun.controller.signal.aborted && activeRun.agentId===session.agentId && activeRun.live.offer(user.id,async()=>{
+        for (const b of blocks) if (b.type==='file') await this.files.stageLiveFile(user.id,session.id,b.path);
+        const [prompt,images]=await Promise.all([this.buildPrompt(user.id,blocks),this.collectImages(user.id,blocks).catch(()=>[])]);
+        this.db.run("UPDATE chat_messages SET status='sent',run_id=? WHERE id=?",activeRun.runId,msgId);
+        return {text:prompt,images};
+      })) {
+        const sent={...message,status:'sent',runId:activeRun.runId};
+        this.emitEvent(session.id,activeRun.runId,'queued',{message:sent,steered:true});
+        rc.sendJson(202,{message:sent,queued:false,steered:true,runId:activeRun.runId});
+        return;
+      }
       if (queued) {
         // Append to the running task: let the current task finish (previous reply is kept), then
         // immediately run the appended message with the completed conversation as context.
@@ -844,6 +857,11 @@ export class ChatService extends Service {
       sessionId, excludeMessageId,
     );
     const out: AgentHistoryMessage[] = [];
+    // A streaming assistant row was created before its follow-up user rows.
+    for (const row of rows.filter(r=>r.role==='assistant' && r.run_id)) {
+      const first=rows.findIndex(r=>r.role==='user' && r.run_id===row.run_id);
+      if (first>=0 && first<rows.indexOf(row)) { rows.splice(rows.indexOf(row),1); rows.splice(first,0,row); }
+    }
     let budget = 16000;
     for (const r of rows) {
       if (out.length >= 24 || budget <= 0) break;
@@ -868,6 +886,8 @@ export class ChatService extends Service {
   }
 
   private async executeRun(sessionId: string, user: UserPublic, agentId: string, userMessageId: string, runId: string, controller: AbortController): Promise<void> {
+    const entry=this.activeRuns.get(sessionId);
+    const live=agentId==='li' && entry?.runId===runId ? entry.live=new LiveInput(user.id) : undefined;
     const assistantId = newId("msg");
     const now = nowIso();
     let deltaFinished = false;
@@ -987,8 +1007,13 @@ export class ChatService extends Service {
           .catch(() => null);
 
         const images = await this.collectImages(user.id, blocks).catch(() => [] as string[]);
+        if (live) live.resetDraft=(text,thinking)=>{
+          pendingText=pendingThinking='';
+          this.emitEvent(sessionId,runId,'draft_reset',{messageId:assistantId,text,thinking});
+        };
         const result = await this.agents.run(agent, {
           prompt,
+          audience:"direct",live,
           cwd: prep.root,
           userId: user.id,
           nativeSessionId,
@@ -999,6 +1024,7 @@ export class ChatService extends Service {
           onEvent,
           workspaceId: sessionId,
         });
+        live?.close();
         await snapshotPromise;
 
         if (result.nativeSessionId) {

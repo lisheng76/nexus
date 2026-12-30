@@ -18,7 +18,34 @@ export interface AgentHistoryMessage {
   content: string;
 }
 
+export type FollowUp = { text:string; images?:string[] };
+// Only cancel the current model request. In-flight tools keep the run signal.
+export class LiveInput {
+  resetDraft?: (text:string,thinking:string)=>void;
+  private queue: Array<() => Promise<FollowUp>> = [];
+  private wake = new AbortController();
+  private closed = false;
+  constructor(readonly owner:string) {}
+  get signal() { return this.wake.signal; }
+  get pending() { return this.queue.length>0; }
+  offer(user:string, load:()=>Promise<FollowUp>) {
+    if (user!==this.owner || this.closed) return false;
+    this.queue.push(load);
+    this.wake.abort();
+    return true;
+  }
+  async drain() {
+    const result:FollowUp[]=[];
+    while (this.queue.length) result.push(await this.queue.shift()!());
+    this.wake=new AbortController();
+    return result;
+  }
+  close() { this.closed=true; this.resetDraft=undefined; }
+}
+
 export interface AgentRunInput {
+  live?:LiveInput;
+  audience?: 'direct'|'group'|'peer';
   prompt: string;
   cwd: string;
   userId?: string;
@@ -889,15 +916,17 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
     const { runAgenticLoop } = await import("./agentic/loop.js");
     const ctx = {
       workspace: input.cwd,
-      userId: input.userId,
+      userId: agentic.shared ? undefined : input.userId,
+      shared: agentic.shared,
       userRole: String((agentic as any).userRole || "user"),
       db: (agentic as any).db,
       memoryRoot: agentic.memoryRoot,
       originalRequest: agentic.originalRequest,
-      unrestricted: !!(agentic as any).unrestricted || (cfg as any).unrestricted === true,
+      unrestricted: !!agentic.unrestricted,
       mcpServers: Array.isArray((agentic as any).mcpServers) ? (agentic as any).mcpServers : [],
     };
     const out = await runAgenticLoop({
+      live: input.live,
       baseUrl,
       apiKey,
       model,
@@ -915,7 +944,7 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
       onToolStart: (id, name, args) => input.onEvent({ type: "tool_start", id, name, args }),
       onToolEnd: (id, name, output, isError) => input.onEvent({ type: "tool_end", id, name, output, isError }),
     });
-    return { nativeSessionId: col.sessionId, text: col.text, thinking: col.thinking, stopReason: out.stopReason, error: out.error };
+    return { nativeSessionId: col.sessionId, text: out.text, thinking: out.thinking, stopReason: out.stopReason, error: out.error };
   }
 
   const messages: Array<{ role: string; content: string }> = [];

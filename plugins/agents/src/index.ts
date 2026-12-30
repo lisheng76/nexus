@@ -824,21 +824,22 @@ export class AgentsService extends Service {
   async run(agent: AgentDefinition, input: AgentRunInput): Promise<AgentRunResult> {
     // Resolve remote agents: a remote agent bound to a friend's agent delegates to that
     // friend's agent configuration (the creator's optional LLM selection overrides it).
-    const userSettings = input.userId ? this.getUserAgentSettings(input.userId, agent.id) : null;
+    const shared = input.audience !== 'direct';
+    const userSettings = input.audience !== 'peer' && input.userId ? this.getUserAgentSettings(input.userId, agent.id) : null;
     const baseCfg: Record<string, unknown> = { ...(agent.config || {}) };
     if (userSettings?.llmProviderId && userSettings.llmModel) {
       baseCfg.llmProviderId = userSettings.llmProviderId;
       baseCfg.llmModel = userSettings.llmModel;
     }
-    const customInstruction = userSettings?.customInstruction?.trim() || "";
+    const customInstruction = shared ? "" : userSettings?.customInstruction?.trim() || "";
     const fed = (this.ctx as any).get?.("federation") as { runRemoteAgentById?: (deviceId: string, agentId: string, input: AgentRunInput, customInstruction?: string) => Promise<AgentRunResult> } | undefined;
     if (baseCfg.federationDeviceId && baseCfg.federationAgentId) {
       if (!fed?.runRemoteAgentById) return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: "设备互联服务不可用" };
-      return await fed.runRemoteAgentById(String(baseCfg.federationDeviceId), String(baseCfg.federationAgentId), input, customInstruction);
+      return await fed.runRemoteAgentById(String(baseCfg.federationDeviceId), String(baseCfg.federationAgentId), input, "");
     }
     if (baseCfg.remoteDeviceId && baseCfg.remoteAgentId) {
       if (!fed?.runRemoteAgentById) return { nativeSessionId: input.nativeSessionId || null, text: "", thinking: "", stopReason: "error", error: "设备互联服务不可用" };
-      return await fed.runRemoteAgentById(String(baseCfg.remoteDeviceId), String(baseCfg.remoteAgentId), input, customInstruction);
+      return await fed.runRemoteAgentById(String(baseCfg.remoteDeviceId), String(baseCfg.remoteAgentId), input, "");
     }
     let effective: AgentDefinition = { ...agent, config: baseCfg };
     let depth = 0;
@@ -866,8 +867,10 @@ export class AgentsService extends Service {
       depth++;
     }
     const cfg = { ...(effective.config || {}) } as Record<string, unknown>;
+    delete cfg._agentic;
+    delete cfg._mcpServers;
     // Inject visible skills / memories / MCP catalog for the acting user into the prompt.
-    const runtimeCtx = this.buildRuntimeContext(input.userId, adapterFor(effective) === 'openai' ? input.prompt : undefined);
+    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? input.prompt : undefined);
     const runtimeInput: AgentRunInput = runtimeCtx.text ? { ...input, prompt: `${input.prompt}\n\n${runtimeCtx.text}` } : input;
     if (runtimeCtx.mcp.length) cfg._mcpServers = runtimeCtx.mcp;
     const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
@@ -896,17 +899,17 @@ export class AgentsService extends Service {
         // delegate/images/compression) for the built-in general-purpose agent.
         let userRole = "user";
         try {
-          if (input.userId) {
+          if (!shared && input.userId && agent.id==='li') {
             const u = this.db.get<any>("SELECT role FROM users WHERE id = ?", input.userId);
             userRole = String(u?.role || "user");
           }
         } catch { /* keep default role */ }
         cfg._agentic = {
-          db: this.db,
-          memoryRoot: agent.id === 'li' && input.userId ? this.db.workspaceDir(input.userId) : undefined,
+          shared, db: shared ? undefined : this.db,
+          memoryRoot: !shared && agent.id === 'li' && input.userId ? this.db.workspaceDir(input.userId) : undefined,
           originalRequest: input.prompt,
           userRole,
-          unrestricted: cfg.unrestricted === true,
+          unrestricted: userRole==='superadmin' && cfg.unrestricted === true,
           mcpServers: runtimeCtx.mcp,
         };
       }
@@ -954,9 +957,8 @@ export class AgentsService extends Service {
         if (!grants.has(String(r.resource_type))) grants.set(String(r.resource_type), new Map());
         grants.get(String(r.resource_type))!.set(String(r.resource_id), Number(r.granted));
       }
-    } catch { /* table may not exist yet */ }
+    } catch { return {text:'',mcp:[]}; }
     const visible = (type: string, row: any) => {
-      if (user.role === "superadmin") return true;
       const scope = row.scope === "system" || row.scope === "admin" ? row.scope : "user";
       if (scope === "user") return String(row.owner_user_id || "") === userId || grants.get(type)?.get(String(row.id)) === 1;
       if (Number(row.enabled) === 0) return false;
@@ -965,7 +967,10 @@ export class AgentsService extends Service {
     const parts: string[] = [];
     try {
       const skills = query === undefined
-        ? db.all<any>("SELECT id, name, description, scope, owner_user_id, enabled FROM skills WHERE enabled = 1 ORDER BY scope ASC, updated_at DESC LIMIT 80").filter((r) => visible("skill", r)).slice(0, 30)
+        ? db.all<any>(`SELECT s.id,s.name,s.description,s.scope FROM skills s LEFT JOIN resource_grants g
+          ON g.resource_type='skill' AND g.resource_id=s.id AND g.user_id=? WHERE s.enabled=1 AND
+          ((s.scope='user' AND (s.owner_user_id=? OR g.granted=1)) OR (s.scope IN ('admin','system') AND coalesce(g.granted,1)=1))
+          ORDER BY s.scope,s.updated_at DESC LIMIT 30`,userId,userId)
         : suggestSkills(db, query, r => visible('skill', r));
       if (skills.length) {
         const lines = skills.map((r) => `- ${r.name}${r.description ? `: ${String(r.description).slice(0, 160)}` : ""} (${r.scope}, ${query !== undefined ? r.id : join(db.dataDir, "skills", String(r.scope), String(r.id), "SKILL.md")})`);
@@ -974,12 +979,14 @@ export class AgentsService extends Service {
     } catch { /* ignore */ }
     try {
       const grouped = query!==undefined && db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='li_memory_groups'");
-      const mems = db.all<any>(grouped ? `SELECT m.* FROM memories m WHERE m.enabled=1 AND NOT EXISTS (
+      const mems = db.all<any>(`SELECT m.id,m.title,m.scope,m.owner_user_id,m.tags_json,substr(m.content,1,2000) AS content
+        FROM memories m LEFT JOIN resource_grants a ON a.resource_type='memory' AND a.resource_id=m.id AND a.user_id=?
+        WHERE m.enabled=1 AND ((m.scope='user' AND (m.owner_user_id=? OR a.granted=1)) OR
+        (m.scope IN ('admin','system') AND coalesce(a.granted,1)=1)) ${grouped ? `AND NOT EXISTS (
         SELECT 1 FROM li_memory_groups g JOIN li_memory_groups other ON other.owner=g.owner AND other.digest=g.digest
         JOIN memories newer ON newer.id=other.memory WHERE g.memory=m.id AND g.owner=? AND newer.enabled=1 AND
         (newer.updated_at>m.updated_at OR (newer.updated_at=m.updated_at AND newer.id>m.id)))
-        ORDER BY m.scope ASC,m.updated_at DESC LIMIT 80` :
-        'SELECT * FROM memories WHERE enabled=1 ORDER BY scope ASC,updated_at DESC LIMIT 80',...(grouped?[userId]:[])).filter((r) => visible('memory',r));
+        `:''} ORDER BY m.scope ASC,m.updated_at DESC LIMIT 80`,userId,userId,...(grouped?[userId]:[]));
       if (mems.length) {
         const lines: string[] = [];
         let budget = query === undefined ? 8000 : 4000;
@@ -1008,7 +1015,10 @@ export class AgentsService extends Service {
     } catch { /* ignore */ }
     const mcp: any[] = [];
     try {
-      const servers = db.all<any>("SELECT * FROM mcp_servers WHERE enabled = 1 ORDER BY scope ASC, updated_at DESC LIMIT 50").filter((r) => visible("mcp", r));
+      const servers = db.all<any>(`SELECT m.* FROM mcp_servers m LEFT JOIN resource_grants a ON a.resource_type='mcp'
+        AND a.resource_id=m.id AND a.user_id=? WHERE m.enabled=1 AND ((m.scope='user' AND (m.owner_user_id=? OR a.granted=1))
+        OR (m.scope IN ('admin','system') AND coalesce(a.granted,1)=1)) AND (m.transport='http' OR
+        (?='superadmin' AND (m.scope='system' OR m.owner_user_id=?))) ORDER BY m.scope ASC,m.updated_at DESC LIMIT 10`,userId,userId,user.role,userId);
       if (servers.length) {
         const lines = servers.map((r) => {
           let tools: any[] = [];
@@ -1019,12 +1029,12 @@ export class AgentsService extends Service {
         parts.push(`[可用 MCP 服务]\n${lines.join("\n")}`);
         let masterKey: Buffer | null = null;
         for (const r of servers.slice(0, 10)) {
-          const item: any = { name: r.name, transport: r.transport, command: r.command, url: r.url };
+          const item: any = { principal:userId, resource:r.id, revision:r.updated_at, name: r.name, transport: r.transport, command: r.command, url: r.url };
           try { item.args = JSON.parse(r.args_json || "[]"); } catch { item.args = []; }
           try {
             if (r.env_encrypted) { masterKey = masterKey || loadMasterKey(db.dataDir); item.env = JSON.parse(decryptSecret(r.env_encrypted, masterKey)); }
             if (r.headers_encrypted) { masterKey = masterKey || loadMasterKey(db.dataDir); item.headers = JSON.parse(decryptSecret(r.headers_encrypted, masterKey)); }
-          } catch { /* ignore secret decryption failure */ }
+          } catch { continue; }
           mcp.push(item);
         }
       }

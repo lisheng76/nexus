@@ -54,7 +54,7 @@ Select **li agent** in a new chat and choose a model that supports tool calls. A
 - **Long-running tasks**: agent adapters have **no default run timeout** (no more `nexus timeout`); set `config.timeoutSeconds` explicitly to enable a limit (unset/0 means unlimited). Running sessions show a blue blinking dot next to the title instead of text.
 - **Mobile polish**: more compact bottom navigation buttons; the remove `×` button on group member chips (including agents) is always visible and tappable on phones; single-row horizontally scrolling session strips.
 - **Switch agent in the current session**: picking another agent in the direct-chat dropdown (or `/agent`) keeps existing messages; the next message carries prior user/assistant turns as context into the new agent
-- Messages sent during a run: stateless adapters **steer** (abort + restart with the new message); stateful CLI adapters **queue** and run automatically after the current reply
+- Send follow-ups to a running li task without losing completed steps. Other adapters queue messages.
 - Generated/changed workspace files are attached to assistant replies as `file` blocks and rendered inline
 
 ### Group Chat
@@ -62,9 +62,8 @@ Select **li agent** in a new chat and choose a model that supports tool calls. A
 - **Sequential / parallel mode** dropdown beside the group title; any group member can switch it and the change applies immediately
 - Shared context toggle, SSE streaming
 - **`@` member picker** in the composer
-- **`#` workspace-file context** from the group owner's workspace
-- **Generated-file sync**: after a group run, Nexus diffs the owner workspace and copies newly generated/modified files (preserving paths) into every user member's workspace, creating a version snapshot in each workspace
-- Group attachments (stored in the owner workspace, readable by members), non-destructive group rollback and branch restore
+- `#` selects shared files from a dedicated group workspace. Generated files sync to members without overwriting existing personal files.
+- Group rollback and branch restore. The initiator can address `@li` alone to update the current task.
 
 ### Agents & Models
 - Built-in adapters: `echo`, `prime-agent`, `dsh`, `opencode`, `gemini`, `claude`, `workbuddy`, `codex`, `openai` (OpenAI-compatible HTTP), `generic` (custom CLI)
@@ -81,7 +80,7 @@ Select **li agent** in a new chat and choose a model that supports tool calls. A
   - Regular users get the same Settings › Agents interface as admins: create **local or remote personal agents** (remote picks a friend and their usable agent), choose default LLM, enable/disable, view config JSON, delete. User-created agents are forced to `scope=user` with `owner=self` and work in both direct and group chat (including user-created remote agents)
   - Shared agents do not expose internal config; regular users can set a personal default LLM override from the table dropdown and a custom instruction (max 2000 chars) via the expanded personal settings panel, or reset
   - Per-user settings are stored per `user + agent` in `user_agent_settings` (migration v6) via `GET /api/v1/agents/settings`, `PUT/DELETE /api/v1/agents/settings/:agentId`; grants and provider ownership are validated (other users' personal providers rejected)
-  - Applied automatically in direct and group chat: personal model override takes precedence; custom instructions are appended to the OpenAI-compatible system prompt or CLI/Prime/generic prompt
+  - Personal model overrides take precedence. Only direct chat includes personal instructions, memories, skills and MCP tools.
 
 ### Workspaces & Version Management
 - Isolated per-user workspace `data/workspaces/<userId>/` with traversal and symlink-escape protection
@@ -238,7 +237,7 @@ data/
 | `openai` | HTTP | OpenAI-compatible `/chat/completions` (SSE) | — | ✅ |
 | `generic` | custom CLI | `command` + `args`, `{{session_id}}`/`{{model}}` placeholders, stdin/arg, text/jsonl | via `continueArgs` | configurable |
 
-> Stateless/restartable adapters (`echo`, `openai`, `generic`) steer by default: sending a message during a run aborts it and restarts with the new message. Other adapters queue by default; override with `config.steer`.
+> li interrupts generation for follow-ups and waits for in-flight tools to finish. Personal strategies and skill revisions are evaluated on subsequent tasks. See the [operations guide](docs/li-agent.md).
 
 ## Message Rendering & Actions
 
@@ -247,7 +246,7 @@ data/
 - Generated/changed files are attached to assistant replies as `file` blocks (`id: ws:<path>`)
 - Composer helpers:
   - Direct chat: `/` agents + commands; `#` workspace-file context
-  - Group chat: `@` group members; `#` group-owner workspace files
+  - Group chat uses `@` for members and `#` for shared group files.
 - Reply actions: 🔊 speak/stop/resume, 📋 copy, ⑂ fork session/group, ↩ rollback, timestamp
 
 ## Responsive Web UI

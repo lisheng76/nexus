@@ -167,7 +167,7 @@ export function findSkill(ctx:AgenticContext, name:string) {
   if (!q) throw new Error('name is required');
   const grants = new Map(db.all<{resource_id:string;granted:number}>(
     "SELECT resource_id,granted FROM resource_grants WHERE user_id=? AND resource_type='skill'",userId).map(r=>[r.resource_id,r.granted]));
-  const visible = (r:Entry) => ctx.userRole==='superadmin' || (r.scope==='system' || r.scope==='admin'
+  const visible = (r:Entry) => (r.scope==='system' || r.scope==='admin'
     ? grants.get(r.id)!==0 : r.owner_user_id===userId || grants.get(r.id)===1);
   const direct = db.get<Entry>('SELECT id,scope,owner_user_id FROM skills WHERE id=? AND enabled=1',q);
   let id=direct && visible(direct) ? direct.id : undefined;

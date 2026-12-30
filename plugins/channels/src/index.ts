@@ -378,7 +378,7 @@ export class ChannelsService extends Service {
         this.db.run("UPDATE channel_contacts SET display_name = ?, updated_at = ? WHERE id = ?", senderName, now, contact.id);
         contact.display_name = senderName;
       }
-      // Save inbound WeChat files/images into the group owner's workspace so agents can read them.
+      // Save inbound WeChat files/images into the group workspace so agents can read them.
       const savedFiles: IncomingFile[] = [];
       for (const f of incomingFiles) {
         try {
@@ -386,7 +386,7 @@ export class ChannelsService extends Service {
           if (!raw.length || raw.length > 32 * 1024 * 1024) continue;
           const safeName = f.name.replace(/\\/g, "/").split("/").pop()!.replace(/[\0<>:"|?*]/g, "_").trim() || "file.bin";
           const rel = `uploads/${Date.now()}-${safeName}`;
-          const saved = await this.files.saveUpload(String(group.owner_user_id), rel, raw);
+          const saved = await this.files.saveUpload(`group-${group.id}`, rel, raw);
           savedFiles.push({ path: saved.path, name: safeName, mime: saved.mime || f.mime, size: saved.size });
         } catch { /* skip unreadable attachment */ }
       }
@@ -549,7 +549,7 @@ export class ChannelsService extends Service {
     try {
       const ownerId = String(this.db.get<any>("SELECT owner_user_id FROM group_sessions WHERE id = ?", groupId)?.owner_user_id || "");
       if (!ownerId || !this.files?.resolveSafe) return;
-      const abs = await this.files.resolveSafe(ownerId, relPath);
+      const abs = await this.files.resolveSafe(`group-${groupId}`, relPath);
       const data = await readFile(abs);
       if (!data.length || data.length > 20 * 1024 * 1024) return;
       const name = String(block?.name || relPath.split("/").pop() || "file");
@@ -606,7 +606,7 @@ export class ChannelsService extends Service {
         try {
           const ownerId = String(this.db.get<any>("SELECT owner_user_id FROM group_sessions WHERE id = ?", groupId)?.owner_user_id || "");
           if (!ownerId || !this.files?.workspaceFileInfo) return;
-          const info = await this.files.workspaceFileInfo(ownerId, rel);
+          const info = await this.files.workspaceFileInfo(`group-${groupId}`, rel);
           await this.sendWechatFile(ch, externalGroupId, groupId, String(message.id), { path: info.path, name: info.name, mime: info.mime });
         } catch { /* referenced path is not a workspace file */ }
       })();

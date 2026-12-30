@@ -15,6 +15,7 @@ export interface AgenticContext {
   workspace: string;
   userId?: string;
   userRole?: string;
+  shared?: boolean;
   signal?: AbortSignal;
   db?: {
     dataDir: string;
@@ -72,10 +73,10 @@ function resolveSafePath(ctx: AgenticContext, rawPath: unknown, mustExist = fals
   if (!(abs === root || abs.startsWith(root + sep))) {
     return { error: `路径越出工作区沙箱，被拒绝：${rel}。工作区为 ${root}` };
   }
-  if (ctx.childMode) {
+  {
     for (let cursor = abs; cursor !== root; cursor = dirname(cursor)) {
       try {
-        if (lstatSync(cursor).isSymbolicLink()) return { error: '子任务不能访问符号链接' };
+        if (lstatSync(cursor).isSymbolicLink()) return { error: '不能访问符号链接' };
       } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return { error: '路径不可用' }; }
     }
   }
@@ -93,6 +94,7 @@ function truncate(text: string, max: number): { text: string; truncated: boolean
 /** Offload large tool outputs to a workspace file, keeping only a preview in context. */
 function maybeOffload(ctx: AgenticContext, toolName: string, text: string): string {
   if (text.length <= OFFLOAD_THRESHOLD) return text;
+  if (ctx.shared) return text.slice(0,OFFLOAD_THRESHOLD)+'\n[群聊工具输出已截断]';
   try {
     const dir = join(resolve(ctx.workspace), ".nexus-tool-output");
     mkdirSync(dir, { recursive: true });
@@ -105,24 +107,6 @@ function maybeOffload(ctx: AgenticContext, toolName: string, text: string): stri
   }
 }
 
-function isSubquery(q: string, hay: string): boolean {
-  return hay.toLowerCase().includes(q.toLowerCase());
-}
-
-function canSeeRow(ctx: AgenticContext, row: any): boolean {
-  if (!ctx.db || !ctx.userId) return false;
-  if (ctx.userRole === "superadmin") return true;
-  const scope = row.scope === "system" || row.scope === "admin" ? row.scope : "user";
-  if (scope === "user") {
-    if (String(row.owner_user_id || "") === ctx.userId) return true;
-    const g = ctx.db.get<any>("SELECT granted FROM resource_grants WHERE resource_type IN ('memory','skill') AND resource_id = ? AND user_id = ?", String(row.id), ctx.userId);
-    return Number(g?.granted) === 1;
-  }
-  if (Number(row.enabled) === 0) return false;
-  const g = ctx.db.get<any>("SELECT granted FROM resource_grants WHERE resource_type IN ('memory','skill') AND resource_id = ? AND user_id = ?", String(row.id), ctx.userId);
-  return Number(g?.granted) !== 0 || g === undefined;
-}
-
 function newId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, "")}`;
 }
@@ -130,7 +114,7 @@ function newId(prefix: string): string {
 function nowIso(): string { return new Date().toISOString(); }
 
 async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec: number): Promise<ToolExecResult> {
-  if (ctx.childMode && ctx.childMode !== 'run') return err('子任务未授权执行命令');
+  if (ctx.shared || (ctx.childMode ? ctx.childMode!=='run' : ctx.userRole!=='superadmin')) return err('当前任务未授权执行宿主命令');
   const trimmed = String(command || "").trim();
   if (!trimmed) throw new Error("command is required");
   for (const [re, label] of DANGEROUS_PATTERNS) {
@@ -138,7 +122,7 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
   }
   const isWin = process.platform === "win32";
   const shell = isWin ? "cmd.exe" : process.env.PREFIX?.startsWith('/data/data/com.termux/') ? join(process.env.PREFIX, 'bin/sh') : "/bin/sh";
-  const env = ctx.childMode ? Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|lang|prefix|ld_library_path)$/i.test(k))) : { ...process.env };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|lang|prefix|ld_library_path)$/i.test(k)));
   // cmd /s strips one outer quote pair. Let cmd handle inner quotes verbatim.
   const args = isWin ? ["/d", "/s", "/c", `"${trimmed}"`] : ["-c", trimmed];
   const cwd = ctx.unrestricted ? ctx.workspace : resolve(ctx.workspace);
@@ -176,10 +160,13 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
 function memorySearch(ctx: AgenticContext, query: string, limit: number): string {
   if (!ctx.db) throw new Error("memory store unavailable");
   const q = String(query || "").trim().toLowerCase();
-  const rows = ctx.db.all<any>("SELECT * FROM memories WHERE enabled = 1 ORDER BY updated_at DESC LIMIT 200")
-    .filter((r) => canSeeRow(ctx, r))
-    .filter((r) => !q || isSubquery(q, String(r.title)) || isSubquery(q, String(r.content || "")) || isSubquery(q, String(r.tags_json || "")))
-    .slice(0, Math.min(Math.max(limit || 5, 1), 20));
+  if (!ctx.userId || ctx.shared) throw new Error('当前场景不可用个人记忆');
+  const rows = ctx.db.all<any>(`SELECT m.id,m.title,m.scope,m.updated_at,substr(m.content,1,2000) AS content
+    FROM memories m LEFT JOIN resource_grants a ON a.resource_type='memory' AND a.resource_id=m.id AND a.user_id=?
+    WHERE m.enabled=1 AND ((m.scope='user' AND (m.owner_user_id=? OR a.granted=1)) OR
+      (m.scope IN ('admin','system') AND coalesce(a.granted,1)=1))
+      AND (instr(lower(m.title),?) OR instr(lower(m.content),?) OR instr(lower(m.tags_json),?))
+    ORDER BY m.updated_at DESC LIMIT ?`,ctx.userId,ctx.userId,q,q,q,Math.min(Math.max(limit || 5,1),20));
   if (!rows.length) return "（没有找到匹配的记忆）";
   return rows.map((r) => `--- ${r.id} | ${r.title} | scope=${r.scope} | updated=${String(r.updated_at).slice(0, 10)}\n${String(r.content || "").slice(0, 2000)}`).join("\n\n");
 }
@@ -205,7 +192,7 @@ function memoryUpdate(ctx: AgenticContext, id: string, title: string | undefined
   if (!ctx.db || !ctx.userId) throw new Error("memory store unavailable");
   const row = ctx.db.get<any>("SELECT * FROM memories WHERE id = ?", String(id || ""));
   if (!row) throw new Error(`记忆不存在：${id}`);
-  if (String(row.owner_user_id) !== ctx.userId && ctx.userRole !== "superadmin") throw new Error("只能修改自己的记忆");
+  if (row.scope!=="user" || !row.enabled || String(row.owner_user_id) !== ctx.userId) throw new Error("只能修改自己的记忆");
   const nextTitle = title !== undefined ? String(title).slice(0, 160) : String(row.title);
   const nextContent = content !== undefined ? String(content).slice(0, 50000) : String(row.content || "");
   ctx.db.run("UPDATE memories SET title = ?, content = ?, updated_at = ? WHERE id = ?", nextTitle, nextContent, nowIso(), row.id);
@@ -279,6 +266,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     exec: async (ctx, args) => {
       const abs = resolveSafePath(ctx, args?.path);
       if (typeof abs !== "string") return err(abs.error);
+      if (/[/\\]li-(tool-memory|skill-feedback|library|rsi)\.md$/i.test(abs)) return err('由系统维护的报告不可直接写入');
       try {
         await mkdir(dirname(abs), { recursive: true });
         await writeFile(abs, String(args?.content ?? ""), "utf8");
@@ -294,6 +282,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
       const abs = resolveSafePath(ctx, args?.path, true);
       if (typeof abs !== "string") return err(abs.error);
       try {
+        if (/[/\\]li-(tool-memory|skill-feedback|library|rsi)\.md$/i.test(abs)) return err('由系统维护的报告不可直接编辑');
         const raw = await readFile(abs, "utf8");
         const oldStr = String(args?.oldString ?? "");
         const newStr = String(args?.newString ?? "");
@@ -476,11 +465,11 @@ function sanitizeName(s: string): string {
 export async function loadMcpToolBindings(servers: any[]): Promise<McpToolBinding[]> {
   const pool = getMcpPool();
   const groups = await Promise.all((servers || []).slice(0, 10).map(async server => {
-    const key = createHash('sha256').update(JSON.stringify([server.name, server.transport, server.url, server.command, server.args, server.env, server.headers])).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify([server.principal,server.resource,server.revision,server.name, server.transport, server.url, server.command, server.args, server.env, server.headers])).digest('hex');
     const cached = loadedMcpTools.get(key);
     if (cached && Date.now() - cached.at < MCP_TOOLS_CACHE_MS) return cached.tools;
     try {
-      const spec = { name: server.name, transport: server.transport, command: server.command, args: server.args || [], env: server.env || {}, url: server.url, headers: server.headers || {} };
+      const spec = { principal:server.principal,resource:server.resource,revision:server.revision,name: server.name, transport: server.transport, command: server.command, args: server.args || [], env: server.env || {}, url: server.url, headers: server.headers || {} };
       const tools = await pool.listTools(spec);
       const bindings: McpToolBinding[] = [];
       for (const t of tools.slice(0, 30)) {
@@ -503,8 +492,14 @@ export async function loadMcpToolBindings(servers: any[]): Promise<McpToolBindin
   return groups.flat();
 }
 
-export async function execMcpTool(binding: McpToolBinding, args: Record<string, unknown>): Promise<ToolExecResult> {
+export async function execMcpTool(binding: McpToolBinding, args: Record<string, unknown>, ctx:AgenticContext): Promise<ToolExecResult> {
   try {
+    const s=binding.server;
+    if (!ctx.db || !ctx.userId || ctx.userId!==s.principal || ctx.shared) return err('MCP 身份不可用');
+    const row=ctx.db.get<any>(`SELECT m.*,g.granted FROM mcp_servers m LEFT JOIN resource_grants g ON
+      g.resource_type='mcp' AND g.resource_id=m.id AND g.user_id=? WHERE m.id=? AND m.enabled=1 AND m.updated_at=?`,ctx.userId,s.resource,s.revision);
+    if (!row || (row.scope==='user' ? row.owner_user_id!==ctx.userId && row.granted!==1 : row.granted===0)
+      || (row.transport!=='http' && (ctx.userRole!=='superadmin' || (row.scope!=='system' && row.owner_user_id!==ctx.userId)))) return err('MCP 已变更或授权已撤销');
     const text = await getMcpPool().callTool(binding.server, binding.toolName, args, 120000);
     return ok(text || "（无输出）");
   } catch (e) {

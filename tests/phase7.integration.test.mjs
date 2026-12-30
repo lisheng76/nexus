@@ -221,15 +221,16 @@ test("# workspace file context, generated file blocks, chat agent switching, gro
   const gid = grp.data.group.group.id;
   const gFiles = await alice.api("GET", `/api/v1/groups/${gid}/files`);
   assert.equal(gFiles.status, 200);
-  assert.ok(gFiles.data.files.some((f) => f.path === "group-secret.md"));
+  assert.ok(!gFiles.data.files.some((f) => f.path === "group-secret.md"));
   assert.equal((await bob.api("GET", `/api/v1/groups/${gid}/files`)).status, 403);
   assert.equal((await bob.api("GET", `/api/v1/groups/${gid}/files/raw?path=group-secret.md`)).status, 403);
   const gRaw = await fetch(`${base}/api/v1/groups/${gid}/files/raw?path=group-secret.md`, { headers: { cookie: alice.cookie } });
-  assert.equal(gRaw.status, 200);
-  assert.equal(await gRaw.text(), "GROUP_SECRET_456");
+  assert.equal(gRaw.status, 404);
 
   const gSend = await alice.api("POST", `/api/v1/groups/${gid}/messages`, { content: "@echo @gen-media 请参考文件并生成", contextFiles: ["group-secret.md"] });
   assert.equal(gSend.status, 201);
+  const sharedRaw=await fetch(`${base}/api/v1/groups/${gid}/files/raw?path=group-secret.md`,{headers:{cookie:alice.cookie}});
+  assert.equal(await sharedRaw.text(),"GROUP_SECRET_456");
   let gDetail = null;
   for (let i = 0; i < 100; i++) {
     await sleep(150);

@@ -179,6 +179,7 @@ export function mcpResultText(result: any): string {
 }
 
 export interface McpServerSpec {
+  principal?:string; resource?:string; revision?:string;
   name: string;
   transport: string;
   command?: string;
@@ -280,7 +281,7 @@ export class McpPool {
   }
 
   private key(spec: McpServerSpec): string {
-    return createHash('sha256').update(JSON.stringify([spec.name, spec.command, spec.args, spec.env])).digest('hex');
+    return createHash('sha256').update(JSON.stringify([spec.principal,spec.resource,spec.revision,spec.name, spec.command, spec.args, spec.env])).digest('hex');
   }
 
   private async ensureStdio(spec: McpServerSpec): Promise<StdioSession> {
@@ -315,7 +316,7 @@ export class McpPool {
     return new Promise((resolve, reject) => {
       let settled = false;
       const child = spawn(command, spec.args || [], {
-        env: { ...process.env, ...(spec.env || {}) },
+        env: { ...Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|lang|prefix|ld_library_path)$/i.test(k))), ...(spec.env || {}) },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });

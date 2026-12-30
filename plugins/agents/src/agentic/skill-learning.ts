@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import { join } from 'node:path';
 import type { AgenticContext } from './builtin-tools.js';
 import { prepareStats, recordUse, recordOutcome } from './skill-stats.js';
+import { category } from './personal-policy.js';
 
 type Skill = { id:string; name:string; content:string; updated_at:string; scope:string; owner_user_id:string };
 type DB = NonNullable<AgenticContext['db']>;
@@ -25,6 +26,12 @@ function setup(db:DB) {
   db.run(`CREATE TABLE IF NOT EXISTS li_skill_versions (
     version INTEGER PRIMARY KEY AUTOINCREMENT, skill TEXT REFERENCES skills(id) ON DELETE CASCADE,
     owner TEXT, content TEXT, saved_at TEXT, reason TEXT)`);
+  db.run(`CREATE TABLE IF NOT EXISTS li_skill_trials(skill TEXT PRIMARY KEY REFERENCES skills(id) ON DELETE CASCADE,
+    owner TEXT, kind TEXT, revision TEXT, backup INTEGER REFERENCES li_skill_versions(version) ON DELETE CASCADE,
+    baseline REAL, samples INTEGER DEFAULT 0, points REAL DEFAULT 0, streak INTEGER DEFAULT 0, kept INTEGER DEFAULT 0)`);
+  db.run(`CREATE TRIGGER IF NOT EXISTS li_trial_reset AFTER UPDATE ON skills BEGIN DELETE FROM li_skill_trials WHERE skill=NEW.id; END`);
+  for (const op of ['INSERT','UPDATE']) db.run(`CREATE TRIGGER IF NOT EXISTS li_trial_share_${op} AFTER ${op} ON resource_grants
+    WHEN NEW.resource_type='skill' AND NEW.granted=1 BEGIN DELETE FROM li_skill_trials WHERE skill=NEW.resource_id AND owner<>NEW.user_id; END`);
   initialized.add(db);
 }
 
@@ -39,7 +46,8 @@ function replaceFile(file:string, text:string) {
 /** Per-run evidence. Only one unambiguous personal skill may receive feedback. */
 export function skillLearning(ctx:AgenticContext, request = '') {
   const {db,userId,memoryRoot} = ctx;
-  if (!db || !userId || !memoryRoot || ctx.childMode) return;
+  if (!db || !userId || !memoryRoot || ctx.childMode || ctx.shared) return;
+  const kind=category(request);
   let loaded:Skill|undefined;
   const seen = new Set<string>();
   const counted = new Set<Tool>();
@@ -51,6 +59,23 @@ export function skillLearning(ctx:AgenticContext, request = '') {
   let changed = false;
   const current = (id:string) => db.get<Skill>(`SELECT * FROM skills WHERE id=? AND enabled=1 AND scope='user' AND owner_user_id=?
     AND NOT EXISTS (SELECT 1 FROM resource_grants WHERE resource_type='skill' AND resource_id=? AND granted=1 AND user_id<>?)`,id,userId,id,userId);
+  function evaluate(id:string,revision:string,points:number) {
+    db!.transaction?.(()=>{
+      const trial=db!.get<any>(`SELECT t.*,v.content FROM li_skill_trials t JOIN li_skill_versions v ON v.version=t.backup
+        AND v.owner=t.owner AND v.skill=t.skill WHERE t.skill=? AND t.owner=? AND t.revision=?`,id,userId,revision);
+      const row=current(id);
+      if (!trial || trial.kind!==kind || row?.updated_at!==revision) return;
+      const samples=trial.samples+1,total=trial.points+points,streak=points===0?trial.streak+1:0;
+      if (streak>=2 || (!trial.kept && samples>=3 && total/samples<=trial.baseline)) {
+        const now=new Date().toISOString();
+        db!.run('INSERT INTO li_skill_versions(skill,owner,content,saved_at,reason) VALUES(?,?,?,?,?)',id,userId,row.content,now,'试用未改善，自动回退前');
+        db!.run('UPDATE skills SET content=?,updated_at=? WHERE id=?',trial.content,now,id);
+        db!.run('DELETE FROM li_skill_feedback WHERE skill=? AND owner=?',id,userId);
+        db!.run('DELETE FROM li_skill_versions WHERE skill=? AND owner=? AND version NOT IN (SELECT version FROM li_skill_versions WHERE skill=? AND owner=? ORDER BY version DESC LIMIT 5)',id,userId,id,userId);
+        replaceFile(join(db!.dataDir,'skills','user',id,'SKILL.md'),trial.content);
+      } else db!.run('UPDATE li_skill_trials SET samples=?,points=?,streak=?,kept=? WHERE skill=?',samples,total,streak,Number(samples>=3),id);
+    });
+  }
   function report() {
     const path = join(memoryRoot!, 'li-skill-feedback.md');
     const marker = '<!-- li-skill-feedback:v1 -->';
@@ -66,6 +91,7 @@ export function skillLearning(ctx:AgenticContext, request = '') {
     const revisions = db!.all<{version:number;skill:string;saved_at:string;reason:string}>(`SELECT v.version,v.skill,v.saved_at,v.reason FROM li_skill_versions v JOIN skills s ON s.id=v.skill
       WHERE v.owner=? AND s.owner_user_id=? AND s.scope='user' AND s.enabled=1 ORDER BY version DESC LIMIT 40`,userId,userId);
     lines.push('','## 可恢复版本','');
+    for (const t of db!.all<any>('SELECT skill,samples,kept,backup FROM li_skill_trials WHERE owner=? LIMIT 100',userId)) lines.push(`- ${t.skill} · ${t.kept?'已保留':'试用中'} · ${t.samples} 次检查 · 恢复点 ${t.backup}`);
     for (const v of revisions) lines.push(`- ${v.skill} · 版本 ${v.version} · ${v.saved_at} · ${v.reason}`);
     const text = lines.join('\n')+'\n';
     if (text!==old) replaceFile(path,text);
@@ -119,6 +145,10 @@ export function skillLearning(ctx:AgenticContext, request = '') {
       try {
         if (current(loaded.id)?.updated_at===loaded.updated_at) {
           recordOutcome(db,loaded.id,loaded.updated_at,outstanding.size?'failed':failed.size?'recovered':'passed');
+          if (db.get('SELECT 1 FROM li_skill_trials WHERE skill=? AND revision=?',loaded.id,loaded.updated_at)) {
+            evaluate(loaded.id,loaded.updated_at,outstanding.size?0:failed.size?0.65:1);
+            report();
+          }
         }
       } catch { /* counters must not affect delivery */ }
     },
@@ -137,15 +167,24 @@ export function skillLearning(ctx:AgenticContext, request = '') {
           content=prior.content; reason=`恢复版本 ${version} 前`;
         } else {
           if (!recovered.size) throw new Error('尚无同一目标失败后重试通过的证据');
+          if (db.get('SELECT 1 FROM li_skill_trials WHERE owner=? AND (kind=? OR skill=?) AND kept=0',userId,kind,id) ||
+              (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='li_personal_policy'") &&
+               db.get("SELECT 1 FROM li_personal_policy WHERE owner=? AND kind=? AND json_extract(state,'$.phase')='trial'",userId,kind)))
+            throw new Error('已有改进正在试用，等待完成验证');
           if (typeof before!=='string' || typeof after!=='string' || !before.trim() || !after.trim() || Math.max(before.length,after.length)>3000 || row.content.indexOf(before)<0 || row.content.indexOf(before)!==row.content.lastIndexOf(before)) throw new Error('请提供唯一原文和修正后的局部内容，各不超过 3000 字');
           if (/-----BEGIN .*PRIVATE KEY|\bBearer\s+\S+|(?:password|token|api[_-]?key|密码)\s*[:=]\s*\S+/i.test(after)) throw new Error('禁止保存凭据');
           content=row.content.replace(before,()=>after); reason=`${[...recovered].join('、')} 重试通过后修订前`;
         }
         if (content===row.content || content.length>200000) throw new Error('内容没有变化或超过大小上限');
-        const now=new Date().toISOString();
+        const stats=db.get<any>('SELECT passed,failed,recovered FROM li_skill_stats WHERE skill=?',id);
+        // The verified repair in this run is one more recovered baseline case.
+        const baseline=stats?(stats.passed+0.65*(stats.recovered+1))/(stats.passed+stats.failed+stats.recovered+1):0.65;
+        const now=new Date(Math.max(Date.now(),(Date.parse(row.updated_at)||0)+1)).toISOString();
         db.run('INSERT INTO li_skill_versions(skill,owner,content,saved_at,reason) VALUES(?,?,?,?,?)',id,userId,row.content,now,reason);
         db.run('DELETE FROM li_skill_versions WHERE skill=? AND owner=? AND version NOT IN (SELECT version FROM li_skill_versions WHERE skill=? AND owner=? ORDER BY version DESC LIMIT 5)',id,userId,id,userId);
         db.run('UPDATE skills SET content=?,updated_at=? WHERE id=?',content,now,id);
+        if (version===undefined) db.run(`INSERT INTO li_skill_trials(skill,owner,kind,revision,backup,baseline)
+          VALUES(?,?,?,?,(SELECT max(version) FROM li_skill_versions WHERE skill=? AND owner=?),?)`,id,userId,kind,now,id,userId,baseline);
         db.run('DELETE FROM li_skill_feedback WHERE skill=? AND owner=?',id,userId);
         const dir=join(db.dataDir,'skills','user',id);
         mkdirSync(dir,{recursive:true});

@@ -144,7 +144,8 @@ process.stdin.on("data", (d) => {
   assert.deepEqual(mcpRes.data.server.envKeys, ["API_TOKEN"]);
   assert.equal(mcpRes.data.server.envMasked.API_TOKEN, "***");
   assert.ok(!JSON.stringify(mcpRes.data).includes("super-secret-token"));
-  const testRes = await manager.api("POST", `/api/v1/mcp/servers/${mcpId}/test`, {});
+  assert.equal((await manager.api("POST", `/api/v1/mcp/servers/${mcpId}/test`, {})).status,403);
+  const testRes = await admin.api("POST", `/api/v1/mcp/servers/${mcpId}/test`, {});
   assert.equal(testRes.status, 200, JSON.stringify(testRes.data));
   assert.equal(testRes.data.ok, true, JSON.stringify(testRes.data));
   assert.ok(testRes.data.tools.some((tool) => tool.name === "echo_tool"));
@@ -168,7 +169,7 @@ process.stdin.on("data", (d) => {
   const replyText = (finalMsg?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
   assert.ok(replyText.includes("[可用技能]") && replyText.includes("SystemSkill") && replyText.includes("AdminSkill"), replyText.slice(0, 500));
   assert.ok(replyText.includes("[记忆]") && replyText.includes("SYS_MEM") && replyText.includes("ADM_MEM"), replyText.slice(0, 500));
-  assert.ok(replyText.includes("[可用 MCP 服务]") && replyText.includes("FakeMCP") && replyText.includes("echo_tool"), replyText.slice(0, 500));
+  assert.doesNotMatch(replyText,/FakeMCP|echo_tool/);
 
   // ---- Plugin scopes ----
   const pluginsAdmin = await manager.api("GET", "/api/v1/plugins");
