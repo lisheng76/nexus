@@ -948,6 +948,7 @@ export class GroupChatService extends Service {
           result = await this.agents.run(agent, {
             prompt,
             audience:'group', live:agent.id==='li'?live:undefined,
+            triggerText:agent.id==='li' && !triggerFiles.length && !previousTriggerPrefix ? promptTrigger.replace(/^\s*@li\s+/i,'') : undefined,
             cwd: prep.ws.root,
             userId: actor.id,
             nativeSessionId,

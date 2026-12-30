@@ -907,7 +907,7 @@ export class AgentsService extends Service {
         cfg._agentic = {
           shared, db: shared ? undefined : this.db,
           memoryRoot: !shared && agent.id === 'li' && input.userId ? this.db.workspaceDir(input.userId) : undefined,
-          originalRequest: input.prompt,
+          originalRequest: input.triggerText ?? input.prompt,
           userRole,
           unrestricted: userRole==='superadmin' && cfg.unrestricted === true,
           mcpServers: runtimeCtx.mcp,

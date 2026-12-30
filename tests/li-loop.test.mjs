@@ -8,6 +8,7 @@ import { BUILTIN_TOOLS, execMcpTool,loadMcpToolBindings } from '../plugins/agent
 import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { toolMemory } from '../plugins/agents/src/agentic/tool-memory.ts';
 import { LiveInput } from '../plugins/agents/src/adapters.ts';
+import { bulletinDate,quickLookup,rankResults } from '../plugins/agents/src/agentic/lookup.ts';
 
 const tool = (name, args) => ({type:'function',function:{name,arguments:JSON.stringify(args)}});
 const message = (content, ...tool_calls) => Response.json({choices:[{message:{content,tool_calls}}]});
@@ -21,6 +22,51 @@ async function fixture(t, reply) {
     onTextDelta(){},onThinkingDelta(){},onToolStart(){},onToolEnd(...args){events.push(args)},...extra});
   return {workspace,events,run};
 }
+
+test('CCTV daily bulletin uses one dated authoritative request, no model or shell',async t=>{
+  const midnight=Date.parse('2026-12-31T16:01:00Z');
+  assert.equal(bulletinDate('今天新闻联播的内容',midnight),'20270101');
+  assert.equal(bulletinDate('昨日新闻联播',midnight),'20261231');
+  assert.equal(rankResults('今天新闻联播的内容','来源\nTitle: 12月31日《新闻联播》主要内容\nURL: https://example.org/old\n1 天前 · 今天《新闻联播》主要内容有',midnight),'');
+  assert.equal(rankResults('今天新闻联播的内容','来源\nTitle: 《新闻联播》主要内容\nURL: https://example.org/old\n2 天之前 · 今天《新闻联播》主要内容有',midnight),'');
+  const {run,events}=await fixture(t,()=>assert.fail('unexpected inference'));
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url,'https://tv.cctv.com/lm/xwlb/day/20261230.shtml');
+    const tag=(day,title)=>`<a href="https://tv.cctv.com/2026/12/${day}/VIDE123.shtml" title="${title}">`;
+    return new Response(tag(30,'《新闻联播》 20261230 19:00')+tag(29,'[视频]旧闻')+tag(30,'[视频]政策发布').repeat(2));
+  });
+  const result=await run({prompt:'2026年12月30日新闻联播的内容'});
+  assert.equal(events.length,1);assert.equal(result.text.match(/政策发布/g).length,1);assert.doesNotMatch(result.text,/旧闻/);
+});
+
+test('quick lookup uses one good search, rejects side effects, retries only stale evidence',async t=>{
+  const web=BUILTIN_TOOLS.find(v=>v.name==='web_search');let calls=0,stale=false;
+  const hit=day=>`搜索来源：测试\nTitle: 航天新闻\nURL: https://example.org/${day}\n${day} 火箭发射`;
+  t.mock.method(web,'exec',async()=>({isError:false,text:hit(stale && ++calls===1?'2025-12-30':'2026-12-30')}));
+  const {run,events,workspace}=await fixture(t,({tools,messages})=>{
+    if (!tools) {assert.match(messages.at(-2).content,/2026-12-30/);return message('ok');}
+    assert.deepEqual(tools.map(t=>t.function.name),['web_search']);
+    return message('',tool('run_command',{command:'echo no'}),tool('web_search',{query:'航天'+messages.length}),tool('web_search',{query:'extra'}));
+  });
+  const task={prompt:'搜索2026年12月30日的航天新闻',ctx:{workspace,userRole:'superadmin'}};
+  assert.equal((await run(task)).text,'ok');assert.equal(events.length,1);
+  stale=true;assert.equal((await run(task)).text,'ok');assert.equal(events.length,3);
+  assert.equal(rankResults('搜索航天新闻',hit('2026-12-30').replace('航天新闻','篮球')),'');
+  for(const request of ['搜索新闻并保存文件','搜索新闻并对比多家报道','查一下我的记忆','搜索工作区文件','编写新闻脚本']) assert.equal(quickLookup(request),false);
+});
+
+test('simple reads finish immediately, changed search keywords without new links do not extend the loop',async t=>{
+  let n=0;
+  const {run,events,workspace}=await fixture(t,({tools})=>{
+    if(!tools)return message('answer');
+    if(tools.length===1)return message('',tool('read_file',{path:'a.txt'}));
+    return message('',tool('web_search',{query:'query'+(++n)}));
+  });
+  t.mock.method(BUILTIN_TOOLS.find(v=>v.name==='web_search'),'exec',async()=>({isError:false,text:`Title: ${n}\nURL: https://example.org/shared`}));
+  await writeFile(join(workspace,'a.txt'),'test');
+  assert.equal((await run({prompt:'读取 a.txt'})).text,'answer');assert.equal(events.length,1);
+  assert.equal((await run({prompt:'对比不同来源'})).text,'answer');assert.equal(n,3);
+});
 
 test('two workers overlap, edit copies, run real code and preserve parent and result order',async t=>{
   let active=0, peak=0, reports, schemas=[];

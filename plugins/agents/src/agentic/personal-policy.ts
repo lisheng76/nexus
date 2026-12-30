@@ -2,6 +2,7 @@ import type { AgenticContext } from './builtin-tools.js';
 import { join } from 'node:path';
 import { lstatSync,readFileSync,writeFileSync,renameSync,rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { bulletinDate,quickLookup } from './lookup.js';
 
 // Learn only from enumerated tool outcomes. Stored text and model output can
 // never introduce instructions, change permissions, or redefine evaluation.
@@ -11,21 +12,29 @@ const rules = {
   read_file:'先用 list_dir 确认相对路径，再分段读取。',
   grep:'先确定检索目录，优先用短的字面关键词定位文件。',
   run_command:'先核对脚本、依赖与工作目录，再运行最小验证命令。',
-  web_search:'使用明确的主题与来源关键词，优先核对原始链接。',
+  web_search:'使用明确的主题与来源关键词，优先核对原始链接。快速查询试用备选搜索源优先。',
+  repeat:'相同证据不重复收集。只做能改变结论的下一步检查，已有证据足够时马上回答。',
+  arguments:'调用前先核对必填项、参数类型和可用工具。路径和目标有明确要求时直接使用原值。',
+  latency:'优先选择可以直接返回所需信息的工具；互不依赖的读取一起发出，避免多轮等待。',
   skill_load:'优先使用推荐的准确技能 ID，读取后核对适用条件。',
 } as const;
 type Rule=keyof typeof rules;
-type Metrics={n:number; ok:number; calls:number; ms:number; cost:number};
-const empty=():Metrics=>({n:0,ok:0,calls:0,ms:0,cost:0});
+type Metrics={n:number; ok:number; calls:number; ms:number; cost:number; errors:number; repeats:number};
+const empty=():Metrics=>({n:0,ok:0,calls:0,ms:0,cost:0,errors:0,repeats:0});
 type State={version:number; current:Rule[]; backup:Rule[]; phase:'collect'|'trial'|'kept'; baseline:Metrics;
   recent:Metrics; misses:Partial<Record<Rule,number>>; streak:number; reason:string; rejected?:Rule};
 const fresh=():State=>({version:0,current:[],backup:[],phase:'collect',baseline:empty(),recent:empty(),misses:{},streak:0,reason:'收集基线'});
 function better(a:Metrics,b:Metrics) {
+  if (!a.ok) return false;
   if (a.ok*b.n!==b.ok*a.n) return a.ok*b.n>b.ok*a.n;
+  if (a.errors*b.calls>b.errors*a.calls || a.repeats*b.n>b.repeats*a.n || a.ms*b.n>b.ms*a.n*1.2+1000*a.n*b.n) return false;
+  if (a.errors*b.calls<b.errors*a.calls || a.repeats*b.n<b.repeats*a.n) return true;
   if (a.calls*b.n!==b.calls*a.n) return a.calls*b.n<b.calls*a.n;
   return a.ms*b.n<b.ms*a.n*0.9 && a.cost*b.n<=b.cost*a.n;
 }
-export const category=(q:string)=>/搜索|联网|查询资料|检索|search\b/i.test(q)?'检索':/测试|调试|运行|命令|执行|test\b|run\b/i.test(q)?'执行':/编辑|修改|写入|生成|保存|创建|edit\b|write\b/i.test(q)?'编辑':'读取';
+export const category=(q:string)=>bulletinDate(q)?'节目单':quickLookup(q)?'快速查询':/测试|调试|运行|命令|执行|test\b|run\b/i.test(q)?'执行':/编辑|修改|写入|生成|保存|创建|edit\b|write\b/i.test(q)?'编辑':/搜索|联网|查询资料|检索|新闻|search\b/i.test(q)?'检索':'读取';
+type End='完成'|'停滞'|'上限'|'未确认'|'异常'|'中止'|'追加'|'超时';
+const knownTools=new Set('cctv_bulletin read_file write_file edit_file list_dir grep run_command web_search memory_search memory_save memory_update skill_load skill_save skill_revise delegate'.split(' '));
 const correction=(q:string)=>/^(?:请)?(?:撤销上次优化|回退个人策略|上次改进有误|撤销个人优化|rollback policy)/i.test(q.trim());
 
 // A promoted rule can be reviewed as a source change. Only emit a patch for
@@ -57,11 +66,23 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         `基线 ${s.baseline.ok}/${s.baseline.n}，近期 ${s.recent.ok}/${s.recent.n}，连续失败 ${s.streak}。`,
         ...s.current.map(k=>`- ${rules[k]}`),`上个稳定版本的规则：${s.backup.join('、')||'默认'}`,'');
     }
+    lines.push('## 最近任务（执行循环）','','工具通过不代表答案已获用户确认。耗时为毫秒，工具时间为各调用累加，含并行重叠。','',
+      '| 时间 UTC | 类别 | 版本 | 状态 | 模型请求 | 工具尝试 | 错误 | 无进展 | 首次输出 | 总耗时 | 工具及耗时 |',
+      '|---|---|---|---|---|---|---|---|---|---|---|');
+    for (const r of db!.all<any>('SELECT * FROM li_task_metrics WHERE owner=? ORDER BY id DESC LIMIT 20',userId)) {
+      const detail=Object.entries(JSON.parse(r.tools) as Record<string,{n:number;ms:number}>).map(([name,v])=>`${name} ×${v.n} (${v.ms})`).join('，');
+      lines.push(`| ${r.at} | ${r.kind} | ${r.version} | ${r.outcome} | ${r.rounds} | ${r.calls} | ${r.errors} | ${r.repeats} | ${r.first_ms??'-'} | ${r.ms} | ${detail} |`);
+    }
     const tmp=file+'.'+randomUUID();
     try {writeFileSync(tmp,lines.join('\n'),{flag:'wx',mode:0o600});renameSync(tmp,file);} finally {rmSync(tmp,{force:true});}
   }
   try {
     db.run('CREATE TABLE IF NOT EXISTS li_personal_policy(owner TEXT,kind TEXT,state TEXT NOT NULL,PRIMARY KEY(owner,kind))');
+    db.run(`CREATE TABLE IF NOT EXISTS li_task_metrics(id INTEGER PRIMARY KEY,owner TEXT,kind TEXT,version INTEGER,at TEXT,
+      outcome TEXT,rounds INTEGER,calls INTEGER,errors INTEGER,repeats INTEGER,first_ms INTEGER,ms INTEGER,tools TEXT)`);
+    db.run('CREATE INDEX IF NOT EXISTS li_metrics_owner ON li_task_metrics(owner,id)');
+    if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'")) db.run(`CREATE TRIGGER IF NOT EXISTS li_metrics_delete_user AFTER DELETE ON users BEGIN
+      DELETE FROM li_task_metrics WHERE owner=OLD.id; DELETE FROM li_personal_policy WHERE owner=OLD.id; END`);
     const read=(k:string):State=>JSON.parse(db.get<{state:string}>('SELECT state FROM li_personal_policy WHERE owner=? AND kind=?',userId,k)?.state||'null') || fresh();
     const save=(k:string,s:State)=>db.run('INSERT OR REPLACE INTO li_personal_policy VALUES(?,?,?)',userId,k,JSON.stringify(s));
     function rollback(s:State,reason:string){
@@ -71,7 +92,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     function correct(q:string){
       if (!correction(q)) return;
       try {
-        const target=['检索','执行','编辑','读取'].find(k=>q.includes(k)) || kind;
+        const target=['快速查询','节目单','检索','执行','编辑','读取'].find(k=>q.includes(k)) || kind;
         const s=read(target);
         if (s.current.length) {rollback(s,'用户明确撤回');save(target,s);report();}
       } catch { /* optional user report */ }
@@ -81,43 +102,65 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     const active=initial.current.filter(k=>Object.hasOwn(rules,k) && (k!=='run_command'||ctx.userRole==='superadmin'));
     const failed=new Set<Rule>();
     let calls=0,cost=0,ignore=correction(request),finished=false;
+    let errors=0,repeats=0,rounds=0,firstMs:number|null=null;
+    const tools:Record<string,{n:number;ms:number}>=Object.create(null);
     const unresolved=new Set<string>();
     return {
       prompt:active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',correct,
-      observe(name:string,error:boolean,output:string,target='') {
-        if (!Object.hasOwn(rules,name)) return;
-        if (error && /限流|timeout|超时|ECONN|HTTP (429|5\d\d)|已中止/i.test(output)) {ignore=true;return;}
+      alternate:kind==='快速查询' && active.includes('web_search'),
+      stopEarlier:active.includes('repeat'),
+      round(){rounds++;},
+      first(){firstMs??=Date.now()-started;},
+      duplicate(){repeats++;failed.add('repeat');},
+      observe(name:string,error:boolean,output:string,target='',ms=0) {
+        const key=knownTools.has(name)?name:name.startsWith('mcp_')?'MCP':'未知';
+        const tool=tools[key]??={n:0,ms:0};tool.n++;tool.ms+=ms;
         calls++;cost+=output.length;
-        if (error){ failed.add(name as Rule);unresolved.add(name+target); }
-        else unresolved.delete(name+target);
+        const identity=key==='web_search'?'web_search':name+target;
+        if (error){
+          errors++;
+          if (/限流|timeout|超时|ECONN|HTTP (429|5\d\d)|已中止/i.test(output)) {ignore=true;return;}
+          if (/参数|未知工具/.test(output)) failed.add('arguments');
+          else if (Object.hasOwn(rules,key)) failed.add(key as Rule);
+          unresolved.add(identity);
+        } else unresolved.delete(identity);
       },
-      finish(stalled:boolean){
-        if (ignore || finished || !calls) return;
+      finish(stalled:boolean,reason:End=stalled?'停滞':'完成'){
+        if (finished || (!calls && !rounds)) return;
         finished=true;
+        const elapsed=Date.now()-started;
+        if (reason==='完成' && unresolved.size) reason='未确认';
+        if (reason==='上限'||reason==='停滞') failed.add('repeat');
+        if (rounds>=5 && elapsed>=15000) failed.add('latency');
         try {
           let candidate:Rule|undefined;
           db.transaction!(()=>{
+            db.run('INSERT INTO li_task_metrics(owner,kind,version,at,outcome,rounds,calls,errors,repeats,first_ms,ms,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+              userId,kind,initial.version,new Date().toISOString(),reason,rounds,calls,errors,repeats,firstMs,elapsed,JSON.stringify(tools));
+            db.run('DELETE FROM li_task_metrics WHERE owner=? AND id <= (SELECT id FROM li_task_metrics WHERE owner=? ORDER BY id DESC LIMIT 1 OFFSET 100)',userId,userId);
+            if (!calls || correction(request) || ['中止','追加','超时','异常'].includes(reason) || (ignore && reason!=='上限' && reason!=='停滞')) return;
             const s=read(kind);
             if (initial.version!==s.version) return;
             if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='li_skill_trials'") &&
                 db.get('SELECT 1 FROM li_skill_trials WHERE owner=? AND kind=? AND kept=0',userId,kind)) return;
-            const success=!stalled && !unresolved.size;
-            const m=s.recent;
-            m.n++;m.ok+=Number(success);m.calls+=calls;m.ms+=Date.now()-started;m.cost+=cost;
+            const success=!stalled && reason==='完成';
+            const m=s.recent={...empty(),...s.recent};
+            s.baseline={...empty(),...s.baseline};
+            m.n++;m.ok+=Number(success);m.calls+=calls;m.ms+=elapsed;m.cost+=cost;m.errors+=errors;m.repeats+=repeats;
             s.streak=success?0:s.streak+1;
             for (const k of failed) s.misses[k]=(s.misses[k]||0)+1;
             if (s.current.length && s.streak>=2) rollback(s,'连续两次未通过，恢复前一版');
             else if (m.n>=3 && s.phase==='trial') {
               if (better(m,s.baseline)) {
                 candidate=s.current.at(-1);
-                s.phase='kept';s.reason='同类任务通过率提高，或持平且开销降低';s.misses={};s.version++;
+                s.phase='kept';s.reason='同类任务通过率提高，或持平且错误、重复或开销减少';s.misses={};s.version++;
               } else rollback(s,'三个可比样本没有改善，撤回试用');
             } else if (m.n>=3) {
               const next=(Object.keys(rules) as Rule[]).filter(k=>!s.current.includes(k) && k!==s.rejected && (s.misses[k]||0)>=2)
                 .sort((a,b)=>s.misses[b]!-s.misses[a]!)[0];
               if (next && rules[next].length<=100 && (next!=='run_command'||ctx.userRole==='superadmin')) {
                 s.backup=s.current;s.current=[...s.current.slice(-1),next];s.version++;s.phase='trial';
-                s.reason=`${next} 在 ${s.misses[next]} 次同类任务发生错误，试用一项修正`;s.streak=0;
+                s.reason=`${next} 在 ${s.misses[next]} 次同类任务出现低效或错误，试用一项修正`;s.streak=0;
                 s.baseline=m;s.recent=empty();s.misses={};
               } else if (m.n>=12) {s.recent=empty();s.misses={};s.rejected=undefined;}
             }

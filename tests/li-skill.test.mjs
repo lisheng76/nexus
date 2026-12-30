@@ -91,6 +91,37 @@ test('trial skill improves after three observations then rolls back on two failu
   sample(true);sample(true);assert.match(row().content,/first/);assert.equal(readFileSync(mirror,'utf8'),row().content);
 });
 
+test('RSI records exhausted loops, latency and tool outcomes, without arguments, results or shared activity',async t=>{
+  const {ctx,db}=fixture(t);let n=0;
+  t.mock.method(globalThis,'fetch',async(_,init)=>{
+    const {tools}=JSON.parse(init.body);
+    const message=tools?{tool_calls:[{function:{name:'write_file',arguments:JSON.stringify({path:'private-path'+n++,content:'private-output'})}}]}:{content:'incomplete'};
+    return Response.json({choices:[{message}]});
+  });
+  const run=ctx=>runAgenticLoop({ctx,maxIterations:4,history:[],prompt:'修改',baseUrl:'https://example.invalid',model:'mock',apiKey:'',systemPrompt:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+  await run(ctx);await run({...ctx,shared:true,userId:undefined,db:undefined});
+  const rows=db.all('SELECT * FROM li_task_metrics');assert.equal(rows.length,1);
+  const m=rows[0];assert.equal(m.outcome,'上限');assert.equal(m.rounds,4);assert.equal(m.calls,3);
+  assert.equal(JSON.parse(m.tools).write_file.n,3);assert.ok(m.ms>=m.first_ms && m.first_ms!==null);
+  assert.doesNotMatch(JSON.stringify(rows),/private-path|private-output/);
+  assert.equal(JSON.parse(db.get('SELECT state FROM li_personal_policy').state).recent.ok,0);
+  assert.match(readFileSync(join(ctx.memoryRoot,'li-rsi.md'),'utf8'),/上限/);
+});
+
+test('search source trial requires comparable success and rolls back after regression',t=>{
+  const {ctx,db}=fixture(t);
+  const open=()=>personalPolicy(ctx,'搜索航天新闻');
+  function observe(error){const p=open();p.round();p.observe('web_search',error,'private','query',20);p.finish(error);}
+  observe(true);observe(true);observe(false);assert.equal(open().alternate,true);
+  const canceled=open();canceled.observe('web_search',true,'failed');canceled.finish(true,'中止');
+  const state=()=>JSON.parse(db.get('SELECT state FROM li_personal_policy').state);
+  assert.equal(state().recent.n,0);
+  observe(false);observe(false);observe(false);assert.equal(state().phase,'kept');
+  observe(true);observe(true);assert.equal(open().alternate,false);
+  for(let i=0;i<101;i++){const p=open();p.round();p.finish(true,'追加');}
+  assert.equal(db.all('SELECT * FROM li_task_metrics').length,100);
+});
+
 test('personal policies collect, trial, promote, correct and never learn raw text across accounts',t=>{
   const {ctx,db}=fixture(t);
   const run=(error)=>{const p=personalPolicy(ctx,'修改');p.observe('edit_file',error,'private input');p.finish(false);};

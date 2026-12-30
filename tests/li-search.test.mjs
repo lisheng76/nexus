@@ -27,6 +27,12 @@ test('coalesce simultaneous requests, isolate users, expire success and recover 
   clock=121001; assert.match(await ask(), /primary/); assert.equal(calls,2);
 });
 
+test('a stale hit can be retried via another source without reusing the first cached result',async()=>{
+  const lookup=createSearch([{name:'A',run:async()=> 'old'},{name:'B',run:async()=> 'new'}]);
+  assert.match(await lookup('same',5,'a'),/old/);
+  assert.match(await lookup('same',5,'a',true),/new/);
+});
+
 test('real tool switches on 429, skips cooled sources and rejects Exa quota text', async t => {
   let first=0, second=0, exa=0;
   t.mock.method(globalThis,'fetch',async url=>{

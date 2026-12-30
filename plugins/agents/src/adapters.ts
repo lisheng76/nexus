@@ -44,6 +44,7 @@ export class LiveInput {
 }
 
 export interface AgentRunInput {
+  triggerText?:string;
   live?:LiveInput;
   audience?: 'direct'|'group'|'peer';
   prompt: string;

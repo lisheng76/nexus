@@ -74,9 +74,9 @@ export function createSearch(sources: Source[], now = Date.now) {
   const cooldown = new Map<string, { until: number; reason: string }>();
   const cache = new Map<string, { expires: number; text: string }>();
   const pending = new Map<string, Promise<string>>();
-  async function lookup(query: string, count: number) {
+  async function lookup(query: string, count: number, alternate:boolean) {
     const failures: string[] = [];
-    for (const source of sources) {
+    for (const source of alternate ? [...sources.slice(1),...sources.slice(0,1)] : sources) {
       const backoff = cooldown.get(source.name);
       if (backoff && backoff.until > now()) {
         failures.push(`${source.name} ${backoff.reason}，${Math.ceil((backoff.until - now()) / 1000)} 秒后重试`);
@@ -97,16 +97,16 @@ export function createSearch(sources: Source[], now = Date.now) {
     }
     throw new Error(failures.join("；"));
   }
-  return async (raw: string, requested: number, user: string) => {
+  return async (raw: string, requested: number, user: string, alternate=false) => {
     const query = raw.trim();
     if (!query || query.length > 1500) throw new Error("请输入 1 至 1500 个字符的搜索词");
     const count = Math.max(1, Math.min(10, Math.floor(requested || 5)));
-    const key = JSON.stringify([user, query, count]);
+    const key = JSON.stringify([user, query, count,alternate]);
     const hit = cache.get(key);
     if (hit && hit.expires > now()) return hit.text;
     const running = pending.get(key);
     if (running) return running;
-    const job = lookup(query, count).then(text => {
+    const job = lookup(query, count,alternate).then(text => {
       if (cache.size >= 128) cache.delete(cache.keys().next().value!);
       cache.set(key, { text, expires: now() + 60_000 });
       return text;
