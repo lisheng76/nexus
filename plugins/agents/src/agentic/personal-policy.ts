@@ -82,7 +82,9 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       const trace:Trace|undefined=_trace;
       const detail=Object.entries(tools as Record<string,{n:number;ms:number}>).map(([name,v])=>`${name} ×${v.n} (${v.ms})`).join('，')+
         (trace?.sources.length?' · '+trace.sources.map(e=>`${e.source} ${{hit:'命中',weak:'不足',limited:'限流',offline:'异常',skipped:'冷却'}[e.status]} ${e.ms}ms`).join(' → '):'')+
-        (trace?.recommendations?.length?' · 建议 '+trace.recommendations.join('，'):'');
+        (trace?.recommendations?.length?' · 建议 '+trace.recommendations.join('，'):'')+
+        (trace?.delivery?` · 验收 ${trace.delivery.verified}/${trace.delivery.total}，恢复 ${trace.delivery.recovered} 项`:'')+
+        (trace?.partial?' · 部分成果':'');
       lines.push(`| ${r.at} | ${r.kind} | ${r.version} | ${r.outcome} | ${r.rounds} | ${r.calls} | ${r.errors} | ${r.repeats} | ${r.first_ms??'-'} | ${r.ms} | ${detail} |`);
     }
     const tmp=file+'.'+randomUUID();
@@ -131,12 +133,13 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       round(){rounds++;},
       first(){firstMs??=Date.now()-started;},
       duplicate(){repeats++;failed.add('repeat');},
-      observe(name:string,error:boolean,output:string,target='',ms=0) {
+      resolveStep(identity:string){unresolved.delete(identity);},
+      observe(name:string,error:boolean,output:string,target='',ms=0,stepId?:string) {
         const key=knownTools.has(name)?name:name.startsWith('mcp_')?'MCP':'未知';
         adaptive.observe(key,error,ms,rounds,output);
         const tool=tools[key]??={n:0,ms:0};tool.n++;tool.ms+=ms;
         calls++;cost+=output.length;
-        const identity=key==='web_search'?'web_search':name+target;
+        const identity=stepId??(key==='web_search'?'web_search':name+target);
         if (error){
           errors++;
           if (/限流|timeout|超时|ECONN|HTTP (429|5\d\d)|已中止/i.test(output)) {ignore=true;return;}

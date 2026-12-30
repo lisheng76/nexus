@@ -4,7 +4,7 @@ import {classify} from './tool-memory.js';
 // Records contain only tool identifiers normalized by personalPolicy and numeric outcomes.
 type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string};
 type Attempt=SearchTrace & {turn:number};
-export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];partial?:boolean;modelFirst?:boolean};
+export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];partial?:boolean;modelFirst?:boolean;delivery?:{total:number;verified:number;recovered:number}};
 type Sample={outcome:string;tools:string};
 type Score={n:number;ok:number;ms:number;streak:number;calls:number};
 function sample(table:Map<string,Score>,key:string,ok:boolean,ms:number,calls=1){
@@ -23,11 +23,14 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
   const modes=new Map<string,Score>();
   const paths=new Map<string,Map<string,Score>>();
   const pitfalls=new Map<string,number>();
+  const coverage:boolean[]=[];
   for(const row of rows.slice().reverse()){
     if(!['完成','未确认','停滞','上限'].includes(row.outcome))continue;
     const trace:Trace|undefined=JSON.parse(row.tools)._trace;
     if(!trace)continue;
-    const done=row.outcome==='完成' && !trace.partial;
+    const covered=!trace.delivery || trace.delivery.verified===trace.delivery.total;
+    const done=row.outcome==='完成' && !trace.partial && covered;
+    if(trace.delivery && trace.delivery.total>1)coverage.push(covered);
     // Compare only runs with the same observed prefix. Concurrent calls form one unordered batch.
     const batches=new Map<number,string[]>();
     for(const step of trace.steps){
@@ -63,7 +66,7 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
       voted.add(key);
       pitfalls.set(key,(pitfalls.get(key)||0)+1);
       const next=trace.steps.find(e=>e.round>step.round);
-      if(!next || batches.get(next.round)?.length!==1 || !allowed.has(next.tool))continue;
+      if(!next || batches.get(step.round)?.length!==1 || batches.get(next.round)?.length!==1 || !allowed.has(next.tool))continue;
       if(!recovery.has(key))recovery.set(key,new Map());
       sample(recovery.get(key)!,next.tool,done&&!next.failed,next.ms);
     }
@@ -79,8 +82,11 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
     const next=options && best(options)[0];
     return `${key} 在 ${n} 个任务出现`+(next?`，之后使用 ${next} 的任务有 ${options!.get(next)!.ok}/${options!.get(next)!.n} 完成`:'，暂无稳定恢复方法');
   });
+  const recent=coverage.slice(-5);
+  const earlyReview=recent.length>=3 && recent.filter(ok=>!ok).length>recent.length/2 && !recent.slice(-2).every(Boolean);
+  if(earlyReview)lessons.unshift(`近期 ${recent.length} 次多项交付中 ${recent.filter(ok=>!ok).length} 次有缺项。优先检查缺项，避免反复处理已有结果。`);
   return {
-    trace,order,preferModel,lessons,
+    trace,order,preferModel,lessons,earlyReview,
     continuation(){
       if(!trace.steps.length || trace.steps.some(s=>s.failed))return '';
       const rounds=[...new Set(trace.steps.map(s=>s.round))];

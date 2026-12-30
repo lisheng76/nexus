@@ -67,7 +67,7 @@ test('place lookup retries weak evidence with a new query before summarizing, ne
     return {text:`搜索来源：test\nTitle: 鸭绿江断桥门票\nURL: https://example.org/ticket\n${body}`,isError:false};
   });
   const prompt='鸭绿江断桥门票多少钱';
-  assert.equal((await run({prompt})).text,'成人票30元');assert.notEqual(queries[0],queries[1]);
+  assert.match((await run({prompt})).text,/成人票30元[\s\S]*example.org\/ticket/);assert.notEqual(queries[0],queries[1]);
   assert.deepEqual(events.map(e=>e[3]),[true,false]);valid=false;
   assert.match((await run({prompt})).text,/未能核实/);assert.equal(answers,1);assert.equal(queries.length,4);
 });
@@ -111,6 +111,29 @@ test('a premature summary is withheld until every declared deliverable has tool 
 test('unresolved checklist preserves partial results, flags missing work and avoids replay',async t=>{
   const {run,events}=await fixture(t,({messages})=>messages.length===2?message('',tool('write_file',{path:'a',content:'A',taskItems:['文件一','文件二'],taskItem:1})):message('第一项有结果'));
   const r=await run({prompt:'创建两个文件'});assert.equal(events.length,1);assert.match(r.text,/第一项有结果/);assert.match(r.text,/尚未核实[\s\S]*文件二/);
+});
+
+test('review recovers only literal evidence across search rounds and never streams model picks',async t=>{
+  let n=0,shown='';
+  const {run}=await fixture(t,({tools,messages})=>{
+    if(tools)return message('',tool('web_search',{query:'航天'+n}));
+    assert.match(messages.at(-1).content,/首颗卫星已入轨/);
+    return message(JSON.stringify([{id:1,quote:'首颗卫星已入轨'},{id:2,quote:'编造的发射日期'}]));
+  });
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({isError:true,text:`[未核实线索]\nTitle: 航天进展\nURL: https://example.org/${++n}\nPublished: N/A\nHighlights:\n${n===1?'首颗卫星已入轨':'尚无其他数据'}`}));
+  const r=await run({prompt:'搜索航天新闻',onTextDelta:d=>shown+=d});
+  assert.equal(shown,r.text);assert.match(shown,/example.org\/1[\s\S]*首颗卫星已入轨/);assert.doesNotMatch(shown,/编造|quote/);
+});
+
+test('a stalled sequence can pivot and recover the missing item without repeating writes',async t=>{
+  let round=0;
+  const {run,events}=await fixture(t,({messages,tools})=>{
+    round++;
+    if(round<=3)return message('',tool('write_file',{path:'one',content:'A',taskItems:['first','second'],taskItem:1}));
+    if(round===4){assert.ok(tools);assert.match(messages[0].content,/还有 1 项/);return message('',tool('write_file',{path:'two',content:'B',taskItem:2}));}
+    return message('both delivered');
+  });
+  const r=await run({prompt:'写入两个文件',maxIterations:7});assert.equal(r.text,'both delivered');assert.equal(events.filter(e=>e[2].includes('已跳过')).length,2);
 });
 
 test('simple reads finish immediately, changed search keywords without new links do not extend the loop',async t=>{
@@ -264,6 +287,20 @@ test('save once, identify conflicts and reuse the verified correction',async()=>
   const rows=db.prepare('select id from memories').all();assert.equal(rows.length,1);
   await call('memory_update',{id:rows[0].id,content:'two'});
   assert.match((await call('memory_search',{query:'editor'})).text,/two/);db.close();
+});
+
+test('MCP receives only its arguments and an unknown outcome survives unrelated verified work',async t=>{
+  let round=0,submitted=0;
+  const pool=getMcpPool();
+  t.mock.method(pool,'listTools',async()=>[{name:'save',inputSchema:{type:'object',properties:{id:{type:'string'}}}}]);
+  t.mock.method(pool,'callTool',async(s,name,args)=>{submitted++;assert.deepEqual(args,{id:'a'});throw Error('timeout');});
+  const {run,workspace}=await fixture(t,()=>{
+    if(++round<=2)return message('',tool('mcp_demo_save',{taskItems:['远端保存','本地保存'],taskItem:1,id:'a'}));
+    if(round===3)return message('',tool('write_file',{path:'copy',content:'ok',taskItem:2}));
+    return message('已全部完成');
+  });
+  const r=await run({maxIterations:7,ctx:{workspace,userId:'a',db:{get:()=>({transport:'http',scope:'user',owner_user_id:'a'})},mcpServers:[{principal:'a',resource:'s1',name:'demo',transport:'http',revision:'v'}]}});
+  assert.equal(submitted,1);assert.match(r.text,/本地保存[\s\S]*尚未核实[\s\S]*远端保存/);assert.doesNotMatch(r.text,/已全部完成/);
 });
 
 test('private memory stays private for admin, grant types and MCP caches are independent, revocation stops calls',async t=>{

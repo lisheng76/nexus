@@ -23,6 +23,37 @@ function fixture(t) {
   return {ctx,db,row,start,mirror:join(root,'skills/user/skl_test/SKILL.md'),report:join(root,'li-skill-feedback.md')};
 }
 
+test('RSI responds to recurring delivery gaps and withdraws the extra review after consistent coverage',t=>{
+  const {ctx}=fixture(t);
+  const open=()=>personalPolicy(ctx,'修改文档');
+  const record=(verified)=>{const p=open();p.observe('write_file',false,'');p.adaptive.trace.delivery={total:2,verified,recovered:0};p.finish(verified<2,verified<2?'未确认':'完成');};
+  record(1);record(1);assert.equal(open().adaptive.earlyReview,false);
+  record(1);assert.equal(open().adaptive.earlyReview,true);
+  record(2);record(2);assert.equal(open().adaptive.earlyReview,false);
+});
+
+test('RSI credits a verified replacement on the same file and keeps separate incomplete work out of success',async t=>{
+  const {ctx,db}=fixture(t);
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async()=>{
+    const next=calls.shift();
+    const message=next?{tool_calls:[{function:{name:next[0],arguments:JSON.stringify(next[1])}}]}:{content:'已全部完成'};
+    return Response.json({choices:[{message}]});
+  });
+  for(const complete of [true,false]){
+    const path=complete?'private-a':'private-b';
+    calls.push(['edit_file',{path,oldString:'a',newString:'b',taskItems:['secret-a','secret-b'],taskItem:1}],
+      ['write_file',{path,content:'b',taskItem:1}]);
+    if(complete)calls.push(['write_file',{path:'other',content:'a',taskItem:2}]);
+    const r=await runAgenticLoop({ctx,history:[],prompt:'修改文档',baseUrl:'https://example.invalid',model:'mock',apiKey:'',systemPrompt:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+    const row=db.get('SELECT outcome,tools FROM li_task_metrics ORDER BY id DESC LIMIT 1');
+    assert.equal(row.outcome,complete?'完成':'未确认');assert.doesNotMatch(row.tools,/private-|secret-/);
+    const trace=JSON.parse(row.tools)._trace;
+    assert.deepEqual(trace.delivery,{total:2,verified:complete?2:1,recovered:1});assert.equal(trace.partial,!complete);
+    if(!complete){assert.match(r.text,/private-b[\s\S]*secret-b/);assert.doesNotMatch(r.text,/已全部完成/);}
+  }
+});
+
 test('actual loop runs a failing command, repairs its input, retests, revises and restores',async t=>{
   const {ctx,db,row,start,mirror,report}=fixture(t);
   const calls=[['skill_load',{name:'skl_test'}],['run_command',{command:'node check.js'}],

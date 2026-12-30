@@ -91,3 +91,20 @@ test('Exa stays first, unrelated hits trigger another source and weak results ne
   assert.deepEqual(calls,['Exa','A','Exa','B']);
   assert.match(await search('test',5,'a'),/购票指南/);
 });
+test('nearby listings match separate city and landmark fields without accepting hotels or other neighborhoods',()=>{
+  const goal='丹东和谐家园附近的餐馆推荐';
+  assert.equal(placeLookup(goal).query,goal);
+  const result=rankResults(goal,`搜索来源：360 搜索
+Title: 鑫兴隆台湾铁板自选快餐(和谐家园店)地址,周边酒店-丹东餐饮美食
+URL: https://example.org/food
+地址位于辽宁省丹东市振兴区春五路21-17
+Title: 尚客优酒店(丹东和谐家园店)
+URL: https://example.org/hotel
+地址：锦山大街355号，周边餐厅
+Title: 丹东餐厅(广场店)
+URL: https://example.org/other
+地址：丹东市锦山大街`);
+  assert.match(result,/example.org\/food/);assert.doesNotMatch(result,/hotel|other/);
+  assert.ok(rankResults('南京紫金家园附近的餐馆','搜索来源：Exa\nTitle: 示例小馆（紫金家园店）\nURL: https://example.org/a\n餐厅信息 地 址：南京市测试路1号'));
+  assert.equal(rankResults(goal,'搜索来源：Exa\nTitle: 其他餐馆(和谐家园店)\nURL: https://example.org/a\n地址：沈阳市测试街1号'),'');
+});
