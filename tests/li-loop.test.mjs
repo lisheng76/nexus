@@ -79,6 +79,40 @@ test('unsubstantiated ticket prices are replaced with retrieved evidence',async 
   assert.doesNotMatch(r.text,/130元/);assert.match(r.text,/¥ 30/);
 });
 
+test('weak search results reach the model for replanning even when Exa is rate limited',async t=>{
+  let n=0;
+  const {run,events}=await fixture(t,({tools,messages})=>{
+    if(messages.at(-1).content.includes('仅有子问题证据')){assert.ok(tools);return message('据资料建议游览当地古镇');}
+    assert.match(messages.at(-1).content,/古镇线索/);
+    return message('',tool('web_search',{query:'资中县 旅游 景点',evidenceGoal:'资中县旅游景点有哪些'}));
+  });
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(ctx,args)=>{
+    if(!n++)return {isError:true,text:'Exa 限流\n[未核实线索，仅用于调整查询]\nTitle: 古镇线索\nURL: https://example.org/a'};
+    assert.equal(ctx.searchGoal,'资中县旅游景点有哪些');
+    return {isError:false,text:'搜索来源：测试\nTitle: 资中县旅游景点\nURL: https://example.org/b\n资中县罗泉古镇'};
+  });
+  const r=await run({prompt:'资中县两日游怎么安排行程'});assert.equal(events.length,2);assert.match(r.text,/古镇/);assert.match(r.text,/尚未核实/);
+});
+
+test('a premature summary is withheld until every declared deliverable has tool evidence',async t=>{
+  let round=0,shown='';
+  const {run,workspace,events}=await fixture(t,({messages})=>{
+    round++;
+    if(round===1)return message('',tool('write_file',{taskItems:['first','second'],taskItem:1,path:'one',content:'A'}));
+    if(round===2)return message('premature');
+    if(round===3){assert.match(messages[0].content,/还有 1 项/);return message('',tool('write_file',{taskItem:2,path:'two',content:'B'}));}
+    return message('both delivered');
+  });
+  const r=await run({prompt:'写入两个文件',onTextDelta:d=>shown+=d});
+  assert.equal(r.text,'both delivered');assert.equal(r.text,shown);assert.equal(events.length,2);
+  assert.equal(await readFile(join(workspace,'two'),'utf8'),'B');
+});
+
+test('unresolved checklist preserves partial results, flags missing work and avoids replay',async t=>{
+  const {run,events}=await fixture(t,({messages})=>messages.length===2?message('',tool('write_file',{path:'a',content:'A',taskItems:['文件一','文件二'],taskItem:1})):message('第一项有结果'));
+  const r=await run({prompt:'创建两个文件'});assert.equal(events.length,1);assert.match(r.text,/第一项有结果/);assert.match(r.text,/尚未核实[\s\S]*文件二/);
+});
+
 test('simple reads finish immediately, changed search keywords without new links do not extend the loop',async t=>{
   let n=0;
   const {run,events,workspace}=await fixture(t,({tools})=>{

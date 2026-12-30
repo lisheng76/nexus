@@ -13,6 +13,7 @@ import { findSkill } from './skill-catalog.js';
 export interface AgenticContext {
   alternateSearch?:boolean;
   searchGoal?:string;
+  searchFeedback?:import('./web-search.js').SearchFeedback;
   /** session workspace root — sandbox for file/command tools unless unrestricted */
   workspace: string;
   userId?: string;
@@ -126,12 +127,15 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
   if (ctx.shared || (ctx.childMode ? ctx.childMode!=='run' : ctx.userRole!=='superadmin')) return err('当前任务未授权执行宿主命令');
   const trimmed = String(command || "").trim();
   if (!trimmed) throw new Error("command is required");
+  if (/(?:^|[;&|\n])\s*(?:del|erase|rm|move|mv|ren|rename|Remove-Item|Move-Item)\b[^;&|\n]*\.py\b/i.test(trimmed) && !/删除|移动|重命名|移除|delete|remove|rename|move/i.test(ctx.originalRequest||''))
+    return err('不能为修复导入冲突删除或移走已有模块，请隔离运行环境');
   for (const [re, label] of DANGEROUS_PATTERNS) {
     if (re.test(trimmed)) throw new Error(`危险命令被安全策略拒绝（${label}）`);
   }
   const isWin = process.platform === "win32";
   const shell = isWin ? "cmd.exe" : process.env.PREFIX?.startsWith('/data/data/com.termux/') ? join(process.env.PREFIX, 'bin/sh') : "/bin/sh";
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|lang|prefix|ld_library_path)$/i.test(k)));
+  env.PYTHONIOENCODING='utf-8';
   // cmd /s strips one outer quote pair. Let cmd handle inner quotes verbatim.
   const args = isWin ? ["/d", "/s", "/c", `"${trimmed}"`] : ["-c", trimmed];
   const cwd = ctx.unrestricted ? ctx.workspace : resolve(ctx.workspace);
@@ -404,10 +408,10 @@ export const BUILTIN_TOOLS: ToolDef[] = [
   {
     name: "web_search",
     description: "联网搜索，自动切换可用搜索源。返回标题、链接和摘要。适合查最新资讯、文档、事实核查。",
-    inputSchema: { type: "object", properties: { query: str("query", "搜索查询，自然语言"), numResults: { type: "number", description: "结果条数 1-10，默认 5" } }, required: ["query"] },
+    inputSchema: { type: "object", properties: { query: str("query", "搜索查询，自然语言"), evidenceGoal:str('evidenceGoal','首次检索失败后可指定支撑原任务的可核实子问题，保留原实体，不含私人信息'), numResults: { type: "number", description: "结果条数 1-10，默认 5" } }, required: ["query"] },
     exec: async (ctx, args) => {
       try {
-        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5, ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal));
+        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5, ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal,ctx.searchFeedback));
       } catch (e) { return err(`搜索失败：${String((e as Error)?.message || e)}`); }
     },
   },

@@ -25,7 +25,7 @@ const start = '<!-- li-tool-memory:v1 -->';
 const end = '<!-- /li-tool-memory -->';
 const day = 86400000;
 
-function classify(tool: string, error: string): Kind | undefined {
+export function classify(tool: string, error: string): Kind | undefined {
   if (/限流|rate.limit|timeout|超时|HTTP (429|5\d\d)|ECONN|fetch failed|已中止/i.test(error)) return;
   if (/未知工具/.test(error)) return '工具选择';
   if (/权限|沙箱|拒绝|只能修改|EACCES|EPERM|permission denied/i.test(error)) return '权限';

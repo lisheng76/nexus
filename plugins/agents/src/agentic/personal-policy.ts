@@ -1,8 +1,9 @@
 import type { AgenticContext } from './builtin-tools.js';
+import {adaptation,type Trace} from './adaptation.js';
 import { join } from 'node:path';
 import { lstatSync,readFileSync,writeFileSync,renameSync,rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { bulletinDate,quickLookup } from './lookup.js';
+import { bulletinDate,quickLookup,simpleRead } from './lookup.js';
 
 // Learn only from enumerated tool outcomes. Stored text and model output can
 // never introduce instructions, change permissions, or redefine evaluation.
@@ -22,7 +23,7 @@ type Rule=keyof typeof rules;
 type Metrics={n:number; ok:number; calls:number; ms:number; cost:number; errors:number; repeats:number};
 const empty=():Metrics=>({n:0,ok:0,calls:0,ms:0,cost:0,errors:0,repeats:0});
 type State={version:number; current:Rule[]; backup:Rule[]; phase:'collect'|'trial'|'kept'; baseline:Metrics;
-  recent:Metrics; misses:Partial<Record<Rule,number>>; streak:number; reason:string; rejected?:Rule};
+  recent:Metrics; misses:Partial<Record<Rule,number>>; streak:number; reason:string; rejected?:Rule;after?:number};
 const fresh=():State=>({version:0,current:[],backup:[],phase:'collect',baseline:empty(),recent:empty(),misses:{},streak:0,reason:'收集基线'});
 function better(a:Metrics,b:Metrics) {
   if (!a.ok) return false;
@@ -32,7 +33,7 @@ function better(a:Metrics,b:Metrics) {
   if (a.calls*b.n!==b.calls*a.n) return a.calls*b.n<b.calls*a.n;
   return a.ms*b.n<b.ms*a.n*0.9 && a.cost*b.n<=b.cost*a.n;
 }
-export const category=(q:string)=>bulletinDate(q)?'节目单':quickLookup(q)?'快速查询':/测试|调试|运行|命令|执行|test\b|run\b/i.test(q)?'执行':/编辑|修改|写入|生成|保存|创建|edit\b|write\b/i.test(q)?'编辑':/搜索|联网|查询资料|检索|新闻|search\b/i.test(q)?'检索':'读取';
+export const category=(q:string)=>bulletinDate(q)?'节目单':quickLookup(q)?'快速查询':/测试|调试|运行|命令|执行|test\b|run\b/i.test(q)?'执行':/编辑|修改|写入|生成|保存|创建|edit\b|write\b/i.test(q)?'编辑':/搜索|联网|查询资料|检索|新闻|search\b/i.test(q)?'检索':simpleRead(q.trim())||/读取|查看|read\b/i.test(q)?'读取':'综合';
 type End='完成'|'停滞'|'上限'|'未确认'|'异常'|'中止'|'追加'|'超时';
 const knownTools=new Set('cctv_bulletin read_file write_file edit_file list_dir grep run_command web_search memory_search memory_save memory_update skill_load skill_save skill_revise delegate'.split(' '));
 const correction=(q:string)=>/^(?:请)?(?:撤销上次优化|回退个人策略|上次改进有误|撤销个人优化|rollback policy)/i.test(q.trim());
@@ -66,16 +67,31 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         `基线 ${s.baseline.ok}/${s.baseline.n}，近期 ${s.recent.ok}/${s.recent.n}，连续失败 ${s.streak}。`,
         ...s.current.map(k=>`- ${rules[k]}`),`上个稳定版本的规则：${s.backup.join('、')||'默认'}`,'');
     }
-    lines.push('## 最近任务（执行循环）','','工具通过不代表答案已获用户确认。耗时为毫秒，工具时间为各调用累加，含并行重叠。','',
+    lines.push('## 近期经验与失误','');
+    for(const {kind:k} of db!.all<{kind:string}>('SELECT DISTINCT kind FROM li_task_metrics WHERE owner=?',userId)){
+      const a=historyFor(k,read(k));
+      for(const lesson of a.lessons)lines.push(`- ${k} · ${lesson}`);
+      if(a.order.length)lines.push(`- ${k} · Exa 不可用时优先尝试 ${a.order.join(' → ')}`);
+      if(a.preferModel)lines.push(`- ${k} · 补查更有效，下次由模型拟定首个查询词`);
+    }
+    lines.push('','## 最近任务（执行循环）','','工具通过不代表答案已获用户确认。耗时为毫秒，工具时间为各调用累加，含并行重叠。','',
       '| 时间 UTC | 类别 | 版本 | 状态 | 模型请求 | 工具尝试 | 错误 | 无进展 | 首次输出 | 总耗时 | 工具及耗时 |',
       '|---|---|---|---|---|---|---|---|---|---|---|');
     for (const r of db!.all<any>('SELECT * FROM li_task_metrics WHERE owner=? ORDER BY id DESC LIMIT 20',userId)) {
-      const detail=Object.entries(JSON.parse(r.tools) as Record<string,{n:number;ms:number}>).map(([name,v])=>`${name} ×${v.n} (${v.ms})`).join('，');
+      const {_trace,...tools}=JSON.parse(r.tools);
+      const trace:Trace|undefined=_trace;
+      const detail=Object.entries(tools as Record<string,{n:number;ms:number}>).map(([name,v])=>`${name} ×${v.n} (${v.ms})`).join('，')+
+        (trace?.sources.length?' · '+trace.sources.map(e=>`${e.source} ${{hit:'命中',weak:'不足',limited:'限流',offline:'异常',skipped:'冷却'}[e.status]} ${e.ms}ms`).join(' → '):'')+
+        (trace?.recommendations?.length?' · 建议 '+trace.recommendations.join('，'):'');
       lines.push(`| ${r.at} | ${r.kind} | ${r.version} | ${r.outcome} | ${r.rounds} | ${r.calls} | ${r.errors} | ${r.repeats} | ${r.first_ms??'-'} | ${r.ms} | ${detail} |`);
     }
     const tmp=file+'.'+randomUUID();
     try {writeFileSync(tmp,lines.join('\n'),{flag:'wx',mode:0o600});renameSync(tmp,file);} finally {rmSync(tmp,{force:true});}
   }
+  const allowed=new Set(knownTools);
+  if(ctx.userRole!=='superadmin')allowed.delete('run_command');
+  const historyFor=(k:string,s:State)=>adaptation(db.all<{tools:string;outcome:string}>('SELECT tools,outcome FROM li_task_metrics WHERE owner=? AND kind=? AND id>? ORDER BY id DESC LIMIT 30',userId,k,s.after||0),allowed);
+  const read=(k:string):State=>JSON.parse(db.get<{state:string}>('SELECT state FROM li_personal_policy WHERE owner=? AND kind=?',userId,k)?.state||'null') || fresh();
   try {
     db.run('CREATE TABLE IF NOT EXISTS li_personal_policy(owner TEXT,kind TEXT,state TEXT NOT NULL,PRIMARY KEY(owner,kind))');
     db.run(`CREATE TABLE IF NOT EXISTS li_task_metrics(id INTEGER PRIMARY KEY,owner TEXT,kind TEXT,version INTEGER,at TEXT,
@@ -83,7 +99,6 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     db.run('CREATE INDEX IF NOT EXISTS li_metrics_owner ON li_task_metrics(owner,id)');
     if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'")) db.run(`CREATE TRIGGER IF NOT EXISTS li_metrics_delete_user AFTER DELETE ON users BEGIN
       DELETE FROM li_task_metrics WHERE owner=OLD.id; DELETE FROM li_personal_policy WHERE owner=OLD.id; END`);
-    const read=(k:string):State=>JSON.parse(db.get<{state:string}>('SELECT state FROM li_personal_policy WHERE owner=? AND kind=?',userId,k)?.state||'null') || fresh();
     const save=(k:string,s:State)=>db.run('INSERT OR REPLACE INTO li_personal_policy VALUES(?,?,?)',userId,k,JSON.stringify(s));
     function rollback(s:State,reason:string){
       const rejected=s.current.at(-1);
@@ -92,13 +107,16 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     function correct(q:string){
       if (!correction(q)) return;
       try {
-        const target=['快速查询','节目单','检索','执行','编辑','读取'].find(k=>q.includes(k)) || kind;
+        const target=['快速查询','节目单','检索','执行','编辑','读取','综合'].find(k=>q.includes(k)) || kind;
         const s=read(target);
-        if (s.current.length) {rollback(s,'用户明确撤回');save(target,s);report();}
+        rollback(s,'用户明确撤回');
+        s.after=db!.get<{id:number}>('SELECT max(id) AS id FROM li_task_metrics WHERE owner=?',userId)?.id||0;
+        save(target,s);report();
       } catch { /* optional user report */ }
     }
     correct(request);
     const initial=read(kind);
+    const adaptive=historyFor(kind,initial);
     const active=initial.current.filter(k=>Object.hasOwn(rules,k) && (k!=='run_command'||ctx.userRole==='superadmin'));
     const failed=new Set<Rule>();
     let calls=0,cost=0,ignore=correction(request),finished=false;
@@ -106,7 +124,8 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     const tools:Record<string,{n:number;ms:number}>=Object.create(null);
     const unresolved=new Set<string>();
     return {
-      prompt:active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',correct,
+      adaptive,
+      prompt:[active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',adaptive.lessons.length?'[个人复盘，仅供参考，不自动重放] '+adaptive.lessons.join('；'):''].filter(Boolean).join('\n'),correct,
       alternate:kind==='快速查询' && active.includes('web_search'),
       stopEarlier:active.includes('repeat'),
       round(){rounds++;},
@@ -114,6 +133,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       duplicate(){repeats++;failed.add('repeat');},
       observe(name:string,error:boolean,output:string,target='',ms=0) {
         const key=knownTools.has(name)?name:name.startsWith('mcp_')?'MCP':'未知';
+        adaptive.observe(key,error,ms,rounds,output);
         const tool=tools[key]??={n:0,ms:0};tool.n++;tool.ms+=ms;
         calls++;cost+=output.length;
         const identity=key==='web_search'?'web_search':name+target;
@@ -136,7 +156,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
           let candidate:Rule|undefined;
           db.transaction!(()=>{
             db.run('INSERT INTO li_task_metrics(owner,kind,version,at,outcome,rounds,calls,errors,repeats,first_ms,ms,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-              userId,kind,initial.version,new Date().toISOString(),reason,rounds,calls,errors,repeats,firstMs,elapsed,JSON.stringify(tools));
+              userId,kind,initial.version,new Date().toISOString(),reason,rounds,calls,errors,repeats,firstMs,elapsed,JSON.stringify({...tools,_trace:adaptive.trace}));
             db.run('DELETE FROM li_task_metrics WHERE owner=? AND id <= (SELECT id FROM li_task_metrics WHERE owner=? ORDER BY id DESC LIMIT 1 OFFSET 100)',userId,userId);
             if (!calls || correction(request) || ['中止','追加','超时','异常'].includes(reason) || (ignore && reason!=='上限' && reason!=='停滞')) return;
             const s=read(kind);

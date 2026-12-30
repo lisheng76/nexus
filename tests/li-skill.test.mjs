@@ -108,6 +108,58 @@ test('RSI records exhausted loops, latency and tool outcomes, without arguments,
   assert.match(readFileSync(join(ctx.memoryRoot,'li-rsi.md'),'utf8'),/上限/);
 });
 
+test('RSI learns a recovery from independent completed tasks, isolates users and withdraws it on regression',t=>{
+  const {ctx,db}=fixture(t);
+  const open=()=>personalPolicy(ctx,'修改文档');
+  const attempt=(done)=>{
+    const p=open();p.round();p.observe('edit_file',true,'oldString 未找到 secret-data','opaque');
+    p.round();p.observe('read_file',false,'secret-data','opaque');
+    p.round();p.observe('edit_file',!done,'secret-data','opaque');p.finish(!done);
+  };
+  const hint=p=>p.adaptive.advice('edit_file','未找到');
+  attempt(true);attempt(true);assert.equal(hint(open()),'');attempt(true);
+  assert.match(hint(open()),/read_file/);
+  assert.equal(open().adaptive.advice('edit_file','权限被拒绝'),'');
+  assert.equal(hint(personalPolicy({...ctx,userId:'another'},'修改文档')),'');
+  assert.doesNotMatch(JSON.stringify(db.all('SELECT tools FROM li_task_metrics')),/opaque|secret-data/);
+  attempt(false);attempt(false);assert.equal(hint(open()),'');
+});
+
+test('RSI ranks completed paths after the same prefix and clears history on explicit rollback',t=>{
+  const {ctx}=fixture(t);
+  for(const next of ['grep','list_dir','grep','grep']){
+    const p=personalPolicy(ctx,'修改文档');p.round();p.observe('read_file',false,'');p.round();p.observe(next,false,'');p.finish(next==='list_dir');
+  }
+  const hint=()=>{const p=personalPolicy(ctx,'修改文档');p.round();p.observe('read_file',false,'');return p.adaptive.continuation();};
+  assert.match(hint(),/read_file → grep/);personalPolicy(ctx,'回退个人策略 编辑');assert.equal(hint(),'');
+});
+
+test('source outcomes survive 429, separate cooldown from failure and change the next real provider order',async t=>{
+  const {ctx}=fixture(t);
+  const {createSearch}=await import('../plugins/agents/src/agentic/web-search.ts');
+  let clock=0;const log=[];
+  const source=(name,value)=>({name,async run(){log.push(name);if(!value)throw Error('HTTP 429');return `Title: ${value}\nURL: https://example.org/article\n新闻报道`;}});
+  const search=createSearch([source('Exa'),source('360 搜索','体育'),source('必应','航天新闻')],()=>clock);
+  const goal='搜索航天新闻';
+  for(let i=0;i<3;i++){
+    const p=personalPolicy(ctx,goal);p.round();const result=await search('query'+i,5,'u',false,goal,p.adaptive.search(0));
+    assert.deepEqual(p.adaptive.trace.sources.map(s=>s.status),[i?'skipped':'limited','weak','hit']);
+    p.observe('web_search',false,result);p.finish(false);
+  }
+  clock=150000;log.length=0;const p=personalPolicy(ctx,goal);
+  await search('fresh',5,'u',false,goal,p.adaptive.search(0));assert.deepEqual(log,['Exa','必应']);
+  assert.match(readFileSync(join(ctx.memoryRoot,'li-rsi.md'),'utf8'),/限流.*不足.*命中/);
+});
+
+test('repeated weak results cause a model-led search trial, followed by rollback on regression',t=>{
+  const {ctx}=fixture(t);
+  const open=()=>personalPolicy(ctx,'搜索参考资料');
+  const miss=()=>{const p=open();p.adaptive.trace.modelFirst=p.adaptive.preferModel;
+    p.adaptive.search(0).record({source:'Exa',status:'weak',ms:1});p.observe('web_search',true,'无有效结果');p.finish(true);};
+  miss();miss();assert.equal(open().adaptive.preferModel,false);miss();assert.equal(open().adaptive.preferModel,true);
+  miss();miss();assert.equal(open().adaptive.preferModel,false);
+});
+
 test('search source trial requires comparable success and rolls back after regression',t=>{
   const {ctx,db}=fixture(t);
   const open=()=>personalPolicy(ctx,'搜索航天新闻');
