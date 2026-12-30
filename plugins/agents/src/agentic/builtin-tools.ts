@@ -61,7 +61,14 @@ const DANGEROUS_PATTERNS: Array<[RegExp, string]> = [
 function err(text: string): ToolExecResult { return { text, isError: true }; }
 function ok(text: string): ToolExecResult { return { text, isError: false } }
 
-export interface ToolExecResult { text: string; isError: boolean }
+export interface ToolExecResult { text: string; isError: boolean; partial?: boolean }
+
+async function saveVerified(path:string, content:string) {
+  const bytes=Buffer.from(content,'utf8');
+  if (bytes.toString('utf8')!==content) throw new Error('内容包含无效 Unicode，已取消写入');
+  await writeFile(path,bytes);
+  if (!(await readFile(path)).equals(bytes)) throw new Error('回读内容与写入内容不一致，请检查文件');
+}
 
 function resolveSafePath(ctx: AgenticContext, rawPath: unknown, mustExist = false): string | { error: string } {
   const rel = String(rawPath ?? "").trim();
@@ -154,7 +161,7 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
       if (error && (error as any).killed) final += `${final ? "\n\n" : ""}[命令超时被终止]`;
       else if (error && typeof (error as any).code === "number") final += `${final ? "\n\n" : ""}[退出码 ${(error as any).code}]`;
       if (!final.trim()) final = error ? `[命令失败] ${String((error as any)?.message || error)}` : "[命令完成，无输出]";
-      resolvePromise(error ? err(final) : ok(final));
+      resolvePromise(error ? err(final) : {...ok(final),partial:truncated});
     });
   });
 }
@@ -250,14 +257,20 @@ export const BUILTIN_TOOLS: ToolDef[] = [
       const abs = resolveSafePath(ctx, args?.path, true);
       if (typeof abs !== "string") return err(abs.error);
       try {
-        const raw = await readFile(abs, { encoding: 'utf8', signal: ctx.signal });
+        for (const n of [args.offset,args.limit]) if (n!==undefined && (!Number.isSafeInteger(n)||n<1)) return err('参数 offset 和 limit 必须是正整数');
+        const bytes = await readFile(abs, { signal: ctx.signal });
+        if (bytes.includes(0)) return err('文件可能是二进制或 UTF-16，不能作为 UTF-8 文本读取');
+        const raw = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
         const lines = raw.split(/\r?\n/);
         const offset = Math.max(1, Number(args?.offset) || 1);
         const limit = Math.min(Number(args?.limit) || 2000, 4000);
+        if (offset>lines.length) return err(`offset 超出文件范围，共 ${lines.length} 行`);
         const slice = lines.slice(offset - 1, offset - 1 + limit);
         const { text, truncated } = truncate(slice.join("\n"), READ_MAX_CHARS);
-        const note = truncated || offset + slice.length - 1 < lines.length ? `\n\n[共 ${lines.length} 行；已显示第 ${offset}~${offset + slice.length - 1} 行${truncated ? "，内容超长截断" : ""}，用 offset 继续读取]` : "";
-        return ok(text + note);
+        const last=offset+text.split('\n').length-1;
+        const partial=truncated || last<lines.length || offset>1;
+        const note=partial?`\n\n[部分内容，共 ${lines.length} 行，显示第 ${offset}~${last} 行${truncated?'，末行截断':''}${last<lines.length || truncated?`，用 offset=${truncated?last:last+1} 继续读取`:''}]`:'';
+        return {...ok(text+note),partial};
       } catch (e) { return err(`读取失败：${String((e as Error)?.message || e)}`); }
     },
   },
@@ -271,7 +284,8 @@ export const BUILTIN_TOOLS: ToolDef[] = [
       if (/[/\\]li-(tool-memory|skill-feedback|library|rsi)\.md$/i.test(abs)) return err('由系统维护的报告不可直接写入');
       try {
         await mkdir(dirname(abs), { recursive: true });
-        await writeFile(abs, String(args?.content ?? ""), "utf8");
+        if (typeof args.content!=='string') return err('参数 content 必须是字符串');
+        await saveVerified(abs,args.content);
         return ok(`已写入 ${String(args?.path)}（${String(args?.content ?? "").length} 字符）`);
       } catch (e) { return err(`写入失败：${String((e as Error)?.message || e)}`); }
     },
@@ -285,15 +299,19 @@ export const BUILTIN_TOOLS: ToolDef[] = [
       if (typeof abs !== "string") return err(abs.error);
       try {
         if (/[/\\]li-(tool-memory|skill-feedback|library|rsi)\.md$/i.test(abs)) return err('由系统维护的报告不可直接编辑');
-        const raw = await readFile(abs, "utf8");
+        if (typeof args.oldString!=='string'||typeof args.newString!=='string') return err('替换参数必须是字符串');
+        const bytes=await readFile(abs);
+        if (bytes.includes(0)) return err('无法安全编辑二进制或 UTF-16 文件');
+        const raw = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
         const oldStr = String(args?.oldString ?? "");
         const newStr = String(args?.newString ?? "");
         if (!oldStr) return err("oldString 不能为空");
         if (oldStr === newStr) return err("oldString 与 newString 相同");
         const count = raw.split(oldStr).length - 1;
+        if (count===1 && raw.indexOf(oldStr)!==raw.lastIndexOf(oldStr)) return err('oldString 存在重叠匹配，请加入更多上下文');
         if (count === 0) return err("oldString 在文件中未找到");
         if (count > 1) return err(`oldString 出现了 ${count} 次，请加入更多上下文使其唯一`);
-        await writeFile(abs, raw.replace(oldStr, () => newStr), "utf8");
+        await saveVerified(abs,raw.replace(oldStr, () => newStr));
         return ok(`已修改 ${String(args?.path)}`);
       } catch (e) { return err(`编辑失败：${String((e as Error)?.message || e)}`); }
     },
@@ -301,18 +319,23 @@ export const BUILTIN_TOOLS: ToolDef[] = [
   {
     name: "list_dir",
     description: "列出目录内容（名称 + 类型 + 大小），默认列出工作区根目录。",
-    inputSchema: { type: "object", properties: { path: str("path", "目录路径，默认为工作区根目录") } },
+    inputSchema: { type: "object", properties: { path: str("path", "目录路径，默认为工作区根目录"), offset:{type:'integer',description:'从第几项开始，默认 1，每页 500 项'} } },
     exec: async (ctx, args) => {
       const abs = resolveSafePath(ctx, args?.path || ".", true);
       if (typeof abs !== "string") return err(abs.error);
       try {
-        const entries = readdirSync(abs, { withFileTypes: true }).slice(0, 500);
+        const all = readdirSync(abs, { withFileTypes: true }).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+        const offset=args?.offset??1;
+        if (!Number.isSafeInteger(offset)||offset<1||offset>Math.max(1,all.length)) return err(`offset 超出目录范围，共 ${all.length} 项`);
+        const entries=all.slice(offset-1,offset+499);
         const lines = entries.map((e) => {
           let size = "";
           try { if (e.isFile()) size = ` ${statSync(join(abs, e.name)).size}B`; } catch { /* ignore */ }
           return `${e.isDirectory() ? "[dir] " : e.isFile() ? "[file]" : "[othr]"} ${e.name}${size}`;
         });
-        return ok(lines.join("\n") || "（空目录）");
+        const next=offset+entries.length, partial=offset>1 || next<=all.length;
+        if (partial) lines.push(`[部分目录，共 ${all.length} 项，显示 ${offset}~${next-1}${next<=all.length?`，下页 offset=${next}`:''}]`);
+        return {...ok(lines.join("\n") || "（空目录）"),partial};
       } catch (e) { return err(`列目录失败：${String((e as Error)?.message || e)}`); }
     },
   },
@@ -328,25 +351,30 @@ export const BUILTIN_TOOLS: ToolDef[] = [
       const exts = String(args?.include || "").split(",").map((s) => s.trim()).filter(Boolean);
       const skipDirs = new Set(["node_modules", ".git", "dist", ".next", "__pycache__", ".venv", "venv", ".nexus-tool-output"]);
       const hits: string[] = [];
+      let skipped=0;
       const scanFile = (full: string, display: string) => {
         try {
           const st = statSync(full);
-          if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
+          if (!st.isFile() || st.size > 2 * 1024 * 1024) {skipped++;return;}
           const lines = readFileSync(full, "utf8").split(/\r?\n/);
           for (let i = 0; i < lines.length && hits.length < 80; i++) {
-            if (re.test(lines[i])) hits.push(`${display}:${i + 1}: ${lines[i].slice(0, 200)}`);
+            const match=re.exec(lines[i]);
+            if (match) {
+              const start=Math.max(0,match.index-60);
+              hits.push(`${display}:${i+1}: ${start?'…':''}${lines[i].slice(start,start+200)}${lines[i].length>start+200?'…':''}`);
+            }
           }
-        } catch { /* binary or unreadable */ }
+        } catch { skipped++; }
       };
       const walk = (dir: string, depth: number) => {
-        if (depth > 8 || hits.length >= 80) return;
+        if (depth > 8 || hits.length >= 80) {skipped++;return;}
         let entries: any[] = [];
-        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { skipped++;return; }
         for (const ent of entries) {
           if (hits.length >= 80) break;
           const full = join(dir, ent.name);
           if (ent.isDirectory()) {
-            if (!skipDirs.has(ent.name)) walk(full, depth + 1);
+            if (!skipDirs.has(ent.name)) walk(full, depth + 1); else skipped++;
           } else if (ent.isFile()) {
             if (exts.length && !exts.some((x) => ent.name.endsWith(x))) continue;
             scanFile(full, `${full.slice(abs.length + 1) || ent.name}`);
@@ -356,8 +384,10 @@ export const BUILTIN_TOOLS: ToolDef[] = [
       try {
         if (statSync(abs).isFile()) scanFile(abs, String(args?.path || abs).split(/[\\/]/).pop() || abs);
         else walk(abs, 0);
-      } catch { /* not accessible */ }
-      return ok(hits.length ? hits.join("\n") : "（无匹配）");
+      } catch { return err('无法访问搜索目标'); }
+      const partial=skipped>0 || hits.length>=80;
+      const note=partial?`\n[搜索范围有限，跳过 ${skipped} 个文件或目录${hits.length>=80?'，达到 80 条上限':''}，不能据此断言已查全]`:'';
+      return {...ok((hits.join('\n')||'（已搜索范围内无匹配）')+note),partial};
     },
   },
   {
@@ -503,7 +533,8 @@ export async function execMcpTool(binding: McpToolBinding, args: Record<string, 
     if (!row || (row.scope==='user' ? row.owner_user_id!==ctx.userId && row.granted!==1 : row.granted===0)
       || (row.transport!=='http' && (ctx.userRole!=='superadmin' || (row.scope!=='system' && row.owner_user_id!==ctx.userId)))) return err('MCP 已变更或授权已撤销');
     const text = await getMcpPool().callTool(binding.server, binding.toolName, args, 120000);
-    return ok(text || "（无输出）");
+    if (!text.trim()) return {...ok('MCP 未返回内容，无法确认实际效果，请核对状态，勿重复提交'),partial:true};
+    return {...ok(text),partial:text.endsWith('[结构化输出已截断]')};
   } catch (e) {
     return err(`MCP 调用失败：${String((e as Error)?.message || e)}`);
   }

@@ -172,10 +172,22 @@ export function mcpResultText(result: any): string {
       if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
       else if (block.type === "resource" && block.resource?.text) parts.push(String(block.resource.text));
     }
-    if (parts.length) return parts.join("\n");
+    if (parts.join('').trim()) return parts.join("\n");
+    if (!content.length && result.structuredContent==null) return '';
   }
-  if (typeof result.structuredContent !== "undefined") return JSON.stringify(result.structuredContent).slice(0, 8000);
-  return JSON.stringify(result).slice(0, 8000);
+  const text=JSON.stringify(result.structuredContent ?? result);
+  return text.length>8000 ? text.slice(0,8000)+'\n[结构化输出已截断]' : text;
+}
+
+function checkedResult(response:any) {
+  if (response?.error) throw new Error(String(response.error.message || 'MCP call failed'));
+  const result=response?.result;
+  if (!result || (!Array.isArray(result.content) && result.structuredContent==null && typeof result!=='string'))
+    throw new Error('MCP 未返回有效工具结果，操作状态未知，请先核实，勿重复提交');
+  const data=result.structuredContent;
+  if (result.isError || data?.success===false || data?.ok===false)
+    throw new Error(data?.message || mcpResultText(result) || 'MCP tool failed');
+  return mcpResultText(result);
 }
 
 export interface McpServerSpec {
@@ -269,15 +281,11 @@ export class McpPool {
   async callTool(spec: McpServerSpec, toolName: string, args: Record<string, unknown>, timeoutMs = 60000): Promise<string> {
     if (spec.transport === "http") {
       const out = await this.httpRpc(spec, 3, "tools/call", { name: toolName, arguments: args }, timeoutMs);
-      if (out?.error) throw new Error(String(out.error.message || "MCP call failed"));
-      if (out?.result?.isError) throw new Error(mcpResultText(out.result) || "MCP tool failed");
-      return mcpResultText(out?.result);
+      return checkedResult(out);
     }
     const session = await this.ensureStdio(spec);
     const result = await this.stdioRpc(spec, session, "tools/call", { name: toolName, arguments: args }, timeoutMs);
-    if (result?.error) throw new Error(String(result.error.message || "MCP call failed"));
-    if (result?.result?.isError) throw new Error(mcpResultText(result.result) || "MCP tool failed");
-    return mcpResultText(result?.result);
+    return checkedResult(result);
   }
 
   private key(spec: McpServerSpec): string {

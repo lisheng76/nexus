@@ -265,16 +265,25 @@ export function buildAgentSystemPrompt(workspace: string, unrestricted: boolean)
   ].join("\n");
 }
 
+function literalText(raw:string) {
+  const fence='`'.repeat((raw.match(/`+/g)||[]).reduce((n,s)=>Math.max(n,s.length+1),3));
+  return `${fence}text\n${raw}\n${fence}`;
+}
+
+function prices(text:string) {
+  return [...text.matchAll(/[¥￥]\s*(\d+(?:\.\d+)?)|(?<![\d.])(\d+(?:\.\d+)?)\s*元/g)].map(m=>Number(m[1]??m[2]));
+}
+
 export async function runAgenticLoop(opts: AgenticLoopOptions): Promise<AgenticLoopResult> {
   const deadline = opts.timeoutMs && opts.timeoutMs > 0 ? AbortSignal.timeout(Math.min(2147483647, Math.ceil(opts.timeoutMs))) : undefined;
   const signal = deadline && opts.signal ? AbortSignal.any([deadline, opts.signal]) : deadline || opts.signal;
   const ctx:AgenticContext = { ...opts.ctx, signal };
   const policy=personalPolicy(ctx,ctx.originalRequest ?? opts.prompt);
-  const state={steered:false,stalled:false,limit:false};
+  const state={steered:false,stalled:false,limit:false,uncertain:new Map<string,string>()};
   try {
     const result = await runLoop({ ...opts, signal, ctx,onTextDelta(delta){policy?.first();opts.onTextDelta(delta);} },policy,state);
     const reason=result.stopReason==='aborted'?'中止':state.steered?'追加':state.limit?'上限':state.stalled?'停滞':
-      result.stopReason==='error'?(/超时/.test(result.error||'')?'超时':'异常'):'完成';
+      result.stopReason==='error'?(/超时/.test(result.error||'')?'超时':'异常'):state.uncertain.size?'未确认':'完成';
     policy?.finish(reason!=='完成',reason);
     ctx.learning?.finish(reason==='完成' && !signal?.aborted);
     return result;
@@ -308,7 +317,7 @@ async function taskDirectory(root: string, files: string[]) {
   }
 }
 
-async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof personalPolicy>,state:{steered:boolean;stalled:boolean;limit:boolean}): Promise<AgenticLoopResult> {
+async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof personalPolicy>,state:{steered:boolean;stalled:boolean;limit:boolean;uncertain:Map<string,string>}): Promise<AgenticLoopResult> {
   const url = chatUrl(opts.baseUrl);
   const maxIterations = Math.max(4, opts.maxIterations || 40);
   const compressChars = Math.max(10000, opts.compressChars || 60000);
@@ -361,6 +370,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   if (opts.systemPrompt) systemParts.push(opts.systemPrompt);
   systemParts.push('验收条件已满足就立即给出一次最终答复，不重复检查、复述或调用工具。收到补充时保留已完成的结果，优先遵循最新要求。');
   if (policy?.prompt) systemParts.push(policy.prompt);
+  systemParts.push('逐项区分工具执行与实际效果。仅有退出码、预览或部分搜索结果时说明范围，不能据此断言验证通过或全部查完。外部操作状态未知时先只读核对，不重新提交。');
   if (!canRun && child!=='run') systemParts.push('当前不能执行宿主命令。可以写代码和检查文件，说明未运行的测试。');
   if (opts.ctx.shared) systemParts.push('共享场景只可使用本次明确分享的材料，不读取或保存任何人的个人记忆、技能、MCP 和私有配置。');
   if (lessons?.prompt) systemParts.push(lessons.prompt);
@@ -432,6 +442,8 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   let iteration = 0;
   let consecutiveErrors = 0;
   const repeated = new Map<string, number>();
+  const unknownMcp=new Set<string>();
+  const failedSteps=new Set<string>();
   const successful=new Map<string,string>();
   const seenEvidence=new Set<string>();
   let searches=0, searchRounds=0, dryCommands=0, noSearch=false;
@@ -503,10 +515,14 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     const requestTimeout = AbortSignal.timeout(300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
     const planned=quick && place && searches<2 && !finishOnly;
-    if (!planned) policy?.round();
-    const outcome:CompletionOutcome = planned ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
+    const directRead=readTarget && !finishOnly;
+    const guarded=quick || state.uncertain.size>0;
+    if (!planned && !directRead) policy?.round();
+    const outcome:CompletionOutcome = directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
+      id:'direct_read',name:readTarget!,argsText:JSON.stringify({path:readTarget==='list_dir'?'.':request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]})
+    }]} : planned ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:`lookup_${searches+1}`,name:'web_search',argsText:JSON.stringify({query:searches?place.retry:place.query,numResults:5})
-    }]} : await streamCompletion(url, opts.apiKey, body, signal, opts.onTextDelta, opts.onThinkingDelta);
+    }]} : await streamCompletion(url, opts.apiKey, body, signal, guarded?()=>{}:opts.onTextDelta, opts.onThinkingDelta);
     if (live?.pending && !opts.signal?.aborted) { iteration--; continue; }
     if (requestTimeout.aborted && !opts.signal?.aborted) return { ...result, stopReason: 'error', error: '模型请求超时' };
 
@@ -537,7 +553,31 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       continue;
     }
     consecutiveErrors = 0;
-    if (!outcome.toolCalls.length) result.text=outcome.content;
+    if (!outcome.toolCalls.length && quick && !satisfied && !finishOnly && searches<2) {
+      // A model may answer from memory despite a request for a fresh lookup.
+      outcome.toolCalls.push({id:`required_${iteration}`,name:'web_search',argsText:JSON.stringify({query:request,numResults:5})});
+      outcome.content='';
+    }
+    if (!outcome.toolCalls.length) {
+      result.text=outcome.content;
+      if (quick && !satisfied) {
+        state.uncertain.set('web_search','web_search');result.text='没有取得可核实的搜索结果。';
+      } else if (quick && satisfied) {
+        const sources=new Set([...fallback.matchAll(/^URL:\s*(https?:\/\/\S+)/gm)].map(m=>m[1]));
+        const links=result.text.match(/https?:\/\/[^\s<>）。，；】)\]]+/g) || [];
+        const amounts=prices(fallback);
+        if (links.some(link=>!sources.has(link)) || (place && prices(result.text).some(n=>!amounts.includes(n)))) {
+          result.text='回复中的链接或金额未能与检索记录对应。以下是实际检索到的资料。\n\n'+literalText(fallback);
+          state.uncertain.set('citation','web_search');
+        }
+      } else if (state.uncertain.size) {
+        const names=[...new Set(state.uncertain.values())].join('、');
+        const warning=`以下工具有失败或未确认的结果，请查看调用记录：${names}。`;
+        result.text=failedSteps.size && (!successful.size || /已(?:经)?(?:全部|成功)?(?:完成|写入|保存|修改|执行|提交|发送|删除|通过)|全部通过|\b(?:done|successfully|completed)\b/i.test(result.text)) && !/失败|未能|无法|未完成|未确认|未通过|部分|跳过|未执行|failed|could not/i.test(result.text)
+          ? warning : warning+'\n\n'+result.text;
+      }
+      if (guarded) opts.onTextDelta(result.text);
+    }
     result.thinking += outcome.thinking;
 
     // Append the assistant message with tool calls for the next round.
@@ -590,6 +630,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       opts.onToolStart(callId, call.name, args);
       let outputText = "";
       let isError = false;
+      let partial=false;
       let executed = false;
       const builtin = builtins.find((t) => t.name === call.name);
       const fingerprint = compressKey(JSON.stringify([call.name, invalid ? call.argsText : Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]));
@@ -600,6 +641,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       const duplicate=!exception && successful.get(fingerprint)===version && !['skill_load','memory_search'].includes(call.name);
       const blocked = !exception && (repeated.get(fingerprint) || 0) >= 2;
       try {
+        if (unknownMcp.has(fingerprint)) throw new Error('前次 MCP 调用效果未确认，已禁止重复提交，请先只读核对');
         if (duplicate) {
           policy?.duplicate();
           const text='相同操作已成功，已跳过。请使用前次结果，已满足要求就立即答复。';
@@ -626,6 +668,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           const r = await builtin.exec(quick ? {...opts.ctx,alternateSearch:alternate,searchGoal:request} : opts.ctx, args);
           outputText = r.text;
           isError = r.isError;
+          partial=!!r.partial;
           if (quick && !isError) {
             const ranked=rankResults(request,outputText);
             satisfied=!!ranked;
@@ -633,11 +676,13 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
             fallback=ranked || '没有找到能确认所查主题与日期的可靠来源。';
             isError=!satisfied;
           }
-          if (readTarget && !isError && !/截断|下页|用 offset 继续读取/.test(outputText)) {satisfied=true;fallback=outputText;}
+          if (readTarget) fallback=outputText;
         } else {
           const binding = mcpBindings.find((b) => b.def.name === call.name);
           if (binding) {
             const r = await execMcpTool(binding, args,opts.ctx);
+            if (r.partial || r.isError && /操作状态未知|超时|timeout|ECONN|socket hang up/i.test(r.text)) unknownMcp.add(fingerprint);
+            partial=!!r.partial;
             outputText = r.text;
             isError = r.isError;
           } else {
@@ -651,6 +696,10 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       }
       if (!blocked) {
         const target = call.name === 'run_command' ? args.command : args.path ?? args.id;
+        const identity=call.name==='web_search'?'web_search':call.name+':'+(typeof target==='string'?compressKey(target):fingerprint);
+        if (isError || unknownMcp.has(fingerprint)) failedSteps.add(identity); else failedSteps.delete(identity);
+        if (isError || partial || (!readTarget && outputText.length>32000)) state.uncertain.set(identity,call.name);
+        else state.uncertain.delete(identity);
         policy?.observe(call.name,isError,outputText,typeof target==='string'?compressKey(target):fingerprint,Date.now()-started);
         if (!isError) {
           if (readOnly.has(call.name) || call.name==='run_command') {
@@ -705,6 +754,12 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if (quick && onlySearch) searches++;
     const threshold=policy?.stopEarlier && onlySearch && !steered && seenEvidence.size && successful.size ? 1 : 2;
     if (opts.signal?.aborted) return interrupted();
+    if (readTarget && !live?.pending) {
+      live?.close();
+      const raw=fallback || (state.uncertain.size?'未能读取指定目标。':'（空文件）');
+      result.text=literalText(raw);
+      opts.onTextDelta(result.text);return result;
+    }
     if (quick && !satisfied && searches>=2 && !live?.pending) {
       state.stalled=true;live?.close();
       result.text='这次搜索未能核实所需信息。'+(place?`已尝试“${place.query}”和“${place.retry}”。`:'');

@@ -72,6 +72,13 @@ test('place lookup retries weak evidence with a new query before summarizing, ne
   assert.match((await run({prompt})).text,/未能核实/);assert.equal(answers,1);assert.equal(queries.length,4);
 });
 
+test('unsubstantiated ticket prices are replaced with retrieved evidence',async t=>{
+  const {run}=await fixture(t,()=>message('成人票130元'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({text:'搜索来源：测试\nTitle: 鸭绿江断桥门票\nURL: https://example.org/ticket\n成人票 ¥ 30',isError:false}));
+  const r=await run({prompt:'鸭绿江断桥门票多少钱'});
+  assert.doesNotMatch(r.text,/130元/);assert.match(r.text,/¥ 30/);
+});
+
 test('simple reads finish immediately, changed search keywords without new links do not extend the loop',async t=>{
   let n=0;
   const {run,events,workspace}=await fixture(t,({tools})=>{
@@ -81,8 +88,49 @@ test('simple reads finish immediately, changed search keywords without new links
   });
   t.mock.method(BUILTIN_TOOLS.find(v=>v.name==='web_search'),'exec',async()=>({isError:false,text:`Title: ${n}\nURL: https://example.org/shared`}));
   await writeFile(join(workspace,'a.txt'),'test');
-  assert.equal((await run({prompt:'读取 a.txt'})).text,'answer');assert.equal(events.length,1);
+  assert.equal((await run({prompt:'读取 a.txt'})).text,'```text\ntest\n```');assert.equal(events.length,1);
   assert.equal((await run({prompt:'对比不同来源'})).text,'answer');assert.equal(n,3);
+});
+
+test('unconfirmed writes cannot stream a success claim, verified corrections clear the warning',async t=>{
+  let fix=false,shown='';
+  const {run,workspace}=await fixture(t,({messages})=>{
+    if(messages.length===2)return message('',tool('write_file',{path:'a'}));
+    if(fix && messages.length===4)return message('',tool('write_file',{path:'a',content:'修改后'}));
+    return message('已写入');
+  });
+  const r=await run({onTextDelta:d=>shown+=d});assert.equal(shown,r.text);assert.doesNotMatch(shown,/已写入/);assert.match(shown,/未确认/);
+  fix=true;assert.equal((await run()).text,'已写入');assert.equal(await readFile(join(workspace,'a'),'utf8'),'修改后');
+});
+
+test('simple reads preserve fenced text and report incomplete coverage and unsafe edits',async t=>{
+  const {workspace,run}=await fixture(t,()=>assert.fail('no inference'));
+  const call=(name,args)=>BUILTIN_TOOLS.find(b=>b.name===name).exec({workspace},args);
+  await writeFile(join(workspace,'a.txt'),'```\n'+('line\n'.repeat(2100)));
+  assert.match((await run({prompt:'读取 a.txt'})).text,/^````text[\s\S]*部分内容.*offset=2001/);
+  assert.ok((await call('read_file',{path:'a.txt',offset:9999})).isError);
+  await writeFile(join(workspace,'b.txt'),'aaa');assert.ok((await call('edit_file',{path:'b.txt',oldString:'aa',newString:'x'})).isError);
+  await writeFile(join(workspace,'b.txt'),Buffer.from([255,65]));assert.ok((await call('edit_file',{path:'b.txt',oldString:'A',newString:'B'})).isError);
+  assert.deepEqual(await readFile(join(workspace,'b.txt')),Buffer.from([255,65]));
+  for(let i=0;i<500;i+=25)await Promise.all(Array.from({length:25},(_,j)=>writeFile(join(workspace,`entry-${i+j}`),'')));
+  assert.match((await call('list_dir',{})).text,/下页 offset=501/);
+  assert.match((await call('list_dir',{offset:501})).text,/501~502/);
+});
+
+test('MCP checks structured failures, absent responses and structured-only data',async t=>{
+  const pool=getMcpPool();let result;
+  t.mock.method(pool,'httpRpc',async()=>({result}));
+  const call=()=>pool.callTool({transport:'http'},'test',{});
+  await assert.rejects(call(),/状态未知/);
+  result={content:[{type:'text',text:'ok'}],structuredContent:{success:false,message:'rejected'}};await assert.rejects(call(),/rejected/);
+  result={content:[],structuredContent:{count:3}};assert.equal(await call(),'{"count":3}');
+});
+
+test('quick search cannot skip retrieval or stream an invented source',async t=>{
+  const {run,events}=await fixture(t,()=>message('参考 https://invented.example/news'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({text:'搜索来源：测试\nTitle: 航天新闻\nURL: https://example.org/source\n航天新闻 火箭发射',isError:false}));
+  let shown='';const r=await run({prompt:'搜索航天新闻',onTextDelta:d=>shown+=d});
+  assert.equal(events.length,1);assert.equal(shown,r.text);assert.doesNotMatch(shown,/invented/);assert.match(shown,/example.org/);
 });
 
 test('two workers overlap, edit copies, run real code and preserve parent and result order',async t=>{
