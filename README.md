@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.9.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.0-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -330,6 +330,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.10.0 — 2026-12-30
+
+- [li agent](docs/li-agent.md) 支持运行中补充要求、交付清单与收尾复核。个人 RSI 根据同类任务的失败、恢复和耗时记录调整建议，可在 `li-rsi.md` 查看。
+- 搜索优先使用免密钥的 Exa MCP，证据不足时可换源和重新规划。加强文件写入校验、MCP 授权复核及群聊工作区隔离。
 
 ### v1.9.0 — 2026-12-30
 

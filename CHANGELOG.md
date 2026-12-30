@@ -2,6 +2,22 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.10.0] - 2026-12-30
+
+### Added
+- Live follow-ups for active li tasks, draft resets, and a completion review for declared deliverables.
+- Per-user RSI reports, tool recovery suggestions, search provider statistics, and trials with rollback for personal policies and skills.
+
+### Changed
+- Search tries anonymous Exa MCP first. The built-in tool no longer reads `NEXUS_EXA_API_KEY` or `EXA_API_KEY`. Fallback providers can supply leads for replanning.
+- Simple file reads and dated CCTV bulletin lookups can return directly. Writes and edits verify saved bytes. Partial results and unresolved operations are flagged.
+
+### Fixed
+- Reduce repeated actions after stalled calls. Recheck MCP grants and isolate group, channel and federated activity from personal resources.
+
+### Upgrade
+- Back up the existing data directory and secret, install with the frozen lockfile, rebuild the web client and restart each gateway. Personal statistics initialize on use.
+
 ## [1.9.0] - 2026-12-30
 
 ### Added
@@ -957,6 +973,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.10.0]: https://github.com/lisheng76/nexus/releases/tag/v1.10.0
 [1.9.0]: https://github.com/lisheng76/nexus/releases/tag/v1.9.0
 [1.8.3]: https://github.com/lisheng76/nexus/releases/tag/v1.8.3
 [1.8.2]: https://github.com/lisheng76/nexus/releases/tag/v1.8.2
