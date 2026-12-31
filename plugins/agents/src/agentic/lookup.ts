@@ -1,4 +1,43 @@
 import {roomRates,tripFacts,weekendDates} from './search-answer.js';
+
+export function venuePair(q:string){
+  const pair=q.match(/^([\u4e00-\u9fff]{2,12}?(夜市|早市|集市|美食街|商业街|博物馆|公园|景区|动物园|游乐园|图书馆|酒店))\s*(?:和|与|、|还是|vs)\s*([\u4e00-\u9fff]{2,12}?\2)\s*(?:哪个|哪家|哪个更|哪一个)(?:更)?(?:值得去|值得逛|好玩|好吃|好|值得住|推荐)[？?。]?$/i);
+  if(!pair||pair[1]===pair[3]||/附近|今天|周末|哪个|这些|那个/.test(pair[1]+pair[3]))return;
+  const focus=/市$|街$/.test(pair[2])?'美食 特色':pair[2]==='酒店'?'住宿 评价':'特色 游玩';
+  const names=[pair[1],pair[3]];
+  const matches=(row:string,i:number)=>{
+    const name=names[i],text=row.replace(/^URL:.*$/gm,'').replace(/[ \t]/g,'');
+    return text.includes(name)||(name.length>=6&&text.includes(name.slice(0,2))&&text.includes(name.slice(2)));
+  };
+  return {query:names.join(' ')+' '+focus,parts:names.map(name=>name+' '+focus),matches};
+}
+
+// Keep a named venue intact. A district or a similarly named market alone
+// cannot establish the venue's address or operating hours.
+export function venueLookup(raw:string){
+  const q=raw.replace(/^(?:请问|帮我查一下|查一下|请帮我查一下)/,'').trim();
+  const m=q.match(/^([\u4e00-\u9fff]{2,16}?(?:夜市|早市|集市|市场|公园|广场|博物馆|图书馆|美术馆|动物园|景区|游乐园|商业街|美食街|购物中心|体育馆|展览馆|水族馆|科技馆|植物园))(?:的)?(?:具体)?(地址|位置|在哪里|在哪儿?|在什么位置|营业时间|开放时间|几点开门|几点关门|几点收摊|几点到几点|停车方便吗|好停车吗|人均(?:消费)?(?:大概|一般)?多少钱)(?:是|在)?(?:哪儿?|哪里|什么地方|什么位置|几点到几点|几点|多少)?[？?。]?$/);
+  if(!m||/附近|周边|怎么|哪家|最近|今天|明天|从|还是|以及|和.{2,}市|这些|这个|那个/.test(m[1]))return;
+  const topic=m[1],hours=/营业|开放|几点/.test(m[2]);
+  const subject=topic.length>=6?topic.slice(2):topic;
+  const parking=m[2].includes('停车'),cost=m[2].includes('人均');
+  const query=topic+' '+(parking?'停车 停车场':cost?'人均消费':hours?'营业时间':'地址');
+  const retry=(topic.length>=6?subject+' '+topic.slice(0,2):topic)+' '+(parking?'停车位':cost?'人均 多少钱':hours?(/[早夜集]市$/.test(topic)?'几点收摊':'几点开门 关门'):'在哪里');
+  return {topic,query,retry,hours,match(row:string){
+    const text=row.replace(/^URL:.*$/gm,'').replace(/[ \t]/g,'');
+    if(!text.includes(topic)&&!(topic.length>=6&&text.includes(topic.slice(0,2))&&text.includes(subject)))return false;
+    const body=text.replace(/^(?:Title|Author|Published):.*$/gm,'');
+    if(parking)return /停车场|停车位|车位|停车(?:难|方便|不便|免费|收费|紧张)|好停车/.test(body);
+    if(cost){
+      if(/(?:夜市|早市|集市|商业街|美食街|市场)(?:店|分店)|推荐菜|店铺图片|店铺地址|本店人均/.test(text))return false;
+      return /(?:人均|每人|一个人)[^。；\n]{0,14}(?:[¥￥]\d+|\d+(?:\.\d+)?[元块])/.test(body);
+    }
+    if(!hours)return /(?:位于|地址[:：]|坐落|地处|迁移到|坐标)[^。\n]{1,40}(?:路|街|巷|号|区|镇|村|广场|交叉口)|[\u4e00-\u9fff]{2,8}(?:路|街|巷)\d+号/.test(body);
+    const title=text.split('\n')[0].replace(/^Title:/i,'');
+    if(/[夜早集]市$/.test(topic)&&/(?:夜市|早市|集市)[\u4e00-\u9fff]{2,}/.test(title)&&!/(?:夜市|早市|集市)(?:营业|开市|几点|开放|在哪里|地址|时间|位于|开到|收摊)/.test(title)&&!body.includes(subject+'位于'))return false;
+    return body.split(/[。；\n]/).some(s=>/(?:营业|开放|开门|关门|收摊|每日|每天|开市|闭市|时间)/.test(s)&&/(?:\d{1,2}[:：]\d{2}|\d{1,2}点|24小时|全天开放|全天营业|暂停开放)/.test(s)&&!/(?:摊位|本店|我家|小摊|档口)/.test(s));
+  }};
+}
 // Route only self-contained lookups. Research, local data and deliverables keep the full tool set.
 export function quickLookup(text:string) {
   const q=text.trim().replace(/比较好/g,'好').replace(/要不要(?=(?:买)?门票)/g,'需要');
@@ -7,7 +46,7 @@ export function quickLookup(text:string) {
   if (q.length>100 || /[\n;；]|文件|写入|保存|生成|制作|编写|开发|转发|发给|做成|下载|导出|上传|发送|报告|整理成|代码|脚本|执行|命令|运行|调试|部署|工作区|记忆|技能|笔记|本地|我的|之前|上面|附件|数据库|日志|工具|插件|配置|监控|持续|等待|轮询|多源|多个来源|多家|对比|比较|分析|深入|核实|核查|验证|交叉|逐条|不要|禁止|无需|别搜|朗读|改进|修复|排查|调用|订阅|翻译|表格|分别|然后|并且|MCP|report|file|script|compare|research|monitor|verify|pdf|excel|ppt|word/i.test(q)) return false;
   return /^(?:请|麻烦)?(?:帮我)?(?:搜索一下|搜一下|搜搜|搜索|联网查|网上查|上网搜|联网搜|搜一搜|web search|search the web)/i.test(q)
     || /(?:新闻|最新消息|要闻|快讯|天气|实时行情|最新进展|最新价格|latest news)(?:有哪些|是什么|怎么样|如何|情况|内容|吗)?[？?。！!]*$/i.test(q)
-    || !!freshQuery(q) || !!bulletinDate(q) || !!placeLookup(q);
+    || !!venueLookup(q) || !!venuePair(q) || !!freshQuery(q) || !!bulletinDate(q) || !!placeLookup(q);
 }
 
 // Keep a live quote or a recent trend tied to the requested entity and time.
@@ -52,6 +91,11 @@ function cityBefore(topic:string,text:string){
 // Carry a city only across a direct follow-up on a place named in the last
 // answer. The only additional query token comes from the user's own question.
 export function contextualLookup(q:string,history:{role:string;content:string}[]){
+  const venue=venueLookup(q);
+  if(venue){
+    const city=history.slice(-10).reverse().filter(m=>m.role==='user').map(m=>cityBefore(venue.topic,m.content)).find(Boolean);
+    if(city&&!q.includes(city))q=q.replace(venue.topic,city+venue.topic);
+  }
   const follow=q.match(/^(?:帮我|请|查一下|看看|查查)*([\u4e00-\u9fff]{2,10}?)(?:的)?(?:这[个]?|本|下个?)周末的?(?:价格|房价|多少钱)[？?。]?$/);
   if(follow&&!/酒店|民宿|宾馆/.test(follow[1])){
     const previous=history.slice(-4).reverse().find(m=>m.role==='user'&&m.content.includes(follow[1]));
@@ -103,6 +147,7 @@ export function placeLookup(q:string) {
   q=q.replace(/要不要(?=(?:买)?门票)/g,'需要');
   const except=q.match(/^(.{2,18}?)除了([^，,？?]{2,10}?)(?:以外|之外|外)?[，, ]*还(?:有|能吃)(?:什么|哪些).*?(?:好吃|美食|小吃)/);
   const list=q.match(/^([\u4e00-\u9fff]{2,10}?)(?:的)?([1-9]\d?)道(?:特色)?(?:名)?(?:小吃|美食|特色菜)(?:具体)?(?:有哪些|是什么|名单|清单)[？?。]?$/);
+  if(/(?:从|在|用|通过)(?:大众点评|携程|美团|知乎|小红书|百度地图|高德地图)(?:上)?(?:查|搜|找|看)/.test(q))return;
   const dishes=!/附近|周边|餐厅|饭店|餐馆|店铺|地址|哪里吃|哪家|去哪吃|店名|美食街/.test(q)&&(/小吃|美食|特色菜/.test(q)||!!except);
   const excluded=dishes?except?.[2]:undefined;
   const count=dishes&&list?Number(list[2]):0;
@@ -132,7 +177,7 @@ export function placeLookup(q:string) {
   const duration=name==='route'?q.match(/[一二两三四五六七八九十\d]+[天日]/)?.[0]:undefined;
   const short=target.replace(/^(?:辽宁|吉林|广东|浙江|江苏|四川|河南|河北|山东|湖南|湖北)省?(?=[\u4e00-\u9fff]{2})/,'');
   const locality=/^(?:新区|市区|城区|开发区|高新区|工业园区|自贸区|老城区|大学城|市中心)$/.test(short)?target:short;
-  const topic=name==='dishes'?locality.replace(/^(.{2,})[县市]$/,'$1'):locality.replace(/^(.{2})市(?=.{2,}温泉$)/,'$1');
+  const topic=name==='dishes'&&!/(?:夜市|早市|集市|市场|超市)$/.test(locality)?locality.replace(/^(.{2,})[县市]$/,'$1'):locality.replace(/^(.{2})市(?=.{2,}温泉$)/,'$1');
   const dayTrip=name==='route'&&/^(一|1)[日天]$/.test(duration||'')&&/^(?:一|1)[日天]游(?:的|行程|路线|怎么|如何|安排|比较好|好|推荐|计划|攻略|规划|[？?。])*$/.test(q.slice(q.indexOf(duration!)));
   const nearby=/附近|周边/.test(q) && (name==='food'||name==='hotel');
     const weekly=name==='weather'&&/这周|本周/.test(q);
@@ -142,7 +187,7 @@ export function placeLookup(q:string) {
   const bargain=name==='ticket' && /便宜|团购|折扣|优惠|哪里买|怎么买/.test(q);
   const focus=quality?'酒店 水质 温泉水 检测':room?'酒店 房价 每晚 预订价格':bargain?'门票 团购 优惠 价格':name==='hotel'?'酒店 宾馆 推荐':'';
   const nearbyQuery=nearby?nearbyKeywords(q,topic,name):'';
-  const query=count?`${topic} ${count}道特色名小吃 评选结果 公示名单`:nearby?nearbyQuery:focus?target+' '+focus:weekly?topic+' 本周天气预报 每日气温':name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
+  const query=count?`${topic} ${count}道特色名小吃 评选结果 公示名单`:name==='dishes'&&/(?:夜市|早市|集市|市场)$/.test(topic)?topic+' 美食':nearby?nearbyQuery:focus?target+' '+focus:weekly?topic+' 本周天气预报 每日气温':name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
   // Leave qualifiers such as exact dates, budgets, accessibility and multiple goals to the model.
   if ((!count&&/\d{2,}/.test(q))||(!dates&&/周末|下周/.test(q))||/未来|小时|预算|以内|以下|以上|无障碍|儿童|老人|免费|营业|开放时间|评分|亲子|自驾|高铁|宠物|停车|适合|酒店.*餐厅|景点.*美食|行程.*酒店|并|以及|同时/.test(q)) return;
     const retry=nearby?`${topic} 附近 ${name==='hotel'?'酒店 宾馆':'餐厅 饭店'} 推荐 地址`:topic+' '+({ticket:'门票 成人票 元',hotel:'酒店 地址 交通',dishes:'地方名吃 特色菜',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:weekly?'一周天气预报 最高 最低':(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温',bus:'交通 公交路线 下车'}[name]);
@@ -248,6 +293,8 @@ export function hasFacts(item:string,query=''){
 
 // A dated query needs dated evidence. Avoid matching a year buried in a URL or page footer.
 export function rankResults(request:string,output:string,now=Date.now(),review=false) {
+  const venue=venueLookup(request);
+  const pair=venuePair(request);
   const place=placeLookup(request);
   const fresh=freshQuery(request);
   const episode=bulletinDate(request,now);
@@ -268,8 +315,16 @@ export function rankResults(request:string,output:string,now=Date.now(),review=f
     const dated=explicit?.slice(1).map(s=>s.padStart(2,'0')).join('') || relative || (/刚刚|今天|今日/.test(text)?bulletinDate('今天新闻联播',now):/昨天|昨日/.test(text)?bulletinDate('昨天新闻联播',now):undefined);
     const timely=(!episode || title.includes('新闻联播')) && (!day || (day===dated && (!short || day.endsWith(short[1].padStart(2,'0')+short[2].padStart(2,'0')))));
     const score=terms.size?[...terms].filter(t=>text.includes(t)).length/terms.size:1;
-    return {item,score:fresh?Number(fresh.accepts(item,now)):review?Number(score>0 && (!place?.needsLocation||place.keepsLocation(text))):place?Number(place.match(item,now)):score,timely:timely&&hasFacts(item,request)};
+    const relevant=pair?Number(pair.matches(item,0)||pair.matches(item,1)):venue?Number(venue.match(item)):fresh?Number(fresh.accepts(item,now)):review?Number(score>0 && (!place?.needsLocation||place.keepsLocation(text))):place?Number(place.match(item,now)):score;
+    return {item,score:relevant,timely:timely&&hasFacts(item,request)};
   }).filter(r=>r.timely && r.score>=0.65 && /^URL: https?:\/\//m.test(r.item)).sort((a,b)=>b.score-a.score);
+  if(pair){
+    for(const i of [0,1]){
+      const index=ranked.findIndex(r=>pair.matches(r.item,i));
+      if(index<0)return '';
+      if(index>i)ranked.splice(i,0,...ranked.splice(index,1));
+    }
+  }
   return ranked.length ? [source,...ranked.map(r=>r.item.trim())].join('\n') : '';
 }
 

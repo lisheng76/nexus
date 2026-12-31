@@ -300,6 +300,22 @@ test('CCTV daily bulletin uses one dated authoritative request, no model or shel
   assert.equal(events.length,1);assert.equal(result.text.match(/政策发布/g).length,1);assert.doesNotMatch(result.text,/旧闻/);
 });
 
+test('explicit user depth overrides personal default but a model guess cannot override it',async t=>{
+  const args=[];
+  const {run}=await fixture(t,({messages})=>messages.some(m=>m.role==='tool')?message('done'):message('',tool('web_search',{query:'asyncio timeout',numResults:5})));
+  t.mock.method(BUILTIN_TOOLS.find(t=>t.name==='web_search'),'exec',async(_,a)=>{args.push(a);return {isError:false,text:'搜索来源：测试\nTitle: asyncio timeout\nURL: https://example.org/a\nThis is a Python reference.'};});
+  await run({prompt:'asyncio timeout'});await run({prompt:'asyncio timeout 返回 8 条'});
+  await run({prompt:'帮我从大众点评搜一下阜新美食排行榜'});
+  assert.deepEqual(args.map(a=>a.numResults),[20,8,20]);assert.equal(args[2].query,'阜新 美食 排行榜 site:dianping.com');
+});
+
+test('a single venue price question cannot keep searching or delegate after an evidence gap',async t=>{
+  const {run,events}=await fixture(t,({tools})=>tools?message('',tool('web_search',{query:'another query'})):message('未核实'));
+  t.mock.method(BUILTIN_TOOLS.find(t=>t.name==='web_search'),'exec',async()=>({isError:true,text:'无可靠人均资料'}));
+  await run({prompt:'红玛瑙夜市人均消费大概多少钱',history:[{role:'user',content:'阜新红玛瑙夜市有哪些必吃小吃'}]});
+  assert.deepEqual(events.map(e=>e[1]),['web_search']);
+});
+
 test('one search for repeated keywords in a batch, default count visible to model and tool',async t=>{
   let rounds=0;
   const {run,events}=await fixture(t,({messages})=>{

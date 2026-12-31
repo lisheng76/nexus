@@ -5,6 +5,34 @@ import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
 import { quickLookup,placeLookup,rankResults,contextualLookup } from '../plugins/agents/src/agentic/lookup.ts';
 
+test('Exa and the configured SearXNG run in order before learned fallbacks, with useful counts',async()=>{
+  const events=[],calls=[];
+  const search=createSearch([
+    {name:'fast',async run(){calls.push('fast');return 'too early';}},
+    {name:'local',kind:'searxng',async run(){calls.push('local');await new Promise(r=>setTimeout(r,460));return 'Title: asyncio timeout\nURL: https://example.org/a\nPython supports asyncio timeout in coroutines.\nTitle: Wrong\nURL: https://example.org/b\nA different unrelated subject.';}},
+    {name:'Exa',async run(){calls.push('Exa');throw Error('HTTP 429');}}
+  ]);
+  const out=await search('Python asyncio timeout',20,'u',true,'',{order:['fast'],weak:['local'],record:e=>events.push(e)});
+  assert.match(out,/搜索来源：local/);assert.deepEqual(calls,['Exa','local']);
+  assert.deepEqual(events.map(e=>[e.status,e.requested,e.candidates,e.accepted]),[['limited',20,undefined,undefined],['hit',20,2,1]]);
+});
+
+test('named venue context, comparisons and business hours require the right subject',()=>{
+  const q='阜新红玛瑙夜市营业时间是几点到几点';
+  const row=(title,body)=>`Title: ${title}\nURL: https://example.org/a\n${body}`;
+  const result=(goal,title,body)=>rankResults(goal,'source\n'+row(title,body));
+  assert.equal(contextualLookup('红玛瑙夜市营业时间是几点到几点',[{role:'user',content:'阜新红玛瑙夜市具体在什么位置'}]),q);
+  assert.equal(placeLookup('东风路夜市有什么必吃的小吃').topic,'东风路夜市');
+  assert.equal(result(q,'红玛瑙夜市烤面筋 - 抖音','阜新红玛瑙夜市烤面筋营业时间3点到10点半'), '');
+  assert.ok(result(q,'阜新红玛瑙夜市','夜市每日17:00至22:00营业。'));
+  assert.equal(result('阜新红玛瑙夜市具体在什么位置','阜新玛瑙批发市场','位于某区东风路西口。'),'');
+  assert.equal(result('阜新红玛瑙夜市人均消费大概多少钱','麻辣鸭脖（红玛瑙夜市店）','阜新人均消费12元。'),'');
+  assert.ok(result('阜新红玛瑙夜市人均消费大概多少钱','阜新红玛瑙夜市','逛夜市人均消费45元。'));
+  const pair='阜新红玛瑙夜市和东风路夜市哪个更值得去';
+  const a=result(pair,'阜新红玛瑙夜市','有多家特色小吃摊。');assert.equal(a,'');
+  assert.ok(rankResults(pair,'source\n'+row('阜新红玛瑙夜市','有多家特色小吃摊。')+'\n'+row('阜新东风路夜市','有冰汤圆和烤鱿鱼。')));
+});
+
 test('first search keeps explicit constraints even when the proposed keywords omit them',async()=>{
   const {prepareSearchQuery}=await import('../plugins/agents/src/agentic/web-search.ts');
   const q=prepareSearchQuery('请问 Python 3.12 超时？','搜索 site:docs.python.org Python 3.12 "asyncio.timeout" 2026');
@@ -161,6 +189,20 @@ test('SearXNG counts relevant rows, keeps query constraints and deduplicates acr
   const text=await src.run(q,5);
   assert.deepEqual(requests,[[q,'1'],[q,'2']]);
   assert.deepEqual(text.match(/^URL: .+$/gm),['URL: https://example.org/a','URL: https://example.org/e']);
+});
+
+test('productive SearXNG pages supply twenty results within a single search',async t=>{
+  const {createServer}=await import('node:http');
+  const {searxngSource}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const pages=[];
+  const server=createServer((req,res)=>{
+    const page=new URL(req.url,'http://localhost').searchParams.get('pageno');pages.push(page);
+    res.end(JSON.stringify({results:Array.from({length:8},(_,i)=>({title:'Python asyncio timeout',url:`http://127.0.0.1/${page}/${i}`,content:'Python asyncio timeout cancels the running task. '.repeat(5)}))}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
+  const search=createSearch([searxngSource(`http://127.0.0.1:${server.address().port}`)]);
+  const text=await search('Python asyncio timeout',20,'u');
+  assert.deepEqual(pages.sort(),['1','2','3']);assert.equal(new Set(text.match(/^URL: .+$/gm)).size,20);
 });
 
 test('irrelevant first page triggers a second page even when the raw result count is high',async t=>{

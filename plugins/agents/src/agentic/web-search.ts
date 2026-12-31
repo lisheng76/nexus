@@ -2,7 +2,7 @@ import { getMcpPool, mcpResultText, rawHttpGet } from "./mcp-client.js";
 import { DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS, defaultSearchSources, type SearchSourceConfig, type SearchSourceType } from "@nexus/contracts";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { hasFacts,placeLookup,rankResults } from './lookup.js';
+import { hasFacts,placeLookup,rankResults,venueLookup,venuePair } from './lookup.js';
 import {listedRows} from './search-recovery.js';
 import {datedRate,roomRates,tripFacts} from './search-answer.js';
 
@@ -40,6 +40,15 @@ export function normalizeSearchQuery(raw:string){
 }
 
 // A concise model query can lose explicit constraints from a single lookup.
+export function platformSearch(request:string){
+  if(/账号|密码|手机|邮箱|登录|下单|购买|预订|订票|发送|发给|然后|并且|分别|下载|导出|保存|写入|生成|文件|代码|分析|核查|对比|比较|\d{7,}/.test(request))return;
+  const match=request.match(/^(?:请|帮我|请帮我|麻烦帮我)?(?:从|在|用|通过)(大众点评|携程|美团|知乎|小红书|百度地图|高德地图)(?:上)?(?:搜索|查询|搜搜|查查|查|搜|找|看)(?:一下)?([^，。；\n？?]{2,48})[？?。]?$/);
+  if(!match)return;
+  const hosts:Record<string,string>={'大众点评':'dianping.com','携程':'ctrip.com','美团':'meituan.com','知乎':'zhihu.com','小红书':'xiaohongshu.com','百度地图':'map.baidu.com','高德地图':'amap.com'};
+  const site='site:'+hosts[match[1]];
+  return {site,query:match[2].replace(/(美食|餐厅|酒店)(排行榜|排名)/,' $1 $2').trim()+' '+site};
+}
+
 export function prepareSearchQuery(raw:string,goal=''){
   const query=normalizeSearchQuery(raw);
   if(!query||!goal||goal.length>300)return query;
@@ -82,7 +91,7 @@ function restrictResults(query:string,text:string){
   const versions=subject.toLowerCase().match(/\b(?:[a-z]+-)?\d+\.\d+(?:\.\d+)*\b/g)||[];
   const year=subject.match(/(?<!\d)20\d{2}(?!\d)/g)||[];
   const pricing=/\b(?:pricing|prices?)\b|多少钱|房价|票价|价格|人均/i.test(subject);
-  const hours=/\bopening hours\b|营业时间|几点(?:开门|关门|营业)/i.test(subject);
+  const hours=/\bopening hours\b|营业时间|开放时间|几点(?:开门|关门|营业|收摊)/i.test(subject);
   const comparison=/\b(?:comparison|compare|vs)\b|对比|测评/i.test(subject);
   return text.split(/\n(?=Title: )/).filter(row=>{
     const url=row.match(/^URL: (\S+)/m)?.[1];if(!url)return false;
@@ -345,7 +354,7 @@ export function searxngSource(base:string,name='SearXNG'):Source{
     const fetchQuery=async(q:string,page=1)=>{
       const url=base.replace(/\/+$/,'')+'/search?q='+encodeURIComponent(q)+'&format=json&language=zh-CN&safesearch=0&pageno='+page;
       // Self-hosted SearXNG is always contacted directly; never route it through a proxy.
-      const res=await rawHttpGet(url,{},page===2||q!==primary?1800:3500,'');
+      const res=await rawHttpGet(url,{},page>1||q!==primary?1800:3500,'');
       if(signal?.aborted)throw Error('aborted');
       if(res.status===429)throw new Throttled(res.headers['retry-after']||undefined);
       if(res.status<200||res.status>=300)throw Error(`HTTP ${res.status}`);
@@ -356,15 +365,26 @@ export function searxngSource(base:string,name='SearXNG'):Source{
     };
     const nearby=nearbyPlan(query);
     const primary=nearby?.query||normalizeSearchQuery(query);
+    const pair=venuePair(goal);
+    if(pair&&query===pair.query){
+      const results=await Promise.allSettled(pair.parts.map(q=>fetchQuery(q)));
+      const pages=results.flatMap(r=>r.status==='fulfilled'?[r.value]:[]);
+      if(!pages.length&&results[0].status==='rejected')throw results[0].reason;
+      return mergeSearxng(pages[0]||'',pages[1]||'');
+    }
     let text=await fetchQuery(primary);
     const target=goal|| (nearby?query:'');
     const hits=target?(rankResults(target,`source\n${text}`).match(/^Title: /gm)||[]).length:matchingRows(text,query).length;
     if(hits<count&&!signal?.aborted){
-      const fallback=hits<3?simplifySearchQuery(primary):primary;
-      try{
-        const extra=await fetchQuery(fallback,fallback===primary?2:1);
-        text=mergeSearxng(text,extra);
-      }catch(error){if(!text||signal?.aborted)throw error;}
+      const venue=venueLookup(goal);
+      const fallback=hits<3?(venue&&primary===venue.query?venue.retry:simplifySearchQuery(primary)):primary;
+      // A productive first page can justify two parallel pages. Keep weak
+      // queries to a single retry and preserve successes on partial failure.
+      const pages=hits>=4&&count>=20&&count-hits>=4?[2,3]:[fallback===primary?2:1];
+      const extra=await Promise.allSettled(pages.map(page=>fetchQuery(fallback,page)));
+      for(const result of extra)if(result.status==='fulfilled')text=mergeSearxng(text,result.value);
+      if(signal?.aborted)throw Error('aborted');
+      if(!text&&extra[0].status==='rejected')throw extra[0].reason;
     }
     return text;
   }};
@@ -420,7 +440,8 @@ function htmlSource(name: string, base: string, bing: boolean|'baidu'|'quark'|'s
 }
 
 const exa:Source = { name: "Exa", kind: "exa", async run(query, numResults) {
-    const url = "https://mcp.exa.ai/mcp";
+    const key=process.env.NEXUS_EXA_API_KEY?.trim()||process.env.EXA_API_KEY?.trim();
+    const url = "https://mcp.exa.ai/mcp"+(key?'?exaApiKey='+encodeURIComponent(key):'');
     const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url }, 3, "tools/call",
       { name: "web_search_exa", arguments: { query, numResults } }, 7000);
     const text = mcpResultText(response?.result).trim();
@@ -430,10 +451,10 @@ const exa:Source = { name: "Exa", kind: "exa", async run(query, numResults) {
     return text;
   } };
 
-export type SearchTrace={source:string;status:'hit'|'weak'|'limited'|'offline'|'skipped';ms:number;retryMs?:number};
+export type SearchTrace={source:string;status:'hit'|'weak'|'limited'|'offline'|'skipped';ms:number;retryMs?:number;requested?:number;candidates?:number;accepted?:number};
 export type SearchFeedback={order:string[];weak?:string[];probe?:string;record:(event:SearchTrace)=>void};
 export function createSearch(sources: Source[], now = Date.now) {
-  const primary=sources.find(s=>s.kind==='exa'||s.name==='Exa');
+  const primary=sources.find(s=>s.kind==='exa')||sources.find(s=>!s.kind&&s.name==='Exa');
   const backups=sources.filter(s=>s!==primary);
   const cooldown = new Map<string, { until: number; reason: string; streak:number; probing?:boolean }>();
   const inflight = new Map<string,number>();
@@ -453,7 +474,7 @@ export function createSearch(sources: Source[], now = Date.now) {
     const dynamic=timeSensitive(goal||query);
     const evidenceKey=place&&place.topic.length>=4&&!dynamic?user+'|'+place.topic:'';
     const checkEvidence=(source:string,text:string)=>{
-      const eligible=sources.some(s=>s.name===source&&s.kind==='searxng')?restrictResults(query,text):text;
+      const eligible=restrictResults(query,text);
       const result=rankResults(goal||query,`搜索来源：近期已验证资料（${source}）\n${eligible}`,now());
       if(!result)return '';
       const hasList=!requestedRows||result.split(/\n(?=Title: )/).some(page=>listedRows(page,requestedRows).length || /^Title: .*?(?:评选结果|公示|获评名单).*\nURL: https?:\/\/(?:www|m)\.sohu\.com\/a\//m.test(page));
@@ -491,6 +512,10 @@ export function createSearch(sources: Source[], now = Date.now) {
     const probe=order.findIndex(s=>s.name===feedback?.probe && s!==primary);
     const secondChoice=primary?2:1;
     if(probe>secondChoice)order.splice(secondChoice,0,...order.splice(probe,1));
+    // The first enabled self-hosted instance has a dedicated turn before the
+    // adaptive fallback race. Its display name and earlier votes do not matter.
+    const local=backups.find(s=>s.kind==='searxng');
+    if(local)order.splice(primary?1:0,0,...order.splice(order.indexOf(local),1));
     const cooling=(source:Source)=>{const b=cooldown.get(source.name);return !!b&&(b.until>now()||!!b.probing);};
     if(order.length && order.every(cooling)){
       const saved=recall();if(saved)return saved;
@@ -501,10 +526,11 @@ export function createSearch(sources: Source[], now = Date.now) {
     let cursor=0,winner='',winnerKind='',degraded=false;
     async function attempt(source:Source){
       const start=now();
-      const record=(status:SearchTrace['status'],retryMs?:number)=>feedback?.record({source:source.name,status,ms:now()-start,...(retryMs?{retryMs}:{})});
+      let candidates:number|undefined;
+      const record=(status:SearchTrace['status'],retryMs?:number,accepted=0)=>feedback?.record({source:source.name,status,ms:now()-start,requested:count,...(candidates===undefined?{}:{candidates,accepted}),...(retryMs?{retryMs}:{})});
       const backoff = cooldown.get(source.name);
       if (backoff && (backoff.until > now()||backoff.probing)) {
-        if(source.name==='Exa')degraded=true;
+        if(source===primary)degraded=true;
         record('skipped',Math.max(0,backoff.until-now()));
         failures.push(`${source.name} ${backoff.probing?'正在恢复检查':backoff.reason+'，'+Math.ceil((backoff.until-now())/1000)+' 秒后重试'}`);
         return;
@@ -516,8 +542,10 @@ export function createSearch(sources: Source[], now = Date.now) {
       active.set(source.name,start);
       try {
         const evidenceGoal=goal||(source.kind==='searxng'&&nearbyPlan(query)?query:'');
-        const text = await source.run(source.kind==='qunar'?sightQuery:query, count,controller.signal,evidenceGoal);
+        const raw = await source.run(source.kind==='qunar'?sightQuery:query, count,controller.signal,evidenceGoal);
         if(winner||controller.signal.aborted)return;
+        candidates=(raw.match(/^Title: /gm)||[]).length;
+        const text=candidates?restrictResults(query,raw):raw;
         if(cooldown.get(source.name)===backoff)cooldown.delete(source.name);
         if (!text.trim()) { record('weak');failures.push(`${source.name} 未返回有效结果`); return; }
         const usable=!goal && /^Title:/m.test(text)?text.split(/\n(?=Title: )/).filter(item=>/^URL: https?:\/\//m.test(item)&&hasFacts(item,query)).join('\n'):text;
@@ -549,18 +577,18 @@ export function createSearch(sources: Source[], now = Date.now) {
              (facts?.hours&&!facts.activities.length&&!facts.duration)){
             record('weak');partial.push(useful);return;
           }
-          record('hit');winnerKind=source.kind||'';winner=[useful,...partial.map(s=>s.slice(s.indexOf('Title: ')))].join('\n');controller.abort();return;
+          record('hit',undefined,Math.min(count,(useful.match(/^Title: /gm)||[]).length));winnerKind=source.kind||'';winner=[useful,...partial.map(s=>s.slice(s.indexOf('Title: ')))].join('\n');controller.abort();return;
         }
         // A result page about only the first word is common for multi-term queries.
         if(/^Title:/m.test(text)){
           const relevant=matchingRows(usable,query,source.kind==='searxng');
           if(!relevant.length){record('weak');failures.push(`${source.name} 仅匹配部分关键词`);return;}
-          record('hit');winnerKind=source.kind||'';winner=`搜索来源：${source.name}\n${relevant.slice(0,count).join('\n')}`;controller.abort();return;
+          record('hit',undefined,Math.min(count,relevant.length));winnerKind=source.kind||'';winner=`搜索来源：${source.name}\n${relevant.slice(0,count).join('\n')}`;controller.abort();return;
         }
         record('hit');winnerKind=source.kind||'';winner=result.slice(0,16000);controller.abort();return;
       } catch (error) {
         if(winner||controller.signal.aborted)return;
-        if(source.name==='Exa')degraded=true;
+        if(source===primary)degraded=true;
         const msg = String((error as Error)?.message || "");
         const limited = error instanceof Throttled || /HTTP 429\b|rate[ _-]?limit|too many requests|quota exceeded/i.test(msg);
         const reason = limited ? "限流" : /timeout|timed out/i.test(msg) ? "连接超时" : "暂时不可用";
@@ -579,6 +607,7 @@ export function createSearch(sources: Source[], now = Date.now) {
     // Only hedge slow fallbacks after Exa is unavailable. Fast, relevant hits
     // cost one request. Both workers must pass the same evidence checks.
     if(primary)await attempt(order[cursor++]);
+    if(!winner&&local)await attempt(order[cursor++]);
     if(!winner && cursor<order.length){
       let timer:ReturnType<typeof setTimeout>|undefined;
       const deadline=setTimeout(()=>{failures.push('备用搜索超时');recordTimeout();controller.abort();},6500);

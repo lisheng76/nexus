@@ -16,8 +16,8 @@ import {faultKey} from './experience.js';
 import {inferredOutputs} from './artifacts.js';
 import {beijingDay,checkSeries,hourlySeries,simpleHostRequest,requestedOutputs,sourceChecks} from './result-checks.js';
 import {adultTicket,datedRate,dayPlan,rateAnswer,roomRates,unsupportedFacts,weekendDates} from './search-answer.js';
-import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup, SearchReview,freshQuery,contextualLookup } from './lookup.js';
-import {searchCount,normalizeSearchQuery,prepareSearchQuery} from './web-search.js';
+import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup, SearchReview,freshQuery,contextualLookup,venueLookup,venuePair } from './lookup.js';
+import {searchCount,normalizeSearchQuery,prepareSearchQuery,platformSearch} from './web-search.js';
 import {articleRecovery,listReceipt,sparseList} from './search-recovery.js';
 import {runtimeRequest,shellAdvice} from './command-plan.js';
 import {onlineLearning} from './online-learning.js';
@@ -363,13 +363,21 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   }
   let quick=!offlineRequest(request) && !opts.ctx.childMode && !opts.images?.length && !requestedOutputs(request).length && quickLookup(request);
   const place=quick ? placeLookup(request) : undefined;
+  const venue=quick?venueLookup(request):undefined;
+  const pair=quick?venuePair(request):undefined;
+  const platform=!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length?platformSearch(request):undefined;
+  const simpleSearch=!!platform||!!venue||!!pair||(!quick&&!offlineRequest(request)&&request.length<90&&
+    /哪里|位置|地址|哪个|哪家|几点|营业|值得|特色|小吃|停车|人均|消费|多少钱|票价|价格|门票|怎么去/.test(request)&&
+    !/分别|逐一|逐条|深入|研究|调研|规划|行程|报告|文件|代码|生成|写入|执行|命令|监控|多源|交叉|核实|核查|多个来源|工作区|表格|脚本|开发|安装|部署|分析|本地|我的|计算|预算|对比|比较|以及|然后|并且|\n/.test(request)&&
+    !requestedOutputs(request).length&&!opts.images?.length&&!opts.ctx.childMode);
+  let simpleCalls=0;
   const fresh=quick?freshQuery(request):undefined;
   const weekend=!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length&&/查|价格|多少钱|票价|房价|报价|天气|酒店|营业时间/.test(request)?weekendDates(request):undefined;
   const weekendEvidence:string[]=[];
   const searchEvidence:string[]=[];
   const factualLookup=!quick&&!offlineRequest(request)&&!opts.images?.length&&!requestedOutputs(request).length&&request.length<100&&/多少钱|房价|价格|票价|怎么过去|怎么从|怎么去|有什么好玩|门票|营业时间/.test(request)&&!/建议|安排|规划|估算|预算|假设|计算|代码|文件|脚本|执行|修改|生成|保存|写入/.test(request);
   const compactFirst=!!(place&&!place.dates&&policy?.adaptive.compactFirst(place.name));
-  const plannedQuery=(turn:number)=>place?(compactFirst===(turn===0)?place.retry:place.query):fresh?(turn?fresh.retry:fresh.query):normalizeSearchQuery(request)||request;
+  const plannedQuery=(turn:number)=>venue?(turn?venue.retry:venue.query):place?(compactFirst===(turn===0)?place.retry:place.query):fresh?(turn?fresh.retry:fresh.query):normalizeSearchQuery(request)||request;
   let readTarget=!opts.ctx.childMode && !opts.images?.length ? simpleRead(request) : undefined;
   const day=quick && bulletinDate(request);
   if (day && !live?.pending) {
@@ -672,7 +680,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
     const requestTimeout = AbortSignal.timeout(300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
-    const planned=quick && !finishOnly && (retryQuery || ((place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
+    const planned=!steered&&!finishOnly&&((platform&&!simpleCalls)||((venue||pair)&&!searches))||quick && !finishOnly && (retryQuery || ((place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
     const directRead=readTarget && !finishOnly;
     const guarded=quick || !!weekend || (factualLookup&&searchEvidence.length>0) || state.uncertain.size>0 || pendingItems().length>0 || series.length===1 || citations.pending;
@@ -680,7 +688,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     const outcome:CompletionOutcome = directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:'direct_read',name:readTarget!,argsText:JSON.stringify({path:readTarget==='list_dir'?'.':request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]})
     }]} : planned ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
-      id:`lookup_${searches+1}`,name:'web_search',argsText:JSON.stringify({query:retryQuery||plannedQuery(searches)})
+      id:`lookup_${searches+1}`,name:'web_search',argsText:JSON.stringify({query:retryQuery||platform?.query||pair?.query||plannedQuery(searches)})
     }]} : await streamCompletion(url, opts.apiKey, body, signal, guarded?()=>{}:opts.onTextDelta, opts.onThinkingDelta);
     retryQuery='';
     if (live?.pending && !opts.signal?.aborted) { iteration--; continue; }
@@ -855,7 +863,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         }
         return {...result,stopReason:'error',error:'模型未按要求总结已完成的步骤，已停止重复调用。'};
       }
-      if (quick || readTarget) {
+      if (quick || readTarget || (simpleSearch&&!steered&&outcome.toolCalls.every(c=>c.name==='web_search'))) {
         const search=outcome.toolCalls.find(c=>c.name===(readTarget || 'web_search'));
         outcome.toolCalls=search?[search]:outcome.toolCalls.slice(0,1);
       }
@@ -866,7 +874,10 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           const args=JSON.parse(call.argsText);
           if(typeof args.query!=='string'||!args.query.trim())return true;
           args.query=prepareSearchQuery(args.query,quick&&!steered&&!searches?request:'');
-          args.numResults=searchCount(opts.ctx,args.numResults);
+          if(platform&&!steered)args.query=args.query.replace(/\bsite:\S+/gi,'').trim()+' '+platform.site;
+          const intent=steered?String(messages.findLast(m=>m.role==='user')?.content||''):request;
+          const explicit=intent.match(/(?:返回|搜索|检索|搜|查找|给我|列出|取前)\s*(?:前|最多|至少)?\s*(\d{1,2})\s*条|(?:return|search for|find|top)\s+(\d{1,2})\s+(?:search )?results?\b/i);
+          args.numResults=searchCount(opts.ctx,Number(explicit?.[1]||explicit?.[2]));
           const key=JSON.stringify([args.query.trim().replace(/\s+/g,' ').toLowerCase(),args.evidenceGoal]);
           if(queries.has(key))return false;
           queries.add(key);
@@ -1068,7 +1079,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
               if(!receipt && (place.count || (sparse && !searches))){
                 satisfied=false;supporting.push(direct);
                 outputText+='\n[名单尚不完整] 只确认了部分资料。换用公示、评选结果或分类清单，核对每条名称，不能根据标题补全。';
-                if(!searches)retryQuery=place.count?plannedQuery(1):place.topic+' 特色名小吃 评选结果 公示名单';
+                if(!searches)retryQuery=place.count?plannedQuery(1):/(?:夜市|早市|集市|市场)$/.test(place.topic)?place.topic+' 必吃小吃 摊位':place.topic+' 特色名小吃 评选结果 公示名单';
               }
             }
           }
@@ -1289,6 +1300,10 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       if(review)messages[0].content+=`\n[进度复核] ${review}`;
     }
     if (quick && onlySearch) searches++;
+    if(simpleSearch&&!steered&&!live?.pending){
+      simpleCalls+=outcome.toolCalls.filter(c=>c.name==='web_search').length;
+      if(simpleCalls>=2||((platform||venue)&&simpleCalls))finishOnly=true;
+    }
     if(quick && place?.count && !receipt && searches>=2 && !live?.pending){
       if(searches===2 && !satisfied && nextSearchAt<=Date.now() && iteration+1<maxIterations){
         retryQuery=`site:sohu.com ${place.topic} 特色名小吃 评选结果 公示`;
