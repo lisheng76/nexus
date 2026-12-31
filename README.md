@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.10.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -330,6 +330,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.10.3 — 2026-12-31
+
+- li 在任务中记录故障与验证结果，保留已核实的文件，按剩余目标调整步骤。有新验收成果时可按需延长默认轮次。
+- 本地管理员单聊中，受支持的技术故障反复出现时可自动查询官方文档，修复效果仍需本地验证。详见 [li 使用手册](docs/li-agent.md)。
 
 ### v1.10.2 — 2026-12-31
 
