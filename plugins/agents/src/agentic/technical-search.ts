@@ -37,7 +37,7 @@ export async function consult(plan:{query:string;domain:string;name:string},run:
   let cancel!:()=>void;
   const interrupted=new Promise<undefined>(resolve=>{cancel=()=>resolve(undefined);signal.addEventListener('abort',cancel,{once:true});});
   try{
-    const r=await Promise.race([run({...ctx,signal,searchGoal:'',alternateSearch:false},{query:plan.query,numResults:4}),interrupted]);
+    const r=await Promise.race([run({...ctx,signal,searchGoal:'',alternateSearch:false},{query:plan.query}),interrupted]);
     if(!r||r.isError)return fallback;
     const pages=r.text.split(/\n(?=Title: )/).filter(page=>{
       const url=page.match(/^URL: (https:\/\/\S+)/m)?.[1];if(!url)return false;

@@ -17,6 +17,7 @@ import {inferredOutputs} from './artifacts.js';
 import {beijingDay,checkSeries,hourlySeries,simpleHostRequest,requestedOutputs,sourceChecks} from './result-checks.js';
 import {adultTicket,datedRate,dayPlan,rateAnswer,roomRates,unsupportedFacts,weekendDates} from './search-answer.js';
 import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup, SearchReview,freshQuery,contextualLookup } from './lookup.js';
+import {searchCount,normalizeSearchQuery,prepareSearchQuery} from './web-search.js';
 import {articleRecovery,listReceipt,sparseList} from './search-recovery.js';
 import {runtimeRequest,shellAdvice} from './command-plan.js';
 import {onlineLearning} from './online-learning.js';
@@ -368,7 +369,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const searchEvidence:string[]=[];
   const factualLookup=!quick&&!offlineRequest(request)&&!opts.images?.length&&!requestedOutputs(request).length&&request.length<100&&/多少钱|房价|价格|票价|怎么过去|怎么从|怎么去|有什么好玩|门票|营业时间/.test(request)&&!/建议|安排|规划|估算|预算|假设|计算|代码|文件|脚本|执行|修改|生成|保存|写入/.test(request);
   const compactFirst=!!(place&&!place.dates&&policy?.adaptive.compactFirst(place.name));
-  const plannedQuery=(turn:number)=>place?(compactFirst===(turn===0)?place.retry:place.query):fresh?(turn?fresh.retry:fresh.query):request;
+  const plannedQuery=(turn:number)=>place?(compactFirst===(turn===0)?place.retry:place.query):fresh?(turn?fresh.retry:fresh.query):normalizeSearchQuery(request)||request;
   let readTarget=!opts.ctx.childMode && !opts.images?.length ? simpleRead(request) : undefined;
   const day=quick && bulletinDate(request);
   if (day && !live?.pending) {
@@ -415,7 +416,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   if (policy?.prompt) systemParts.push(policy.prompt);
   systemParts.push('优先用能直接完成要求的工具。区分实测、预报和建议，禁止用估算值冒充原始数据。不要为解决工具故障移动或删除用户文件。可以基于已查实的材料自行规划，说明哪些是建议。');
   systemParts.push('多项交付时，首次工具调用用 taskItems 列出每项可验证成果，最终执行或验证对应成果的调用用 taskItem 指明序号（从1开始），不要用准备步骤代替验收。缺项继续处理；有阻碍先尝试不同且安全的办法，确实无法完成才列出阻碍和已完成项。');
-  systemParts.push('逐项对照原请求核验实际效果。搜索正文须直接支持所问对象、条件和事实。仅有标题、关键词或子问题线索时，保留约束换词、换源或拆分查缺。证据够用立即作答，缺证据不猜。外部操作状态未知时先只读核对，不重新提交。');
+  systemParts.push('联网前先整理关键词，将同一目标的实体、待核实事实、时间地点、版本和来源限制合成一次精准的 web_search。默认省略 numResults。先综合本次全部资料，禁止并排提交同义改写。仅当关键事实缺失、过期或冲突时针对缺口补查。逐项对照原请求核验实际效果。搜索正文须直接支持所问对象、条件和事实。证据够用立即作答，缺证据不猜。外部操作状态未知时先只读核对，不重新提交。');
   systemParts.push('生成产物时在 run_command.outputs 登记本次写出的文件，结构校验通过后不重复打开二进制文件。已有产物用 verify_artifact。核对数据、单位、日期及实际获取成功的来源。失败的请求不能列为数据来源。相关技能先按 ID 加载。');
   if (!canRun && child!=='run') systemParts.push('当前不能执行宿主命令。可以写代码和检查文件，说明未运行的测试。');
   if (opts.ctx.shared) systemParts.push('共享场景只可使用本次明确分享的材料，不读取或保存任何人的个人记忆、技能、MCP 和私有配置。');
@@ -679,7 +680,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     const outcome:CompletionOutcome = directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:'direct_read',name:readTarget!,argsText:JSON.stringify({path:readTarget==='list_dir'?'.':request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]})
     }]} : planned ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
-      id:`lookup_${searches+1}`,name:'web_search',argsText:JSON.stringify({query:retryQuery||plannedQuery(searches),numResults:5})
+      id:`lookup_${searches+1}`,name:'web_search',argsText:JSON.stringify({query:retryQuery||plannedQuery(searches)})
     }]} : await streamCompletion(url, opts.apiKey, body, signal, guarded?()=>{}:opts.onTextDelta, opts.onThinkingDelta);
     retryQuery='';
     if (live?.pending && !opts.signal?.aborted) { iteration--; continue; }
@@ -741,7 +742,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
     if (!outcome.toolCalls.length && quick && !satisfied && !finishOnly && searches<2 && !supporting.length) {
       // A model may answer from memory despite a request for a fresh lookup.
-      outcome.toolCalls.push({id:`required_${iteration}`,name:'web_search',argsText:JSON.stringify({query:plannedQuery(searches),numResults:5})});
+      outcome.toolCalls.push({id:`required_${iteration}`,name:'web_search',argsText:JSON.stringify({query:plannedQuery(searches)})});
       outcome.content='';
     }
     if (!outcome.toolCalls.length) {
@@ -858,6 +859,21 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         const search=outcome.toolCalls.find(c=>c.name===(readTarget || 'web_search'));
         outcome.toolCalls=search?[search]:outcome.toolCalls.slice(0,1);
       }
+      const queries=new Set<string>();
+      outcome.toolCalls=outcome.toolCalls.filter(call=>{
+        if(call.name!=='web_search')return true;
+        try{
+          const args=JSON.parse(call.argsText);
+          if(typeof args.query!=='string'||!args.query.trim())return true;
+          args.query=prepareSearchQuery(args.query,quick&&!steered&&!searches?request:'');
+          args.numResults=searchCount(opts.ctx,args.numResults);
+          const key=JSON.stringify([args.query.trim().replace(/\s+/g,' ').toLowerCase(),args.evidenceGoal]);
+          if(queries.has(key))return false;
+          queries.add(key);
+          call.argsText=JSON.stringify(args);
+        }catch{/* normal argument validation reports malformed calls */}
+        return true;
+      });
       const ids = new Set<string>();
       for (const [i, call] of outcome.toolCalls.entries()) {
         if (!call.id || ids.has(call.id)) call.id = `call_${iteration}_${i}_${Math.random().toString(36).slice(2)}`;
@@ -1040,7 +1056,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
                 if(policy)policy.adaptive.trace.partial=true;
               }
             }
-            if(direct && (place?.quality||place?.bargain) && /最|便宜/.test(request)){
+            if(direct && (place?.quality||place?.bargain) && /最|便宜/.test(request) && (direct.match(/^URL: /gm)||[]).length<3){
               supporting.push(direct);satisfied=false;
               if(!searches)retryQuery=plannedQuery(1);
               else finishOnly=true;
@@ -1250,7 +1266,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
     const plan=research.take();
     if(plan && searchTool && batchError && !batchProof && !quick && !steered && !live?.pending && !opts.signal?.aborted && iteration+1<maxIterations){
-      const id=`docs_${iteration}`,args={query:plan.query,numResults:4};
+      const id=`docs_${iteration}`,args={query:plan.query,numResults:searchCount(opts.ctx)};
       opts.onToolStart(id,searchTool.name,args);
       const signal=AbortSignal.any([AbortSignal.timeout(6000),...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
       const docs=await consult(plan,searchTool.exec,opts.ctx,signal);

@@ -87,6 +87,8 @@ export interface SystemSettings {
   searchSources: SearchSourceConfig[];
 }
 
+export const DEFAULT_SEARCH_RESULTS = 20;
+export const MAX_SEARCH_RESULTS = 50;
 export interface UserPreferences {
   theme: "system" | "light" | "dark";
   locale: string;
@@ -94,6 +96,7 @@ export interface UserPreferences {
   ttsProvider: string;
   promptSuggestionsEnabled: boolean;
   promptSuggestionsCount: number;
+  searchResultCount: number;
   searchSources?: SearchSourceConfig[];
 }
 

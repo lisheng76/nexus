@@ -300,6 +300,20 @@ test('CCTV daily bulletin uses one dated authoritative request, no model or shel
   assert.equal(events.length,1);assert.equal(result.text.match(/政策发布/g).length,1);assert.doesNotMatch(result.text,/旧闻/);
 });
 
+test('one search for repeated keywords in a batch, default count visible to model and tool',async t=>{
+  let rounds=0;
+  const {run,events}=await fixture(t,({messages})=>{
+    if(!rounds++)return message('',tool('web_search',{query:'Python asyncio timeout'}),tool('web_search',{query:' python  asyncio Timeout '}));
+    const calls=messages.find(m=>m.tool_calls)?.tool_calls;
+    assert.equal(calls.length,1);
+    assert.equal(JSON.parse(calls[0].function.arguments).numResults,20);
+    return message('ok');
+  });
+  const args=[];
+  t.mock.method(BUILTIN_TOOLS.find(t=>t.name==='web_search'),'exec',async(_,a)=>{args.push(a.numResults);return {isError:false,text:'Python asyncio timeout documentation'};});
+  await run();assert.deepEqual(args,[20]);assert.equal(events.length,1);assert.equal(rounds,2);
+});
+
 test('quick lookup uses one good search, rejects side effects, retries only stale evidence',async t=>{
   const web=BUILTIN_TOOLS.find(v=>v.name==='web_search');let calls=0,stale=false;
   const hit=day=>`搜索来源：测试\nTitle: 航天新闻\nURL: https://example.org/${day}\n${day} 火箭发射`;

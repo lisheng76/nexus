@@ -5,6 +5,34 @@ import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
 import { quickLookup,placeLookup,rankResults,contextualLookup } from '../plugins/agents/src/agentic/lookup.ts';
 
+test('first search keeps explicit constraints even when the proposed keywords omit them',async()=>{
+  const {prepareSearchQuery}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const q=prepareSearchQuery('请问 Python 3.12 超时？','搜索 site:docs.python.org Python 3.12 "asyncio.timeout" 2026');
+  assert.equal(q,'Python 3.12 超时 site:docs.python.org "asyncio.timeout" 2026');
+  assert.equal(prepareSearchQuery(q,q),q);
+});
+
+test('one Exa call respects personal limits and preserves late citations after ranking long pages',async t=>{
+  webSearch.reset();t.after(()=>webSearch.reset());
+  const counts=[];
+  t.mock.method(getMcpPool(),'httpRpc',async(spec,id,method,params)=>{
+    counts.push(params.arguments.numResults);
+    const text=Array.from({length:52},(_,i)=>`Title: Python asyncio timeout ${i+1}\nURL: https://example.org/doc/${i+1}\nPython asyncio timeout supports cancelling asynchronous tasks. ${'detail '.repeat(420)}`).join('\n');
+    return {result:{content:[{type:'text',text}]}};
+  });
+  const db={get(sql,user,key){if(user==='alice'&&key==='searchResultCount')return {value:'50'};}};
+  const web=BUILTIN_TOOLS.find(t=>t.name==='web_search');
+  for(const [userId,shared,numResults,n] of [['bob',false,undefined,20],['alice',false,undefined,50],['alice',true,undefined,20],['alice',false,3,3]]){
+    const query='Python asyncio timeout';
+    const r=await web.exec({db,userId,shared,searchGoal:query},{query,numResults});
+    assert.equal(r.isError,false);
+    assert.equal(r.text.match(/^URL: /gm)?.length,n);
+    assert.ok(r.text.includes(`/${n}\nPython asyncio`));
+    assert.ok(r.text.length<=32000);
+  }
+  assert.deepEqual(counts,[20,50,20,3]);
+});
+
 const bing = '<li class="b_algo"><h2><a href="https://example.org/a?a=1&amp;b=2"><strong>中文</strong>示例</a></h2><p>结果&#183;摘要</p></li>';
 
 test('public transit uses the destination and requires actual routes',()=>{

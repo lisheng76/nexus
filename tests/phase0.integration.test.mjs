@@ -163,6 +163,14 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   const prefsDefault = await api("GET", "/api/v1/settings");
   assert.equal(prefsDefault.data.preferences.promptSuggestionsEnabled, true);
   assert.equal(prefsDefault.data.preferences.promptSuggestionsCount, 1);
+  assert.equal(prefsDefault.data.preferences.searchResultCount, 20);
+  for(const searchResultCount of [0,51,2.5,"20",null]){
+    assert.equal((await api('PUT','/api/v1/settings/preferences',{searchResultCount})).status,400);
+  }
+  assert.equal((await api('PUT','/api/v1/settings/preferences',{searchResultCount:37})).status,200);
+  const personal=(await api('GET','/api/v1/settings')).data.preferences;
+  assert.equal(personal.searchResultCount,37);
+  assert.equal(personal.searchSources,undefined);
   const prefs = await api("PUT", "/api/v1/settings/preferences", { theme: "dark", ttsVoice: "zh-CN-YunxiNeural", promptSuggestionsEnabled: false, promptSuggestionsCount: 3 });
   assert.equal(prefs.status, 200);
   assert.equal(prefs.data.preferences.theme, "dark");
@@ -174,6 +182,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   cookie = "";
   await api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" }, { cookie: false });
   const plugins = await api("GET", "/api/v1/plugins");
+  assert.equal((await api('GET','/api/v1/settings')).data.preferences.searchResultCount,20);
   assert.equal(plugins.status, 200);
   assert.ok(plugins.data.plugins.length >= 15);
   assert.ok(plugins.data.plugins.some((p) => p.id === "chat"));

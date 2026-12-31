@@ -270,7 +270,7 @@ export function rankResults(request:string,output:string,now=Date.now(),review=f
     const score=terms.size?[...terms].filter(t=>text.includes(t)).length/terms.size:1;
     return {item,score:fresh?Number(fresh.accepts(item,now)):review?Number(score>0 && (!place?.needsLocation||place.keepsLocation(text))):place?Number(place.match(item,now)):score,timely:timely&&hasFacts(item,request)};
   }).filter(r=>r.timely && r.score>=0.65 && /^URL: https?:\/\//m.test(r.item)).sort((a,b)=>b.score-a.score);
-  return ranked.length ? [source,...ranked.slice(0,6).map(r=>r.item.trim())].join('\n') : '';
+  return ranked.length ? [source,...ranked.map(r=>r.item.trim())].join('\n') : '';
 }
 
 // Keep evidence outside the compressed conversation. A review can select excerpts, never invent them.

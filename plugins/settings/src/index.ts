@@ -1,5 +1,5 @@
 import { Context, Service } from "@deepseek-ai/cordis";
-import { defaultSearchSources, type SearchSourceConfig, type SearchSourceType, type SystemSettings, type UserPreferences, type UserPublic } from "@nexus/contracts";
+import { DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS, defaultSearchSources, type SearchSourceConfig, type SearchSourceType, type SystemSettings, type UserPreferences, type UserPublic } from "@nexus/contracts";
 import { HttpError, asBoolean, asString, isRecord, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
@@ -57,6 +57,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   ttsProvider: "auto",
   promptSuggestionsEnabled: true,
   promptSuggestionsCount: 1,
+  searchResultCount: DEFAULT_SEARCH_RESULTS,
 };
 
 export class SettingsService extends Service {
@@ -176,6 +177,11 @@ export class SettingsService extends Service {
       if (!Number.isInteger(n) || n < 1 || n > 5) throw new HttpError(400, "VALIDATION_ERROR", "promptSuggestionsCount must be an integer between 1 and 5");
       next.promptSuggestionsCount = n;
     }
+    if (patch.searchResultCount !== undefined) {
+      const n = patch.searchResultCount;
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > MAX_SEARCH_RESULTS) throw new HttpError(400, 'VALIDATION_ERROR', `searchResultCount must be an integer between 1 and ${MAX_SEARCH_RESULTS}`);
+      next.searchResultCount = n;
+    }
     let searchSources: SearchSourceConfig[] | undefined;
     if (patch.searchSources !== undefined) {
       if (patch.searchSources === null) {
@@ -187,7 +193,7 @@ export class SettingsService extends Service {
       }
     }
     const now = nowIso();
-    for (const key of ["theme", "locale", "ttsVoice", "ttsProvider", "promptSuggestionsEnabled", "promptSuggestionsCount"] as (keyof UserPreferences)[]) {
+    for (const key of ["theme", "locale", "ttsVoice", "ttsProvider", "promptSuggestionsEnabled", "promptSuggestionsCount", "searchResultCount"] as (keyof UserPreferences)[]) {
       if (patch[key] === undefined) continue;
       this.db.run(
         "INSERT INTO user_preferences (user_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",

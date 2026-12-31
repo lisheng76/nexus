@@ -65,7 +65,7 @@ type SystemSettings = {
   telemetryEnabled: boolean;
   searchSources: SearchSourceConfig[];
 };
-type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchSources?: SearchSourceConfig[] };
+type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchResultCount?: number; searchSources?: SearchSourceConfig[] };
 type ApiToken = { id: string; name: string; prefix: string; createdAt: string; lastUsedAt?: string | null };
 type AuditLog = { id: number; actorUsername?: string | null; action: string; targetType: string; targetId: string; detail: Record<string, unknown>; createdAt: string };
 type SetupInfo = { needsSetup: boolean; registrationEnabled: boolean; registrationRequiresApproval: boolean };
@@ -163,6 +163,8 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
   const [newPassword, setNewPassword] = useState("");
   const [prefs, setPrefs] = useState<Preferences>(preferences);
   const [searchSources, setSearchSources] = useState<SearchSourceConfig[]>(preferences.searchSources ?? system.searchSources ?? []);
+  const [resultCount, setResultCount] = useState(String(preferences.searchResultCount ?? 20));
+  useEffect(() => setResultCount(String(preferences.searchResultCount ?? 20)), [preferences.searchResultCount]);
   const [sourcesMsg, setSourcesMsg] = useState("");
   const [sourcesErr, setSourcesErr] = useState("");
   const [tokens, setTokens] = useState<ApiToken[]>([]);
@@ -205,6 +207,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
     try {
       const body: Record<string, unknown> = { ...prefs };
       delete body.searchSources;
+      delete body.searchResultCount;
       const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify(body) });
       onPreferences(res.preferences);
       setMsg("偏好设置已保存");
@@ -215,19 +218,23 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
     e.preventDefault();
     setSourcesMsg(""); setSourcesErr("");
     try {
-      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchSources }) });
+      const searchResultCount = Number(resultCount);
+      if (!Number.isInteger(searchResultCount) || searchResultCount < 1 || searchResultCount > 50) return setSourcesErr("默认返回条数请填写 1 至 50 的整数");
+      const sourcesChanged = JSON.stringify(searchSources) !== JSON.stringify(preferences.searchSources ?? system.searchSources ?? []);
+      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchResultCount, ...(sourcesChanged ? { searchSources } : {}) }) });
       onPreferences(res.preferences);
-      setSourcesMsg("搜索源已保存（仅对当前账号生效）");
+      setSourcesMsg("搜索设置已保存（仅对当前账号生效）");
     } catch (e) { setSourcesErr(errMessage(e)); }
   }
 
   async function resetSearchSources() {
     setSourcesMsg(""); setSourcesErr("");
     try {
-      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchSources: null }) });
+      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchSources: null, searchResultCount: 20 }) });
+      setResultCount("20");
       onPreferences(res.preferences);
       setSearchSources(res.preferences.searchSources ?? system.searchSources ?? []);
-      setSourcesMsg("已恢复使用系统默认搜索源");
+      setSourcesMsg("已恢复系统默认搜索源和每次 20 条的设置");
     } catch (e) { setSourcesErr(errMessage(e)); }
   }
 
@@ -285,7 +292,11 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
         </form>
       </section>
       <section className="card">
-        <h3>搜索工具搜索源</h3>
+        <h3>网络搜索</h3>
+        <label className="inline-form">默认返回条数
+          <input type="number" min={1} max={50} step={1} required inputMode="numeric" style={{width:"5rem"}} value={resultCount} onChange={e=>setResultCount(e.target.value)} />
+          <span className="muted small">1–50 条，默认 20 条。实际数量取决于相关结果。</span>
+        </label>
         <p className="muted small">
           当前状态：{preferences.searchSources ? "个人自定义" : "使用系统默认"}。可增删改来源、启停、编辑地址和调整初始顺序；保存后对后续搜索生效。Exa 仍作为内置主来源优先尝试。
         </p>
@@ -293,7 +304,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
         {sourcesErr && <div className="banner error">{sourcesErr}</div>}
         <SearchSourcesEditor sources={searchSources} onChange={setSearchSources} />
         <div className="form-actions">
-          <button className="primary" type="button" onClick={saveSearchSources}>保存个人搜索源</button>
+          <button className="primary" type="button" onClick={saveSearchSources}>保存搜索设置</button>
           <button className="small-btn" type="button" onClick={resetSearchSources}>恢复系统默认</button>
         </div>
       </section>
