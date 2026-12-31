@@ -13,7 +13,7 @@ import type { LiveInput } from '../adapters.js';
 import { personalPolicy } from './personal-policy.js';
 import {faultKey} from './experience.js';
 import {formatOf,inferredOutputs} from './artifacts.js';
-import {beijingDay,checkSeries,hourlySeries,simpleHostRequest,requestedOutputs} from './result-checks.js';
+import {beijingDay,checkSeries,hourlySeries,simpleHostRequest,requestedOutputs,sourceChecks} from './result-checks.js';
 import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup, SearchReview } from './lookup.js';
 import {
   BUILTIN_TOOLS,
@@ -482,6 +482,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const uncertainCommands=new Set<string>();
   const scripts=new Map<string,string[]>();
   const series:number[][]=[];
+  const citations=sourceChecks();
   let revised=false;
   const checklist:string[]=[];
   const verified=new Map<number,string>();
@@ -538,8 +539,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if (opts.signal?.aborted) return interrupted();
     if (live?.pending) {
       state.steered=true;
-      faults.clear();outputGaps.clear();scripts.clear();series.length=0;revised=false;
-      requiredFiles.clear();deliveredFiles.clear();
+      faults.clear();outputGaps.clear();scripts.clear();series.length=0;revised=false;citations.clear();
       review.clear();
       checklist.length=0;verified.clear();reviewed.clear();gaps.clear();receipts.clear();recovered.clear();
       messages[0].content=systemParts.join('\n\n');
@@ -550,6 +550,8 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       seenEvidence.clear(); searches=searchRounds=dryCommands=0;noSearch=false;tried.clear();searchLeads.clear();sourceIssues.clear();supporting.length=0;weakEvidence=subgoal=false;
       live.resetDraft?.(result.text,result.thinking);
       for (const m of await live.drain()) {
+        if(/取消原任务|忽略之前|不用再保存|不再需要原文件|改为保存|改存为/.test(m.text))requiredFiles.clear();
+        for(const path of requestedOutputs(m.text))requiredFiles.set(resolve(opts.ctx.workspace,path),path);
         const content=m.images?.length ? [{type:'text',text:m.text},...m.images.map(url=>({type:'image_url',image_url:{url}}))] : m.text;
         messages.push({role:'user',content});
         useImages ||= !!m.images?.length;
@@ -597,7 +599,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     const planned=quick && place && !finishOnly && !policy?.adaptive.preferModel && (searches===0 || (searches===1 && !weakEvidence));
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
     const directRead=readTarget && !finishOnly;
-    const guarded=quick || state.uncertain.size>0 || pendingItems().length>0 || series.length===1;
+    const guarded=quick || state.uncertain.size>0 || pendingItems().length>0 || series.length===1 || citations.pending;
     if (!planned && !directRead) policy?.round();
     const outcome:CompletionOutcome = directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:'direct_read',name:readTarget!,argsText:JSON.stringify({path:readTarget==='list_dir'?'.':request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]})
@@ -643,16 +645,18 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
     if(quick && !satisfied && !supporting.length && searches>=2 && !outcome.toolCalls.length && review.size && !finishOnly){finishOnly=true;continue;}
     if (!outcome.toolCalls.length && !finishOnly && !quick && useTools && retryGap())continue;
-    if(!outcome.toolCalls.length && series.length===1){
-      const issue=checkSeries(outcome.content,series[0]);
+    if(!outcome.toolCalls.length && (series.length===1 || citations.pending)){
+      const numeric=series.length===1?checkSeries(outcome.content,series[0]):'';
+      const unsupported=citations.pending && outcome.content.split('\n').some(citations.unsupported);
+      const issue=[numeric,unsupported?'有链接仅见于失败请求，不能用作已获取的数据来源。':''].filter(Boolean).join('\n');
       if(issue){
         if(!revised && iteration<maxIterations){
           revised=true;finishOnly=true;
           messages[0].content+=`\n数据复核：${issue} 依据原表修正结论，区分预报与实测。`;
           continue;
         }
-        state.uncertain.set('numbers','数值复核');
-        outcome.content=issue+'\n'+outcome.content.split('\n').filter(s=>!/(℃|°C)/i.test(s)).join('\n');
+        state.uncertain.set('evidence','数据复核');
+        outcome.content=issue+'\n'+outcome.content.split('\n').filter(s=>!(numeric && /(℃|°C)/i.test(s)) && !(unsupported && citations.unsupported(s))).join('\n');
       }
     }
     if (!outcome.toolCalls.length && quick && !satisfied && !finishOnly && searches<2 && !supporting.length) {
@@ -814,6 +818,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           isError = r.isError;
           partial=!!r.partial;
           unchecked=!!r.unchecked;verifiedFormats=r.verified||[];
+          citations.observe(call.name,isError,outputText,args.command);
           if(!isError && (call.name==='write_file'||call.name==='edit_file') && typeof args.path==='string' &&
               (item || requiredFiles.has(resolve(opts.ctx.workspace,args.path))) && formatOf(args.path)!=='other'){
             const audit=await BUILTIN_TOOLS.find(t=>t.name==='verify_artifact')!.exec(opts.ctx,{path:args.path});

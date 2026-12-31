@@ -1,6 +1,32 @@
 import {cpus,totalmem,freemem,release,uptime} from 'node:os';
 
 export function beijingDay(now=Date.now()){return new Date(now+8*3600000).toISOString().slice(0,10);}
+// Keep endpoint evidence in memory only. Never repeat a URL with credentials or query parameters.
+export function sourceChecks(){
+  const failed=new Set<string>(),seen=new Set<string>();
+  function hosts(text:string){
+    const result=new Set<string>();
+    for(const token of text.match(/https?:\/\/[a-z0-9.-]+/gi)||[]){
+      try{result.add(new URL(token).hostname.toLowerCase());}catch{/* malformed */}
+    }
+    return result;
+  }
+  return {
+    clear(){failed.clear();seen.clear();},
+    observe(tool:string,error:boolean,output:string,command:unknown){
+      if(tool==='web_search' && !error)for(const host of hosts(output))seen.add(host);
+      if(tool!=='run_command')return;
+      if(error || /timed? out|timeout|ECONN|fetch failed|请求失败|超时/i.test(output)){
+        for(const host of hosts(String(command)+'\n'+output))failed.add(host);
+      }else if(output.trim() && !output.startsWith('[命令完成'))for(const host of hosts(String(command)))seen.add(host);
+    },
+    get pending(){return [...failed].some(h=>!seen.has(h));},
+    unsupported(line:string){
+      if(/未能|无法|失败|未使用|未获取|超时|不可用|未核实|failed|timeout/i.test(line))return false;
+      return [...hosts(line)].some(h=>failed.has(h)&&!seen.has(h));
+    }
+  };
+}
 // Recognize explicit output names only, never convert references to input files into write instructions.
 export function requestedOutputs(request:string){
   if(/不要|禁止|无需|如何|怎么|示例|举例|如果|是否|能否|解释|教程|do not|how to/i.test(request))return [];
@@ -44,8 +70,10 @@ export function checkSeries(text:string,series:number[]){
     if(/体感|预警|温差|历史|昨日|明天/.test(line))continue;
     for(const m of line.matchAll(/(-?\d+(?:\.\d+)?)\s*(?:℃|°C)/gi)){
       const n=Number(m[1]),margin=m[1].includes('.')?0.051:0.51;
-      if(n>max+margin||n<min-margin)issues.add(m[0]);
+      const label=line.slice(0,m.index).replace(/[*_]/g,'').match(/(最高|最低)(?:气温|温度|温)?\s*(?:约为|为|约|[:：])?\s*$/);
+      const extreme=label?.[1]==='最高'?max:min;
+      if(n>max+margin||n<min-margin || (label && Math.abs(n-extreme)>margin))issues.add((label?.[1]||'')+m[0]);
     }
   }
-  return issues.size?`逐小时表换算后最低 ${round(min)}℃，最高 ${round(max)}℃。超出范围的数值 ${[...issues].slice(0,5).join('、')} 未获该表支持。`:'';
+  return issues.size?`逐小时表换算后最低 ${round(min)}℃，最高 ${round(max)}℃。数值或极值标注 ${[...issues].slice(0,5).join('、')} 未获该表支持。`:'';
 }

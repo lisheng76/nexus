@@ -80,6 +80,13 @@ test('matching replacement output repairs a failed command, a different output c
   assert.match((await run({ctx})).text,/未确认/);
 });
 
+test('temperature extrema are checked even when the number falls inside the range',async()=>{
+  const {checkSeries}=await import('../plugins/agents/src/agentic/result-checks.ts');
+  const series=Array.from({length:24},(_,i)=>i-10);
+  assert.match(checkSeries('最高气温为 5℃，最低温 -4℃',series),/最高5℃、最低-4℃/);
+  assert.equal(checkSeries('最高气温为 13℃，最低温 -10℃，当前 5℃',series),'');
+});
+
 test('explicit file requests are checked even without a model checklist',async t=>{
   let n=0,shown='';
   const {run,workspace}=await fixture(t,()=>{
@@ -316,6 +323,21 @@ test('retry transient failure with tools intact, never replay partial streamed t
     return new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
   });
   assert.equal((await run()).stopReason,'error');assert.equal(count,2);
+});
+
+test('failed endpoints cannot be cited as retrieved data without later evidence',async()=>{
+  const {sourceChecks}=await import('../plugins/agents/src/agentic/result-checks.ts');
+  const c=sourceChecks(),line='数据来源 https://example.org/api';
+  c.observe('run_command',true,'timeout','curl https://example.org/api?q=1');
+  assert.ok(c.unsupported(line));assert.ok(!c.unsupported(line+' 请求失败'));
+  c.observe('web_search',false,'URL: https://example.org/api');assert.ok(!c.unsupported(line));
+});
+
+test('live additions retain missing output checks for both requests',async t=>{
+  const live=new LiveInput('u');live.offer('u',async()=>({text:'再保存为 new.txt'}));
+  const {run}=await fixture(t,()=>message('已全部完成'));
+  const r=await run({live,prompt:'保存为 old.txt'});
+  assert.match(r.text,/old.txt/);assert.match(r.text,/new.txt/);assert.doesNotMatch(r.text,/已全部完成/);
 });
 
 test('live input preserves completed tools, skips stale actions and drains in order',async t=>{
