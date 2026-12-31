@@ -133,6 +133,7 @@ export function parseSearxng(raw:string,count:number){
     if(!r||typeof r.title!=='string'||typeof r.url!=='string'||r.url.length>1500||/[\s<>]/.test(r.url))continue;
     let link:URL;try{link=new URL(decode(r.url));}catch{continue;}
     if(!/^https?:$/.test(link.protocol)||link.username||link.password)continue;
+    if(/(^|\.)ai\.so\.com$/i.test(link.hostname)&&link.pathname.startsWith('/search/so'))continue;
     const content=typeof r.content==='string'?r.content:typeof r.snippet==='string'?r.snippet:'';
     const row=`Title: ${plain(r.title).slice(0,180)}\nURL: ${link.href}\n${plain(content).slice(0,550)}`;
     if(hasFacts(row)&&!found.has(link.href))found.set(link.href,row);

@@ -57,6 +57,7 @@ test('SearXNG JSON results require real links and factual snippets',async()=>{
   const raw=JSON.stringify({results:[{title:'丹东月亮岛',url:'https://example.org/moon',content:'丹东月亮岛免费开放，适合游玩。'},{title:'bad',url:'javascript:alert(1)',content:'丹东月亮岛免费开放'},{title:'empty',url:'https://example.org/e',content:''}]});
   assert.equal(parseSearxng(raw,5),'Title: 丹东月亮岛\nURL: https://example.org/moon\n丹东月亮岛免费开放，适合游玩。');
   assert.equal(parseSearxng('{"results":[]}',5),'');assert.equal(parseSearxng('<html>challenge</html>',5),'');
+  assert.equal(parseSearxng(JSON.stringify({results:[{title:'AI summary',url:'https://ai.so.com/search/so123',content:'丹东月亮岛免费开放'}]}),5),'');
 });
 
 test('DuckDuckGo Lite/HTML results decode original links and reject challenges, ads and malformed links',async t=>{
