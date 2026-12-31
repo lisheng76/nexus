@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.10.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -199,7 +199,9 @@ pnpm dev:web                # Vite 5173，/api 代理到 8091
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `NEXUS_PORT` | `8091` | HTTP 监听端口 |
-| `NEXUS_EXA_PROXY` | 可选 | 内置搜索优先使用免密钥的 Exa MCP，连接受限时可设置代理。 |
+| `NEXUS_EXA_PROXY` | 可选 | Exa MCP 等外部搜索源的连接代理。 |
+| `NEXUS_EXA_API_KEY` | 可选 | Exa 专用密钥。也可使用 `EXA_API_KEY`，未配置时匿名访问。 |
+| `NEXUS_SEARXNG_URL` | 可选 | 自建 SearXNG 的基础地址，实例需支持 JSON，网关直连。 |
 | `NEXUS_HOST` | `0.0.0.0` | HTTP 监听地址 |
 | `NEXUS_DATA_DIR` | `./data`（相对仓库根） | 数据目录 |
 | `NEXUS_WEB_DIST` | `apps/web/dist` | 前端构建产物目录 |
@@ -330,6 +332,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.10.4 — 2026-12-31
+
+- 在「常规与个人 → 网络搜索」管理搜索源和默认返回条数，可设 1～50 条，默认 20 条。
+- li 优先使用已启用的 Exa，其次直连配置好的 SearXNG。改进分页去重、地点与价格核对，减少简单查询的重复调用。详见 [li Agent 手册](docs/li-agent.md)。
 
 ### v1.10.3 — 2026-12-31
 

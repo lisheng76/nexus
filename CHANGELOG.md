@@ -2,6 +2,16 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.10.4] - 2026-12-31
+
+### Added
+- Manage system and personal web search providers, connect directly to self-hosted SearXNG and optionally authenticate Exa MCP requests.
+- Set a personal result limit from 1 to 50 (default 20). Search diagnostics report requested, candidate and accepted counts when available.
+
+### Fixed
+- Keep enabled Exa and the first configured, enabled SearXNG ahead of adaptive fallbacks. Preserve citations across long results and bound article expansion time.
+- Consolidate simple lookups, preserve query constraints, reject verification pages and check that locations, prices and opening hours refer to the requested subject.
+
 ## [1.10.3] - 2026-12-31
 
 ### Added
@@ -1000,6 +1010,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.10.4]: https://github.com/lisheng76/nexus/releases/tag/v1.10.4
 [1.10.3]: https://github.com/lisheng76/nexus/releases/tag/v1.10.3
 [1.10.2]: https://github.com/lisheng76/nexus/releases/tag/v1.10.2
 [1.10.1]: https://github.com/lisheng76/nexus/releases/tag/v1.10.1

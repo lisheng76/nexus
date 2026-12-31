@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.10.3-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -199,7 +199,9 @@ On first start (empty `users` table), the superadmin account is bootstrapped fro
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NEXUS_PORT` | `8091` | HTTP listen port |
-| `NEXUS_EXA_PROXY` | optional | Proxy for public Exa MCP search. Exa is tried first without an API key. |
+| `NEXUS_EXA_PROXY` | optional | Proxy for Exa MCP and other supported external search providers. |
+| `NEXUS_EXA_API_KEY` | optional | Exa key. Falls back to `EXA_API_KEY` and then anonymous access. |
+| `NEXUS_SEARXNG_URL` | optional | Base URL of a JSON-enabled SearXNG instance. The gateway connects directly. |
 | `NEXUS_HOST` | `0.0.0.0` | HTTP listen host |
 | `NEXUS_DATA_DIR` | `./data` | Data directory |
 | `NEXUS_WEB_DIST` | `apps/web/dist` | Built frontend directory |
@@ -329,6 +331,11 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.10.4 — 2026-12-31
+
+- Configure personal search providers and request 1–50 results per search, with a default of 20.
+- li tries enabled Exa first and configured SearXNG second. It combines pages, removes duplicates and checks locations and prices to reduce repeated searches.
 
 ### v1.10.3 — 2026-12-31
 
