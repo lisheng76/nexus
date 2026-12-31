@@ -314,6 +314,22 @@ test('a rewritten hotel query cannot silently switch districts or approve unrela
   assert.equal(queries.length,2);assert.ok(queries.every(q=>q.includes('山东新区')));assert.match(r.text,/所在城市/);assert.doesNotMatch(r.text,/济南/);
 });
 
+test('a recovered ticket page supports a quote but cannot prove the lowest price',async t=>{
+  const {run}=await fixture(t,()=>message('成人票75元。\n这里全网最低。'));
+  const url='https://touch.piao.qunar.com/touch/detail_518191.html';
+  const real=globalThis.fetch;let reads=0,searches=0;
+  t.mock.method(globalThis,'fetch',async(u,o)=>{
+    if(!String(u).includes('qunar.com'))return real(u,o);
+    reads++;assert.equal(u,url);assert.equal(o.redirect,'error');
+    return new Response('<title>宝地温泉门票</title>阜新县 成人票 &yen; 75 起 <div class="mp-recommend">其他景区成人票 ¥15</div>',{headers:{'content-type':'text/html'}});
+  });
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>{
+    searches++;return {isError:true,text:`Exa 限流\n[未核实线索]\nTitle: 宝地温泉门票\nURL: ${url}?tracking=1\n价格待查`};
+  });
+  const answer=await run({prompt:'阜新宝地温泉门票哪里买最便宜'});
+  assert.equal(reads,1);assert.equal(searches,2);assert.match(answer.text,/尚不能确认/);assert.match(answer.text,/75/);assert.doesNotMatch(answer.text,/全网最低|15元/);
+});
+
 test('a fully cooled pool ends a quick lookup immediately without a model guess',async t=>{
   const {run,events}=await fixture(t,()=>assert.fail('no model required'));
   t.mock.method(BUILTIN_TOOLS.find(v=>v.name==='web_search'),'exec',async ctx=>{

@@ -87,6 +87,10 @@ export async function rawHttpPost(urlStr: string, payload: string, headers: Reco
     const sock = netConnect({ host: targetHost, port: targetPort, timeout: Math.min(timeoutMs, 15000) });
     let tlsSock: TLSSocket | null = null;
     const fail = (e: Error) => { try { (tlsSock || sock).destroy(); } catch { /* ignore */ } reject(e); };
+    // Bound the whole connection, including proxy CONNECT, TLS and streaming.
+    const deadline=setTimeout(()=>fail(new Error('HTTP request timeout')),timeoutMs);
+    deadline.unref();
+    sock.once('close',()=>clearTimeout(deadline));
     const sendAndRead = async (s: TLSSocket | typeof sock) => {
       const path = url.pathname + (url.search || "");
       const headLines = [
@@ -248,10 +252,14 @@ export class McpPool {
   async httpRpc(spec: McpServerSpec, idBase: number, method: string, params: unknown, timeoutMs = 60000): Promise<any> {
     const url = String(spec.url || "");
     const headers: Record<string, string> = { ...(spec.headers || {}) };
+    const search = method === 'tools/call' && new URL(url).hostname === 'mcp.exa.ai' && (params as any)?.name === 'web_search_exa';
+    const until=Date.now()+timeoutMs;
     const effectiveProxy = await this.proxyFor(url);
     const rpcOnce = async (proxy: string) => {
       const body = JSON.stringify({ jsonrpc: "2.0", id: idBase, method, params });
-      const res = await rawHttpPost(url, body, headers, timeoutMs, proxy);
+      const remaining=search?until-Date.now():timeoutMs;
+      if(remaining<=0)throw Error('HTTP request timeout');
+      const res = await rawHttpPost(url, body, headers, remaining, proxy);
       if (res.status < 200 || res.status >= 300) throw Object.assign(new Error(`HTTP ${res.status}: ${res.body.slice(0, 200)}`),{retryAfter:res.headers['retry-after']});
       return extractRpcResult(res.body, idBase);
     };
@@ -259,7 +267,6 @@ export class McpPool {
       return await rpcOnce(effectiveProxy);
     } catch (e) {
       // Never replay a potentially mutating call after an ambiguous transport failure.
-      const search = method === 'tools/call' && new URL(url).hostname === 'mcp.exa.ai' && (params as any)?.name === 'web_search_exa';
       if (!effectiveProxy || /^HTTP \d{3}:/.test(String((e as Error).message)) || (method === 'tools/call' && !search)) throw e;
       // Retry direct in case the local proxy is down.
       return await rpcOnce("");

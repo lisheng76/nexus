@@ -1,6 +1,8 @@
 // Only follow public article IDs from search results. Never forward cookies,
 // query strings, redirects, model-provided hosts or arbitrary paths.
 function articleUrl(raw:string){
+  const ticket=raw.match(/^https?:\/\/touch\.piao\.qunar\.com\/touch\/detail_(\d{3,12})\.html(?:[?#].*)?$/);
+  if(ticket)return `https://touch.piao.qunar.com/touch/detail_${ticket[1]}.html`;
   const sohu=raw.match(/^https?:\/\/(?:www|m)\.sohu\.com\/a\/(\d{4,14}_\d{3,14})\/?(?:[?#].*)?$/);
   if(sohu)return `https://www.sohu.com/a/${sohu[1]}`;
   const paper=raw.match(/^https?:\/\/m\.thepaper\.cn\/baijiahao_(\d{5,14})(?:[?#].*)?$/);
@@ -22,6 +24,12 @@ async function readArticle(url:string,signal:AbortSignal){
   html+=decoder.decode();
   const clean=(s:string)=>s.replace(/<[^>]*>/g,' ').replace(/&nbsp;|\s+/g,' ').trim();
   const title=clean(html.match(/<title[^>]*>([^<]{1,240})<\/title>/i)?.[1]||'');
+  if(url.startsWith('https://touch.piao.qunar.com/')&&title.includes('门票')){
+    const main=html.split(/class=["']mp-recommend|猜你喜欢|附近景点/)[0];
+    const text=clean(main.replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi,'').replace(/&yen;|&#165;/gi,'¥').replace(/&#x[\da-f]+;/gi,' ')).slice(0,2300);
+    if(!/成人票.{0,100}¥\s*\d/.test(text))return '';
+    return `Title: ${title}\nURL: ${url}\n${text}`;
+  }
   const body=html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1];
   if(!body||!title||/验证码|安全验证/.test(title))return '';
   const lines=body.replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi,'')
@@ -31,17 +39,18 @@ async function readArticle(url:string,signal:AbortSignal){
 
 export function articleRecovery(){
   const seen=new Set<string>();
-  return async (text:string,topic:string,signal:AbortSignal,requireList=false)=>{
+  return async (text:string,topic:string,signal:AbortSignal,requireList=false,ticket=false)=>{
+    const relevant=(title:string)=>title.includes(topic)||(ticket && topic.length>=5 && title.includes(topic.slice(2)));
     const urls:string[]=[];
     for(const [,title,raw] of text.matchAll(/^Title: ([^\n]+)\nURL: (https?:\/\/\S+)/gm)){
       const url=articleUrl(raw);
-      if(!url||seen.has(url)||!title.includes(topic)||seen.size>=4)continue;
+      if(!url||seen.has(url)||!relevant(title)||seen.size>=4)continue;
       if(requireList && !/公示|名单|评选结果|获评|名小吃获/.test(title))continue;
       seen.add(url);urls.push(url);if(urls.length===2)break;
     }
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(2500)]);
     const pages=await Promise.all(urls.map(url=>readArticle(url,deadline).catch(()=>'')));
-    return pages.filter(page=>page.split('\n')[0].includes(topic));
+    return pages.filter(page=>relevant(page.split('\n')[0]));
   };
 }
 

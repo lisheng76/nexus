@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSearch, parseResults, parseBaidu, webSearch } from '../plugins/agents/src/agentic/web-search.ts';
+import { createSearch, parseResults, parseBaidu, parseCards, webSearch } from '../plugins/agents/src/agentic/web-search.ts';
 import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
-import { quickLookup,placeLookup,rankResults } from '../plugins/agents/src/agentic/lookup.ts';
+import { quickLookup,placeLookup,rankResults,contextualLookup } from '../plugins/agents/src/agentic/lookup.ts';
 
 const bing = '<li class="b_algo"><h2><a href="https://example.org/a?a=1&amp;b=2"><strong>中文</strong>示例</a></h2><p>结果&#183;摘要</p></li>';
 const so = '<h3 class="res-title"><a href="https://www.so.com/link" data-mdurl="https://example.org/b">天气备用</a></h3><div class="res-comm-con"><p></p><span data-result-summary>正确摘要</span></div>';
@@ -70,8 +70,10 @@ test('built-in search calls anonymous Exa before other engines and stops on usef
 });
 
 test('real tool switches on 429, skips cooled sources and rejects Exa quota text', async t => {
-  let first=0, second=0, exa=0,baidu=0;
+  let first=0, second=0, exa=0,baidu=0,sogou=0,quark=0;
   t.mock.method(globalThis,'fetch',async url=>{
+    if(String(url).startsWith('https://m.sogou.com/')){sogou++;return new Response('');}
+    if(String(url).startsWith('https://quark.sm.cn/')){quark++;return new Response('');}
     if(String(url).startsWith('https://m.baidu.com/s?word=')){baidu++;return new Response('<title>百度安全验证</title>');}
     if (String(url).includes('bing.com')) { first++; return new Response('',{status:429,headers:{'retry-after':'60'}}); }
     second++; return new Response(second===1 ? so : '<html>empty</html>');
@@ -85,7 +87,43 @@ test('real tool switches on 429, skips cooled sources and rejects Exa quota text
   const bad=await tool.exec({workspace:'.'},{query:'文档'});
   assert.equal(bad.isError,true);assert.match(bad.text,/限流/);assert.doesNotMatch(bad.text,/Sign in/);
   await assert.rejects(webSearch('重试',3,'u'));
-  assert.deepEqual([first,second,exa,baidu],[1,3,1,1]);
+  assert.deepEqual([first,second,exa,baidu,sogou,quark],[1,3,1,1,2,2]);
+});
+
+test('independent fallback cards require source links and ignore ads, scripts and mismatched destinations',()=>{
+  const url='https://example.org/report',title='丹东<em>东汤</em>温泉酒店',content='检测报告中的矿物质含量';
+  const card=(id,row)=>`<script id="${id}" type="application/json">${JSON.stringify(row)}</script>`;
+  const sogou=row=>card('data-ad02_123-a',{title,content,url,...row});
+  const quark=link=>card('s-data-ss_pic_1',{data:{initialData:{titleProps:{content:title,dest_url:url},summaryProps:{content,dest_url:link}}}});
+  assert.equal(parseCards(sogou({isAd:true})+sogou({url:'javascript:void(0)'})+sogou({cardInfo:{isAiSearch:true}}),3,'sogou'),'');
+  assert.equal(parseCards(quark('https://other.example/'),3,'quark'),'');
+  for(const [kind,page] of [['sogou',sogou({})],['quark',quark(url)]]){
+    assert.equal(parseCards(page+page,4,kind),`Title: 丹东东汤温泉酒店\nURL: ${url}\n${content}`);
+  }
+});
+
+test('cold Exa and failed legacy backups do not block later queries or cross-user recovery',async()=>{
+  let exa=0,now=0;const events=[];
+  const search=createSearch([{name:'Exa',async run(){if(++exa===1)throw Error('HTTP 429');return 'primary'}},
+    {name:'百度',async run(){throw Error('HTTP 429')}},{name:'必应',async run(){return 'Title: 单字释义\nURL: https://example.org/b\n无关释义'}},
+    {name:'360 搜索',async run(){throw Error('timeout')}},{name:'搜狗',async run(q){return `Title: 丹东东汤${q}酒店\nURL: https://example.org/h\n位于东汤镇的温泉度假酒店，地址在东汤镇`}}],()=>now);
+  for(const [q,user] of [['甲','a'],['乙','a'],['甲','b']])assert.match(await search(q,5,user,false,'丹东东汤温泉具体有哪些酒店推荐',{order:[],record:e=>events.push(e)}),/搜索来源：搜狗/);
+  assert.equal(exa,1);assert.equal(events.filter(e=>e.source==='搜狗'&&e.status==='hit').length,3);
+  now=120000;assert.match(await search('恢复',5,'a'),/primary/);
+});
+
+test('preserve prior region, requested attribute and entity, reject incidental prices and ambiguous follow-ups',()=>{
+  const history=[{role:'user',content:'辽宁丹东哪儿可以泡温泉'},{role:'assistant',content:'东汤温泉'}];
+  const p=placeLookup(contextualLookup('东汤温泉具体有哪些酒店推荐',history));
+  assert.equal(p.topic,'丹东东汤温泉');assert.ok(p.match('Title: 东汤天沐温泉酒店—官网\n位于丹东凤城东汤镇，提供温泉住宿'));
+  assert.ok(!p.match('Title: 东汤温泉民宿\n安徽庐江的温泉酒店，提供住宿'));
+  const quality=placeLookup('东汤温泉哪家酒店水质最好');assert.match(quality.query,/水质/);assert.match(quality.retry,/水质/);
+  assert.ok(!quality.match('Title: 东汤温泉酒店\n酒店评价很好，停车方便'));
+  assert.equal(placeLookup('帮我查一下这两家酒店明天的房价'),undefined);
+  const room=placeLookup('帮我查一下烟台威斯汀酒店的价格');assert.match(room.query,/房价/);assert.ok(!room.match('Title: 烟台威斯汀酒店\n免费停车，早餐100元'));
+  const ticket=placeLookup('阜新宝地温泉门票哪里买最便宜');assert.match(ticket.query,/团购/);
+  assert.ok(ticket.match('Title: 宝地温泉门票\n地址：阜新县东梁镇。成人票 ¥75 起'));
+  assert.ok(!ticket.match('Title: 宝地温泉门票\n阜新感恩老师特惠活动，成人票 ¥45'));
 });
 
 test('Baidu uses only structured citations and checks local dishes independently of restaurants',()=>{

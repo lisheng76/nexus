@@ -36,6 +36,16 @@ export function freshQuery(q:string){
     }};
 }
 
+// Carry a city only across a direct follow-up on a place named in the last
+// answer. The only additional query token comes from the user's own question.
+export function contextualLookup(q:string,history:{role:string;content:string}[]){
+  const place=placeLookup(q);
+  if(!place?.topic.endsWith('温泉')||place.name!=='hotel'||history.at(-1)?.role!=='assistant'||!history.at(-1)?.content.includes(place.topic))return q;
+  const prior=history.at(-2);
+  const city=prior?.role==='user'&&prior.content.trim().match(/^([\u4e00-\u9fff]{2,6}?)(?:哪儿|哪里|有哪些地方|有什么地方)(?:可以|能)?泡温泉[？?。]?$/)?.[1];
+  return city&&!place.topic.includes(city)?city+q:q;
+}
+
 // Use the user's requested fact to judge a hit, independently of the model's rewritten query.
 export function placeLookup(q:string) {
   const except=q.match(/^(.{2,18}?)除了([^，,？?]{2,10}?)(?:以外|之外|外)?[，, ]*还(?:有|能吃)(?:什么|哪些).*?(?:好吃|美食|小吃)/);
@@ -55,9 +65,13 @@ export function placeLookup(q:string) {
   const kind=excluded?kinds[2]:kinds.find(([,pattern])=>pattern.test(q));
   if (!kind || q.length>80 || /[\n]|预订|订房|预定|下单|帮我订|取消|订票|历史|源码|管理|开发|设计|系统|程序|数据集|文章|论文|图片|视频|翻译|修改|整理成|合同|投诉|发票|怎么做|不联网|不要|别搜|不要搜|离线|无需|密码|账号|用户|手机|邮箱|地址是|电话是/.test(q)) return;
   const [name,pattern,suffix,subject,detail]=kind;
+  // Follow-ups need prior conversation to resolve their entities. Never send
+  // a pronoun as a place or invent the city from an earlier unrelated turn.
+  if(/这[一二两三几]?家|那[一二两三几]?家|上述|刚才|前面|这两个|它们|这边|那里|这里|这两处/.test(q))return;
+  if(name==='hotel' && /明天|今天|后天|今晚|入住|退房/.test(q) && /价格|房价|多少钱|费用/.test(q))return;
   const prefix=q.split(pattern)[0].replace(/^(?:请|麻烦|帮我|查一下|查查|查询|搜索一下|搜索|搜一下|查|推荐|看看|介绍一下|今天|今日|明天|现在|最新|附近|去|在|想去|一下|几个|一些|的|\s)+/g,'');
   const before=except?.[1].replace(/的$/,'')||'';
-  const target=count?list![1]:excluded?(before.endsWith(excluded)?before.slice(0,-excluded.length):before):prefix.split(/有什么|有哪些|哪个|怎么|推荐|好吃的|旅游|[一二两三四五六七八九十\d]+[日天]|比较|应该|游玩|住|附近|周边|景区|今天|明天|后天|昨天|这周|本周|的|[，,？?\s]/)[0];
+  const target=count?list![1]:excluded?(before.endsWith(excluded)?before.slice(0,-excluded.length):before):prefix.split(/具体|到底|都有哪些|有什么|有哪些|哪家|哪几家|哪些|哪个|怎么|推荐|好吃的|旅游|[一二两三四五六七八九十\d]+[日天]|比较|应该|游玩|住|附近|周边|景区|今天|明天|后天|昨天|这周|本周|的|[，,？?\s]/)[0];
   if (!/^[\u4e00-\u9fffA-Za-z]{2,14}$/.test(target)) return;
   const duration=name==='route'?q.match(/[一二两三四五六七八九十\d]+[天日]/)?.[0]:undefined;
   const short=target.replace(/^(?:辽宁|吉林|广东|浙江|江苏|四川|河南|河北|山东|湖南|湖北)省?(?=[\u4e00-\u9fff]{2})/,'');
@@ -65,7 +79,11 @@ export function placeLookup(q:string) {
     const topic=name==='dishes'?locality.replace(/^(.{2,})[县市]$/,'$1'):locality;
   const nearby=/附近|周边/.test(q) && (name==='food'||name==='hotel');
     const weekly=name==='weather'&&/这周|本周/.test(q);
-  const query=count?`${topic} ${count}道特色名小吃 评选结果 公示名单`:nearby?q.trim():weekly?topic+' 本周天气预报 每日气温':name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
+  const quality=name==='hotel' && /水质|泉水/.test(q);
+  const room=name==='hotel' && /价格|房价|多少钱|费用/.test(q);
+  const bargain=name==='ticket' && /便宜|团购|折扣|优惠|哪里买|怎么买/.test(q);
+  const focus=quality?'酒店 水质 温泉水 检测':room?'酒店 房价 每晚 预订价格':bargain?'门票 团购 优惠 价格':name==='hotel'?'酒店 宾馆 推荐':'';
+  const query=count?`${topic} ${count}道特色名小吃 评选结果 公示名单`:nearby?q.trim():focus?target+' '+focus:weekly?topic+' 本周天气预报 每日气温':name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
   // Leave qualifiers such as exact dates, budgets, accessibility and multiple goals to the model.
   if ((!count&&/\d{2,}/.test(q))||/周末|下周|未来|小时|预算|以内|以下|以上|无障碍|儿童|老人|免费|营业|开放时间|评分|亲子|自驾|高铁|宠物|停车|适合|酒店.*餐厅|景点.*美食|行程.*酒店|并|以及|同时/.test(q)) return;
     const retry=topic+' '+({ticket:'门票 成人票 元',hotel:'酒店 地址 交通',dishes:'地方名吃 特色菜',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:weekly?'一周天气预报 最高 最低':(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温'}[name]);
@@ -73,10 +91,16 @@ export function placeLookup(q:string) {
   const needsLocation=name==='hotel'||name==='food';
   function keepsLocation(value:string){
     const compact=value.replace(/\s/g,'');
-    return compact.includes(topic)|| (nearby && Array.from({length:Math.max(0,topic.length-4)},(_,i)=>i+2)
+    const spa=topic.endsWith('温泉') && topic.length>=4 && compact.includes('温泉');
+    const stem=spa?topic.slice(0,-2):'';
+    const splitSpa=spa && (compact.includes(stem)|| (stem.length>=4 && compact.includes(stem.slice(0,2)) && compact.includes(stem.slice(2))));
+    return splitSpa || compact.includes(topic)|| (nearby && Array.from({length:Math.max(0,topic.length-4)},(_,i)=>i+2)
       .some(i=>compact.includes(topic.slice(0,i)) && compact.includes(topic.slice(i))));
   }
-  return {name,query,topic,count,excluded,needsLocation,keepsLocation,retry:count?topic+' 特色名小吃 获评名单 店名':retry,match(text:string,now=Date.now()){
+  const second=quality?topic+' 温泉酒店 水源 矿物质 水质报告':room?topic+' 酒店 客房 大床房 元起':bargain?topic+' 成人票 预订 门票 元起':count?topic+' 特色名小吃 获评名单 店名':retry;
+  const split=topic.endsWith('温泉')&&topic.length>=6?topic.slice(0,2)+' '+topic.slice(2):topic;
+  const alternative=bargain?split+' 门票 去哪儿 成人票':quality?split+' 酒店 水质':room?topic+' 客房 住宿费 元每晚':name==='hotel'&&split!==topic?split+' 酒店 住宿 地址':'';
+  return {name,query:focus&&!nearby?split+' '+focus:query,topic,count,excluded,needsLocation,keepsLocation,quality,bargain,room,alternative,retry:second,match(text:string,now=Date.now()){
     const clean=text.replace(/^URL:.*$/gm,'');
     // City and landmark can occur in separate fields of the same listing, in either order.
     const compact=clean.replace(/\s+/g,'');
@@ -102,7 +126,12 @@ export function placeLookup(q:string) {
           if(Array.from({length:7},(_,i)=>start+i).filter(contains).length<3 || (body.match(/-?\d+\s*(?:℃|°C|度)/g)||[]).length<3)return false;
         }
       }
-    if(name==='ticket' && !/优惠|半票|套票|学生/.test(q) && /优惠|优待|半票|套票|学生/.test(body) && !/(?:成人票|全票|普通票|标准票|景区门票)\s*(?:[:：]|价格)?\s*(?:[¥￥]|\d+\s*元|免费)/.test(body))return false;
+    if(room && !/(?:房价|客房|大床房|双床房|标准间|每晚|住宿费|房型|酒店价格)[^。；]{0,45}(?:[¥￥]\s*\d+|\d+\s*元)|\d+\s*元\s*\/?(?:晚|间)/.test(body))return false;
+    if(quality && (!/水质|泉质|水源|矿物质|偏硅酸|温泉水|检测报告/.test(body)||/纯玩|跟团游|旅行线路/.test(business)))return false;
+    if(name==='hotel' && !nearby && /[\u4e00-\u9fffA-Za-z]{2,}(?:酒店|宾馆|民宿|度假村|客栈|温泉公寓)(?:[（(、，,。·\s—-]|$)/.test(business) && !/视频|攻略|哪家|排行榜/.test(business) && body.length>=8)return true;
+    if(bargain && /教师专享|感恩老师|教师节|仅限会员|已过期|活动已结束|已下架/.test(clean))return false;
+    if(name==='ticket' && !bargain && !/优惠|半票|套票|学生/.test(q) && /优惠|优待|半票|套票|学生/.test(body) && !/(?:成人票|全票|普通票|标准票|景区门票)\s*(?:[:：]|价格)?\s*(?:[¥￥]|\d+\s*元|免费)/.test(body))return false;
+    if(bargain && /门票|成人票|全票/.test(clean) && /(?:售价|成人票|团购价|门票价格|预订价)\s*[:：]?\s*(?:[¥￥]\s*\d+|\d+(?:\.\d+)?\s*元)/.test(body))return true;
     if(name==='ticket' && /采摘/.test(topic))return /(?:门票|票价|成人票|入园费)(?:价格|每人|为|是|[:：\s]){0,8}(?:免费|[¥￥]\s*\d+|\d+(?:\.\d+)?\s*元(?!\s*[/每]?\s*(?:斤|公斤|千克)))|免门票|免费入园/.test(body);
     if(nearby && !/(?:地\s*址|位置|步行|距离|附近|周边|[路街巷]口|\d+号|\d+\s*(?:公里|米)|[东西南北]广场)/.test(body))return false;
     if (!body || (name==='food' && /一网打尽|了解当地饭店排名/.test(body) && !/推荐菜[:：]/.test(body))) return false;
