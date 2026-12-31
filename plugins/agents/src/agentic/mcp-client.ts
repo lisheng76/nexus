@@ -73,13 +73,13 @@ function readHttpResponse(socket: TLSSocket | import("node:net").Socket, timeout
   });
 }
 
-/** Low-level HTTP(S) POST with optional CONNECT proxy tunneling. `proxyUrl` like http://127.0.0.1:7897 */
-export async function rawHttpPost(urlStr: string, payload: string, headers: Record<string, string>, timeoutMs = 60000, proxyUrl = ""): Promise<HttpPostResult> {
+/** Low-level HTTP(S) request with optional CONNECT proxy tunneling. */
+async function rawHttpRequest(urlStr: string, payload: string|null, headers: Record<string, string>, timeoutMs = 60000, proxyUrl = ""): Promise<HttpPostResult> {
   const url = new URL(urlStr);
   const isTls = url.protocol === "https:";
   const port = Number(url.port || (isTls ? 443 : 80));
   const host = url.hostname;
-  const bodyBuf = Buffer.from(payload, "utf8");
+  const bodyBuf = payload===null?null:Buffer.from(payload, "utf8");
   const proxy = proxyUrl ? new URL(proxyUrl) : null;
   return await new Promise((resolve, reject) => {
     const targetHost = proxy ? proxy.hostname : host;
@@ -94,18 +94,23 @@ export async function rawHttpPost(urlStr: string, payload: string, headers: Reco
     const sendAndRead = async (s: TLSSocket | typeof sock) => {
       const path = url.pathname + (url.search || "");
       const headLines = [
-        `POST ${path} HTTP/1.1`,
+        `${bodyBuf===null?'GET':'POST'} ${path} HTTP/1.1`,
         `Host: ${host}${(isTls && port !== 443) || (!isTls && port !== 80) ? `:${port}` : ""}`,
-        `content-type: application/json`,
-        `accept: application/json, text/event-stream`,
+        ...(bodyBuf===null?[
+          `accept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8`,
+          `accept-language: zh-CN,zh;q=0.9,en;q=0.7`,
+        ]:[
+          `content-type: application/json`,
+          `accept: application/json, text/event-stream`,
+          `content-length: ${bodyBuf.length}`,
+        ]),
         `accept-encoding: gzip, deflate, br`,
-        `user-agent: ${BROWSER_UA}`,
-        `content-length: ${bodyBuf.length}`,
+        `user-agent: ${Object.entries(headers).find(([k])=>k.toLowerCase()==='user-agent')?.[1]||BROWSER_UA}`,
         `connection: close`,
-        ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+        ...Object.entries(headers).filter(([k])=>k.toLowerCase()!=='user-agent').map(([k, v]) => `${k}: ${v}`),
       ];
       s.write(headLines.join("\r\n") + "\r\n\r\n");
-      s.write(bodyBuf);
+      if(bodyBuf!==null)s.write(bodyBuf);
       try {
         const res = await readHttpResponse(s, timeoutMs);
         resolve({ status: res.status, headers: res.headers, body: decodeBody(res.body, String(res.headers["content-encoding"] || "")) });
@@ -142,6 +147,16 @@ export async function rawHttpPost(urlStr: string, payload: string, headers: Reco
     });
     sock.setTimeout(Math.min(timeoutMs, 30000), () => fail(new Error("connect timeout")));
   });
+}
+
+/** Low-level HTTP(S) POST with optional CONNECT proxy tunneling. `proxyUrl` like http://127.0.0.1:7897 */
+export async function rawHttpPost(urlStr: string, payload: string, headers: Record<string, string>, timeoutMs = 60000, proxyUrl = ""): Promise<HttpPostResult> {
+  return rawHttpRequest(urlStr,payload,headers,timeoutMs,proxyUrl);
+}
+
+/** Low-level HTTP(S) GET using the same proxy and response decoder as MCP calls. */
+export async function rawHttpGet(urlStr: string, headers: Record<string, string>, timeoutMs = 10000, proxyUrl = ""): Promise<HttpPostResult> {
+  return rawHttpRequest(urlStr,null,headers,timeoutMs,proxyUrl);
 }
 
 /** Extract the JSON-RPC response object for `id` from an SSE or plain JSON body. */
@@ -270,6 +285,18 @@ export class McpPool {
       if (!effectiveProxy || /^HTTP \d{3}:/.test(String((e as Error).message)) || (method === 'tools/call' && !search)) throw e;
       // Retry direct in case the local proxy is down.
       return await rpcOnce("");
+    }
+  }
+
+  /** GET through the same resolved egress proxy as Exa, falling back direct on transport errors. */
+  async httpGet(url: string, headers: Record<string, string> = {}, timeoutMs = 6000): Promise<HttpPostResult> {
+    const effectiveProxy = await this.proxyFor(url);
+    const once = (proxy: string) => rawHttpGet(url, headers, timeoutMs, proxy);
+    try {
+      return await once(effectiveProxy);
+    } catch (e) {
+      if (!effectiveProxy) throw e;
+      return once("");
     }
   }
 

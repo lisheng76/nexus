@@ -52,6 +52,19 @@ test('recent verified topic evidence survives a full cooldown without crossing u
   await assert.rejects(search('月亮岛 最新门票',5,'u1',false,'丹东月亮岛最新门票',{order:[],record(){}}),/限流/);
 });
 
+test('DuckDuckGo Lite/HTML results decode original links and reject challenges, ads and malformed links',async t=>{
+  const {parseDuckDuckGo}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const page=`<a href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://example.org/report')}&amp;rut=x" class='result-link'>OpenAI &amp; research</a><td class='result-snippet'>OpenAI develops AI models.</td>`;
+  assert.equal(parseDuckDuckGo(page,3),'Title: OpenAI & research\nURL: https://example.org/report\nOpenAI develops AI models.');
+  assert.equal(parseDuckDuckGo(page.replace(encodeURIComponent('https://example.org/report'),encodeURIComponent('https://duckduckgo.com/y.js')),3),'');
+  assert.equal(parseDuckDuckGo('<title>DuckDuckGo</title><form id="challenge-form" class="anomaly"></form>',3),'');
+  t.mock.method(getMcpPool(),'httpGet',async()=>({status:200,headers:{},body:page}));
+  t.after(()=>webSearch.reset());
+  t.mock.method(getMcpPool(),'httpRpc',async()=>{throw Error('HTTP 429')});
+  t.mock.method(globalThis,'fetch',async()=>new Response(''));
+  assert.match(await webSearch('OpenAI',3,'duck-test',false,'OpenAI'),/搜索来源：DuckDuckGo/);
+});
+
 test('personal backup ratings decay, demote fast misses, re-evaluate and recover',async()=>{
   const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');
   const event=(source,status,ms)=>({source,status,ms,turn:0});
