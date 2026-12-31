@@ -8,6 +8,8 @@ class Throttled extends Error {
   constructor(readonly retryAfter?:string) { super("限流"); }
 }
 
+const MAX_COOLDOWN=300_000;
+const CAPTCHA_COOLDOWN='60';
 function retryDelay(value:string|undefined,now:number){
   if(!value)return 0;
   const ms=/^\d+$/.test(value)?Number(value)*1000:Date.parse(value)-now;
@@ -152,7 +154,7 @@ function htmlSource(name: string, base: string, bing: boolean|'baidu'|'quark'|'s
       ...(bing==='baidu'?{redirect:'manual',headers:{Accept:'text/html','Accept-Language':'zh-CN,zh;q=0.9','User-Agent':'Nexus/1.10 (web search)'}}:{}) });
     if (!res.ok) {
       await res.body?.cancel();
-      if(res.status>=300 && res.status<400 && (bing==='baidu'||/captcha|verify|punish/i.test(res.headers.get('location')||'')))throw new Throttled('300');
+      if(res.status>=300 && res.status<400 && (bing==='baidu'||/captcha|verify|punish/i.test(res.headers.get('location')||'')))throw new Throttled(CAPTCHA_COOLDOWN);
       if (res.status === 429) {
         throw new Throttled(res.headers.get('retry-after')||undefined);
       }
@@ -165,7 +167,7 @@ function htmlSource(name: string, base: string, bing: boolean|'baidu'|'quark'|'s
       html+=decoder.decode(value,{stream:true});
     }
     html+=decoder.decode();
-    if (/<title>[^<]*(?:captcha|验证码|安全验证|访问异常)/i.test(html)||html.slice(0,2000).includes('_____tmd_____/punish')) throw new Throttled('300');
+    if (/<title>[^<]*(?:captcha|验证码|安全验证|访问异常)/i.test(html)||html.slice(0,2000).includes('_____tmd_____/punish')) throw new Throttled(CAPTCHA_COOLDOWN);
     if(bing==='quark'||bing==='sogou')return parseCards(html,count,bing);
     if(bing==='baidu')return parseBaidu(html,count);
     if(bing==='sights')return parseSights(html,count);
@@ -190,11 +192,13 @@ export function createSearch(sources: Source[], now = Date.now) {
   const primary=sources.find(s=>s.name==='Exa');
   const backups=sources.filter(s=>s!==primary);
   const cooldown = new Map<string, { until: number; reason: string; streak:number; probing?:boolean }>();
+  const inflight = new Set<string>();
   const cache = new Map<string, { expires: number; text: string }>();
   // Recent verified evidence is reused only for the same user and topic, and
   // only after a new goal-specific evidence check passes. It never replaces
   // a live source while that source is available.
   const topicEvidence = new Map<string, { expires:number; source:string; text:string }>();
+  const recentEvidence = new Map<string,{expires:number;source:string;text:string}[]>();
   const pending = new Map<string, Promise<string>>();
   const timeSensitive=(text:string)=>/最新|实时|今天|今日|明天|昨天|天气|新闻|快讯|股价|汇率|行情|热榜|热搜|排行|现在/.test(text);
   async function lookup(query: string, count: number, alternate:boolean,goal:string,feedback:SearchFeedback|undefined,user:string) {
@@ -202,15 +206,33 @@ export function createSearch(sources: Source[], now = Date.now) {
     const leads=new Map<string,string>();
     const place=goal?placeLookup(goal):undefined;
     const requestedRows=place?.count;
-    const evidenceKey=place&&place.topic.length>=4&&!timeSensitive(goal||query)?user+'|'+place.topic:'';
-    const recall=()=>{
-      if(!evidenceKey)return '';
-      const saved=topicEvidence.get(evidenceKey);
-      if(!saved||saved.expires<=now()){if(saved)topicEvidence.delete(evidenceKey);return '';}
-      const result=rankResults(goal||query,`搜索来源：近期已验证资料（${saved.source}）\n${saved.text}`,now());
+    const dynamic=timeSensitive(goal||query);
+    const evidenceKey=place&&place.topic.length>=4&&!dynamic?user+'|'+place.topic:'';
+    const checkEvidence=(source:string,text:string)=>{
+      const result=rankResults(goal||query,`搜索来源：近期已验证资料（${source}）\n${text}`,now());
       if(!result)return '';
       const hasList=!requestedRows||result.split(/\n(?=Title: )/).some(page=>listedRows(page,requestedRows).length || /^Title: .*?(?:评选结果|公示|获评名单).*\nURL: https?:\/\/(?:www|m)\.sohu\.com\/a\//m.test(page));
       return hasList?result:'';
+    };
+    const recall=()=>{
+      if(evidenceKey){
+        const saved=topicEvidence.get(evidenceKey);
+        if(saved&&saved.expires>now()){const result=checkEvidence(saved.source,saved.text);if(result)return result;}
+        else if(saved)topicEvidence.delete(evidenceKey);
+      }
+      for(const saved of recentEvidence.get(user)||[]){
+        if(saved.expires<=now())continue;
+        const result=checkEvidence(saved.source,saved.text);if(result)return result;
+      }
+      return '';
+    };
+    const remember=(text:string,source:string)=>{
+      if(dynamic)return;
+      const list=recentEvidence.get(user)??[];
+      list.unshift({expires:now()+10*60_000,source,text:text.slice(0,12000)});
+      if(list.length>8)list.length=8;
+      if(recentEvidence.size>=64&&!recentEvidence.has(user))recentEvidence.delete(recentEvidence.keys().next().value!);
+      recentEvidence.set(user,list);
     };
     // Keep the preferred provider first, rotate only the fallbacks on a refined query.
     const preferred=feedback?.order||[];
@@ -242,7 +264,9 @@ export function createSearch(sources: Source[], now = Date.now) {
         failures.push(`${source.name} ${backoff.probing?'正在恢复检查':backoff.reason+'，'+Math.ceil((backoff.until-now())/1000)+' 秒后重试'}`);
         return;
       }
+      if(inflight.has(source.name)){record('skipped');failures.push(`${source.name} 正在处理其他检索`);return;}
       if(backoff)backoff.probing=true;
+      inflight.add(source.name);
       active.set(source.name,start);
       try {
         const text = await source.run(source===sights?sightQuery:query, count,controller.signal);
@@ -255,6 +279,7 @@ export function createSearch(sources: Source[], now = Date.now) {
           if(topicEvidence.size>=96)topicEvidence.delete(topicEvidence.keys().next().value!);
           topicEvidence.set(evidenceKey,{expires:now()+10*60_000,source:source.name,text:usable.slice(0,12000)});
         }
+        if(!dynamic && usable.split(/\n(?=Title: )/).some(item=>hasFacts(item,goal||query)))remember(usable,source.name);
         const result=`搜索来源：${source.name}\n${usable.slice(0, 24000)}`;
         if (goal) {
           const useful=rankResults(goal,result,now());
@@ -299,12 +324,12 @@ export function createSearch(sources: Source[], now = Date.now) {
         const reason = limited ? "限流" : /timeout|timed out/i.test(msg) ? "连接超时" : "暂时不可用";
         const previous=cooldown.get(source.name);
         const streak=previous?.reason===reason?previous.streak+Number(previous===backoff):1;
-        const requested=retryDelay((error as {retryAfter?:string})?.retryAfter,now());
-        const delay=Math.max(requested||Math.min(limited?900000:120000,(limited?120000:15000)*2**Math.min(5,streak-1)),(previous?.until||0)-now());
+        const requested=Math.min(MAX_COOLDOWN,retryDelay((error as {retryAfter?:string})?.retryAfter,now()));
+        const delay=Math.min(MAX_COOLDOWN,Math.max(requested||Math.min(MAX_COOLDOWN,(limited?120000:15000)*2**Math.min(5,streak-1)),(previous?.until||0)-now()));
         record(limited?'limited':'offline',delay);
         cooldown.set(source.name, { until: now() + delay, reason,streak });
         failures.push(`${source.name} ${reason}`);
-      }finally{active.delete(source.name);if(backoff)backoff.probing=false;}
+      }finally{inflight.delete(source.name);active.delete(source.name);if(backoff)backoff.probing=false;}
     }
     async function worker(){
       while(!winner && !controller.signal.aborted && cursor<order.length)await attempt(order[cursor++]);
@@ -353,7 +378,7 @@ export function createSearch(sources: Source[], now = Date.now) {
     pending.set(key, job);
     return job;
   };
-  search.reset=()=>{cooldown.clear();cache.clear();topicEvidence.clear();pending.clear();};
+  search.reset=()=>{cooldown.clear();inflight.clear();cache.clear();topicEvidence.clear();recentEvidence.clear();pending.clear();};
   return search;
 }
 
@@ -369,7 +394,7 @@ const duck:Source={name:'DuckDuckGo',async run(query,count,signal){
   if(signal?.aborted)throw Error('aborted');
   if(res.status===429)throw new Throttled(res.headers['retry-after']||undefined);
   if(res.status<200||res.status>=300)throw Error(`HTTP ${res.status}`);
-  if(/anomaly\.js|anomaly-modal|challenge-form|captcha/i.test(res.body))throw new Throttled('300');
+  if(/anomaly\.js|anomaly-modal|challenge-form|captcha/i.test(res.body))throw new Throttled(CAPTCHA_COOLDOWN);
   return parseDuckDuckGo(res.body,count);
 }};
 export const webSearch = createSearch([exa, sights, so, duck, sogou, quark, baidu, bing]);

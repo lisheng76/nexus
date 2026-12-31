@@ -253,6 +253,13 @@ test('separate admission charges from produce prices and distinguish weak result
   assert.ok(!ask.match('Title: 资中血橙采摘园门票\n门票未知，血橙采摘每人10元/斤'));
 });
 
+test('huge Retry-After is bounded so one daily limit cannot lock search for hours',async()=>{
+  let now=0;const events=[];
+  const search=createSearch([{name:'Exa',run:async()=>{throw Object.assign(Error('HTTP 429'),{retryAfter:'49038'})}},{name:'百度',run:async()=>{throw Object.assign(Error('HTTP 429'),{retryAfter:'300'})}}],()=>now);
+  await assert.rejects(search('test',3,'u',false,'',{order:[],record:e=>events.push(e)}));
+  assert.deepEqual(events.filter(e=>e.status==='limited').map(e=>e.retryMs),[300000,300000]);
+});
+
 test('rate limits honor Retry-After, grow on failed probes, and allow only one recovery request',async()=>{
   let now=0,attempts=0,release;const events=[];
   const ask=createSearch([{name:'Exa',async run(){attempts++;if(attempts===1)throw Object.assign(Error('HTTP 429'),{retryAfter:'180'});
