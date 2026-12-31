@@ -7,7 +7,9 @@ import {rateBackups,type Vote} from './source-rating.js';
 type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string;repairedBy?:string};
 type Attempt=SearchTrace & {turn:number};
 type QueryShape='original'|'compact';
-export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];online?:{repairs:number;changes:number};partial?:boolean;modelFirst?:boolean;queries?:{family:string;turn:number;shape:QueryShape}[];delivery?:{total:number;verified:number;recovered:number};transfer?:import('./transfer.js').Transfer};
+export type RecoveryAction='planned'|'retry'|'alternative'|'model';
+type Recovery={family:string;turn:number;action:RecoveryAction;ok:boolean};
+export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];online?:{repairs:number;changes:number};partial?:boolean;modelFirst?:boolean;queries?:{family:string;turn:number;shape:QueryShape}[];recoveries?:Recovery[];delivery?:{total:number;verified:number;recovered:number};transfer?:import('./transfer.js').Transfer};
 type Sample={outcome:string;tools:string};
 type Score={n:number;ok:number;ms:number;streak:number;calls:number};
 function sample(table:Map<string,Score>,key:string,ok:boolean,ms:number,calls=1){
@@ -23,6 +25,7 @@ function best(table:Map<string,Score>){
 // Each independent task votes once per option. A later recovery must also lead to a completed run.
 export function adaptation(rows:Sample[],allowed:Set<string>,related:Sample[]=[]){
   const recovery=new Map<string,Map<string,Score>>();
+  const searchRecoveries=new Map<string,Map<string,Score>>();
   const votes:Vote[]=[];
   for(const row of related.slice().reverse()){
     if(!['完成','未确认','停滞','上限'].includes(row.outcome))continue;
@@ -62,6 +65,23 @@ export function adaptation(rows:Sample[],allowed:Set<string>,related:Sample[]=[]
       if(!attempts.length)continue;
       if(!queries.has(family))queries.set(family,new Map());
       sample(queries.get(family)!,shape,done&&attempts.some(e=>e.status==='hit'),attempts.reduce((sum,e)=>sum+e.ms,0),attempts.length);
+    }
+    if((!trace.transfer||trace.transfer.device===device) && trace.recoveries?.length){
+      const families=new Set(trace.recoveries.map(r=>r.family));
+      for(const family of families){
+        const turns=[...new Set(trace.recoveries.filter(r=>r.family===family).map(r=>r.turn))].sort((a,b)=>a-b);
+        let failed=false;const seen=new Set<string>();
+        for(const turn of turns){
+          const rowsForTurn=trace.recoveries.filter(r=>r.family===family&&r.turn===turn);
+          const action=rowsForTurn[0].action,ok=rowsForTurn.some(r=>r.ok);
+          if(failed&&!seen.has(action)){
+            if(!searchRecoveries.has(family))searchRecoveries.set(family,new Map());
+            sample(searchRecoveries.get(family)!,action,done&&ok,0);
+            seen.add(action);
+          }
+          if(!ok)failed=true;
+        }
+      }
     }
     if(actual.length){
       const hit=actual.find(e=>e.status==='hit');
@@ -109,14 +129,23 @@ export function adaptation(rows:Sample[],allowed:Set<string>,related:Sample[]=[]
   const recent=coverage.slice(-5);
   const earlyReview=recent.length>=3 && recent.filter(ok=>!ok).length>recent.length/2 && !recent.slice(-2).every(Boolean);
   if(earlyReview)lessons.unshift(`近期 ${recent.length} 次多项交付中 ${recent.filter(ok=>!ok).length} 次有缺项。优先检查缺项，避免反复处理已有结果。`);
+  const rankRecovery=(family:string)=>{
+    const options=searchRecoveries.get(family);if(!options)return [] as RecoveryAction[];
+    return [...options].filter(([,s])=>s.ok>0&&s.streak<2)
+      .sort(([,a],[,b])=>b.ok/b.n-a.ok/a.n||a.ms/a.n-b.ms/b.n||b.ok-a.ok)
+      .map(([action])=>action as RecoveryAction);
+  };
+  const recoveryReport=Object.fromEntries([...searchRecoveries.keys()].map(family=>[family,rankRecovery(family)]));
   return {
-    trace,order,ratings,preferModel,lessons,earlyReview,
+    trace,order,ratings,preferModel,lessons,earlyReview,recoveryReport,
     compactFirst(family:string){
       const scores=queries.get(family),compact=scores?.get('compact'),original=scores?.get('original');
       if(!compact||!original||compact.streak>=2||!compact.ok)return false;
       return compact.n<3 ? !compact.streak&&original.streak>0 : best(scores!)[0]==='compact';
     },
     recordQuery(family:string,turn:number,shape:QueryShape){(trace.queries??=[]).push({family,turn,shape});},
+    recordRecovery(family:string,turn:number,action:RecoveryAction,ok:boolean){(trace.recoveries??=[]).push({family,turn,action,ok});},
+    recoveryOrder:rankRecovery,
     continuation(){
       if(!trace.steps.length || trace.steps.some(s=>s.failed))return '';
       const rounds=[...new Set(trace.steps.map(s=>s.round))];

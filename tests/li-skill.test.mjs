@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { skillLearning } from '../plugins/agents/src/agentic/skill-learning.ts';
 import { runAgenticLoop } from '../plugins/agents/src/agentic/loop.ts';
 import { personalPolicy } from '../plugins/agents/src/agentic/personal-policy.ts';
+import { adaptation } from '../plugins/agents/src/agentic/adaptation.ts';
 
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'li-skill-'));
@@ -270,6 +271,21 @@ test('RSI ranks completed paths after the same prefix and clears history on expl
   }
   const hint=()=>{const p=personalPolicy(ctx,'修改文档');p.round();p.observe('read_file',false,'');return p.adaptive.continuation();};
   assert.match(hint(),/read_file → grep/);personalPolicy(ctx,'回退个人策略 编辑');assert.equal(hint(),'');
+});
+
+test('search recovery learns which controlled query action works after failure and reports it without raw text',t=>{
+  const {ctx,db}=fixture(t);
+  const sample=(outcome,recoveries)=>({outcome,tools:JSON.stringify({_trace:{sources:[],steps:[],recoveries}})});
+  const ok=[{family:'ticket',turn:0,action:'planned',ok:false},{family:'ticket',turn:1,action:'alternative',ok:true}];
+  const bad=[{family:'ticket',turn:0,action:'planned',ok:false},{family:'ticket',turn:1,action:'retry',ok:false}];
+  const p=personalPolicy(ctx,'天气');
+  db.run('INSERT INTO li_task_metrics(owner,kind,version,at,outcome,rounds,calls,errors,repeats,first_ms,ms,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)','u','快速查询',0,new Date().toISOString(),'完成',1,2,0,0,1,2,JSON.stringify({_trace:JSON.parse(sample('完成',ok).tools)._trace}));
+  const learned=adaptation([sample('完成',ok),sample('完成',ok),sample('未确认',bad)],new Set(['web_search']));
+  assert.deepEqual(learned.recoveryOrder('ticket'),['alternative']);
+  assert.match(learned.recoveryReport.ticket.join(' '),/alternative/);
+  assert.doesNotMatch(JSON.stringify(learned.recoveryReport),/private|query/i);
+  p.round();p.finish(false);
+  assert.match(readFileSync(join(ctx.memoryRoot,'li-rsi.md'),'utf8'),/搜索失败后恢复顺序|恢复顺序/);
 });
 
 test('unsupported weekend quotes cannot stream or promote a false completion',async t=>{

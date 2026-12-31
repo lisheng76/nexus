@@ -49,6 +49,21 @@ test('weekend follow-up uses at most two searches and retains the resolved dates
   for(const d of weekendDates(prompt))assert.ok(r.text.includes(d));
 });
 
+test('follow-up context keeps the city and cooled searches reuse prior conversation evidence with a clear limit',async t=>{
+  const queries=[];
+  const {run,events}=await fixture(t,({messages})=>messages.at(-1).content.includes('停止调用工具')?message('根据之前查到的资料，丹东月亮岛位于振兴区，适合游玩。'):message('',tool('web_search',{query:'月亮岛附近住宿'})));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async ctx=>{
+    queries.push(ctx.searchGoal);
+    for(const source of ['Exa','360 搜索','搜狗','夸克','百度','必应'])ctx.searchFeedback.record({source,status:'skipped',ms:0,retryMs:50000});
+    return {isError:true,text:'各来源均处于冷却'};
+  });
+  const history=[{role:'user',content:'丹东月亮岛自驾怎么走'},{role:'assistant',content:'丹东月亮岛位于丹东市振兴区，江心岛免费开放，适合看江景，建议傍晚前往并预留返程时间。'}];
+  const r=await run({prompt:'月亮岛附近有什么住宿推荐',history});
+  assert.ok(queries.every(q=>q.includes('丹东月亮岛')));
+  assert.match(r.text,/丹东月亮岛/);assert.match(r.text,/未重新联网核实|尚未核实/);
+  assert.equal(events.length,1);
+});
+
 test('unsupported distance and amount cannot be streamed or retained after revision',async t=>{
   let shown='',calls=0;
   const {run}=await fixture(t,()=>++calls===1?message('',tool('web_search',{query:'朝阳庵村 交通'})):message('可从镇上前往。\n距离20公里，包车300元。'));

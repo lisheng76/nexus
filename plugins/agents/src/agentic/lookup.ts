@@ -37,6 +37,18 @@ export function freshQuery(q:string){
     }};
 }
 
+function cityBefore(topic:string,text:string){
+  const index=text.indexOf(topic);if(index<=0)return '';
+  for(const length of [3,2]){
+    if(index<length)continue;
+    const candidate=text.slice(index-length,index);
+    if(!/^[\u4e00-\u9fff]+$/.test(candidate))continue;
+    if(/[帮我请查搜看推荐附近周边在去到的了是有个这那什么哪里怎么给与和及或再还也就都只省市区县镇村街路于从向往]/.test(candidate))continue;
+    return candidate;
+  }
+  return '';
+}
+
 // Carry a city only across a direct follow-up on a place named in the last
 // answer. The only additional query token comes from the user's own question.
 export function contextualLookup(q:string,history:{role:string;content:string}[]){
@@ -52,11 +64,22 @@ export function contextualLookup(q:string,history:{role:string;content:string}[]
       if(city&&last?.role==='assistant'&&last.content.includes(city)&&last.content.includes(follow[1])&&!full.includes(city))q=q.replace(full,city+full);
     }
   }
-  const place=placeLookup(q);
-  if(!place?.topic.endsWith('温泉')||place.name!=='hotel'||history.at(-1)?.role!=='assistant'||!history.at(-1)?.content.includes(place.topic))return q;
-  const prior=history.at(-2);
-  const city=prior?.role==='user'&&prior.content.trim().match(/^([\u4e00-\u9fff]{2,6}?)(?:哪儿|哪里|有哪些地方|有什么地方)(?:可以|能)?泡温泉[？?。]?$/)?.[1];
-  return city&&!place.topic.includes(city)?city.replace(/市$/,'')+q:q;
+  let place=placeLookup(q);
+  if(place?.topic.endsWith('温泉')&&place.name==='hotel'&&history.at(-1)?.role==='assistant'&&history.at(-1)?.content.includes(place.topic)){
+    const prior=history.at(-2);
+    const city=prior?.role==='user'&&prior.content.trim().match(/^([\u4e00-\u9fff]{2,6}?)(?:哪儿|哪里|有哪些地方|有什么地方)(?:可以|能)?泡温泉[？?。]?$/)?.[1];
+    if(city&&!place.topic.includes(city)){q=city.replace(/市$/,'')+q;place=placeLookup(q);}
+  }
+  // For any self-contained place lookup, inherit a city only when the current
+  // question names the same place without an explicit city and recent user or
+  // assistant context already paired that place with one.
+  if(place&&!cityBefore(place.topic,q)){
+    const recent=history.slice(-10).reverse();
+    const city=recent.filter(m=>m.role==='user').map(m=>cityBefore(place.topic,m.content)).find(Boolean)
+      ||recent.map(m=>cityBefore(place.topic,m.content)).find(Boolean);
+    if(city&&!q.includes(city))q=q.replace(place.topic,city+place.topic);
+  }
+  return q;
 }
 
 // Use the user's requested fact to judge a hit, independently of the model's rewritten query.
@@ -85,10 +108,10 @@ export function placeLookup(q:string) {
   // a pronoun as a place or invent the city from an earlier unrelated turn.
   if(/这[一二两三几]?家|那[一二两三几]?家|上述|刚才|前面|这两个|它们|这边|那里|这里|这两处/.test(q))return;
   if(name==='hotel' && /明天|今天|后天|今晚|入住|退房/.test(q) && /价格|房价|多少钱|费用/.test(q))return;
-  let prefix=q.split(pattern)[0].replace(/^(?:请问|请|麻烦|帮我|查一下|查查|查询|搜索一下|搜索|搜一下|查|推荐|看看|介绍一下|今天|今日|明天|现在|最新|附近|去|在|想去|一下|几个|一些|的|\s)+/g,'');
+  let prefix=q.split(pattern)[0].replace(/^(?:请问|请|麻烦|帮我|帮忙|给我|查一下|查查|查询|搜索一下|搜索|搜一下|查|推荐|看看|介绍一下|今天|今日|明天|现在|最新|附近|去|在|想去|一下|几个|一些|做一个|做个|制定|规划一下|规划|安排一下|安排|写个|写一份|整理一下|的|\s)+/g,'');
   if(name==='ticket')prefix=prefix.replace(/(?:是否)?(?:需不需要|需要|要不要|要|收不收|收取|收|有无|有没有|有|用不用|需购)?(?:购买|买|花钱买)?的?$/,'');
   const before=except?.[1].replace(/的$/,'')||'';
-  const target=count?list![1]:excluded?(before.endsWith(excluded)?before.slice(0,-excluded.length):before):prefix.split(/具体|到底|都有哪些|有什么|有哪些|哪家|哪几家|哪些|哪个|怎么|推荐|好吃的|旅游|[一二两三四五六七八九十\d]+[日天]|比较|应该|游玩|住|附近|周边|景区|今天|明天|后天|昨天|这周|本周|这个周末|下个?周末|的|[，,？?\s]/)[0];
+  const target=count?list![1]:excluded?(before.endsWith(excluded)?before.slice(0,-excluded.length):before):prefix.split(/具体|到底|都有哪些|有什么|有哪些|哪家|哪几家|哪些|哪个|怎么|推荐|好吃的|旅游|开放吗|营业吗|好玩吗|值得去吗|收费吗|免费吗|是否|能否|冬天|冬季|夏天|夏季|春天|春季|秋天|秋季|全年|节假日|周末|[一二两三四五六七八九十\d]+[日天]|比较|应该|游玩|住|附近|周边|景区|今天|明天|后天|昨天|这周|本周|这个周末|下个?周末|的|[，,？?\s]/)[0];
   if (!/^[\u4e00-\u9fffA-Za-z]{2,14}$/.test(target)) return;
   const duration=name==='route'?q.match(/[一二两三四五六七八九十\d]+[天日]/)?.[0]:undefined;
   const short=target.replace(/^(?:辽宁|吉林|广东|浙江|江苏|四川|河南|河北|山东|湖南|湖北)省?(?=[\u4e00-\u9fff]{2})/,'');
@@ -113,23 +136,29 @@ export function placeLookup(q:string) {
     const spa=topic.endsWith('温泉') && topic.length>=4 && compact.includes('温泉');
     const stem=spa?topic.slice(0,-2):'';
     const splitSpa=spa && (compact.includes(stem)|| (stem.length>=4 && compact.includes(stem.slice(0,2)) && compact.includes(stem.slice(2))));
-    return splitSpa || compact.includes(topic)|| (nearby && Array.from({length:Math.max(0,topic.length-4)},(_,i)=>i+2)
-      .some(i=>compact.includes(topic.slice(0,i)) && compact.includes(topic.slice(i))));
+    const splitCity=Array.from({length:Math.max(0,Math.min(3,topic.length-4)+1)},(_,i)=>i+2)
+      .some(i=>compact.includes(topic.slice(0,i)) && compact.includes(topic.slice(i)));
+    return splitSpa || compact.includes(topic)|| splitCity;
   }
   const second=dayTrip?topic+' 游玩时间 设施 开放时间':quality?topic+' 温泉酒店 水源 矿物质 水质报告':room?topic+' 酒店 客房 大床房 元起':bargain?topic+' 成人票 预订 门票 元起':count?topic+' 特色名小吃 获评名单 店名':retry;
   const split=topic.endsWith('温泉')&&topic.length>=(room?8:6)?topic.slice(0,2)+' '+topic.slice(2):topic;
   const alternative=bargain?split+' 门票 去哪儿 成人票':quality?split+' 酒店 水质':room?split+' 酒店 标间 元/间':name==='hotel'&&split!==topic?split+' 酒店 住宿 地址':'';
   const entity=split.split(' ').at(-1)!;
   const admission=name==='ticket'&&/门票吗|需要买?门票|是否.*门票|需不需要门票/.test(q);
-  const primary=admission?`${topic} 门票 免费开放 收费`:room&&!quality&&!nearby?`${split}酒店 房价 每晚 元起${dates?' '+dates.join(' '):''}`:focus&&!nearby?split+' '+focus:query;
+  const primary=admission?`${topic} 门票 开放时间 免费`:room&&!quality&&!nearby?`${split}酒店 房价 每晚 元起${dates?' '+dates.join(' '):''}`:focus&&!nearby?split+' '+focus:query;
   return {name,query:primary,topic,count,excluded,needsLocation,keepsLocation,quality,bargain,room,entity,dates,dayTrip,alternative,retry:second,match(text:string,now=Date.now()){
     const clean=text.replace(/^URL:.*$/gm,'');
     // City and landmark can occur in separate fields of the same listing, in either order.
     const compact=clean.replace(/\s+/g,'');
-    const located=keepsLocation(compact) || (name==='ticket'&&topic.endsWith('采摘园')&&topic.length>=7&&compact.includes(topic.slice(0,-3))&&compact.includes('采摘'));
+    const located=keepsLocation(compact) || (name==='ticket'&&topic.endsWith('采摘园')&&topic.length>=6&&compact.includes('采摘')&&compact.includes(topic.slice(0,2))&&compact.includes(topic.slice(2,4)));
     if (!located || /_百度百科|百度地图|高德地图/.test(clean)) return false;
+    if(name==='route'){
+      const text=clean.replace(/^(?:Title|Published|Author):.*$/gm,'');
+      const markers=(text.match(/古镇|文庙|寺庙|景区|公园|纪念馆|博物馆|风景区|大桥|索道|湖|山|洞|街|塔|寺|宫|祠|故居|游乐场|美术馆|夜市|度假区/g)||[]).length;
+      if(markers>=2 && /路线|攻略|游览|游玩|一日游|两日游|景点|度假区/.test(text))return true;
+    }
     if(dayTrip && tripFacts(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')).usable)return true;
-    if(admission&&/(?:无需|不收取?|不用购买|不需要|免收)门票|(?:景区|公园|园区|景点|入园|门票|对公众|向市民)\s*(?:为|是|[:：])?\s*免费(?:开放|入园|参观|[。 ，,；]|$)/.test(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')))return true;
+    if(admission&&/(?:无需|不收取?|不用购买|不需要|免收)门票|(?:景区|公园|园区|景点|入园|门票|对公众|向市民)\s*(?:为|是|[:：])?\s*免费(?:开放|入园|参观|[。 ，,；]|$)|免费(?:开放|入园|参观)/.test(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')))return true;
     if(room&&!nearby&&!quality)return /酒店|宾馆|民宿|住宿|度假村|房价|客房|标间|套房|别墅/.test(clean)&&roomRates(text,entity).length>0;
     const business=clean.split('\n')[0].replace(/^Title:\s*/,'').split(/地址|电话|周边|附近|预订|攻略/)[0];
     const listing=nearby && /[\u4e00-\u9fff]{2,}[（(][^()（）\n]{1,24}店[）)]/.test(business);

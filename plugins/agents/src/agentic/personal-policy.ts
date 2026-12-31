@@ -75,6 +75,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       const a=historyFor(k,read(k));
       for(const lesson of a.lessons)lines.push(`- ${k} · ${lesson}`);
       if(a.order.length)lines.push(`- ${k} · Exa 不可用时优先尝试 ${a.order.join(' → ')}`);
+      for(const [family,actions] of Object.entries(a.recoveryReport))if(actions.length)lines.push(`- ${k} · ${family} 搜索失败后恢复顺序 ${actions.join(' → ')}`);
       for(const s of a.ratings)lines.push(`- ${k} · ${s.name} · 评分 ${(100*s.score).toFixed(1)} · ${s.n} 项任务 · 加权命中 ${Math.round(s.hit*100)}% · 命中且任务通过 ${Math.round(s.accepted*100)}% · 可用 ${Math.round(s.available*100)}% · ${s.ms}ms`);
       if(a.preferModel)lines.push(`- ${k} · 补查更有效，下次由模型拟定首个查询词`);
     }

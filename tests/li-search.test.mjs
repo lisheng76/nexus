@@ -21,6 +21,37 @@ test('admission questions separate the park from the verb and reject free parkin
   }
 });
 
+test('place questions keep the entity across seasons, planning verbs and transit context',()=>{
+  const history=[{role:'user',content:'丹东月亮岛自驾怎么走'},{role:'assistant',content:'丹东月亮岛位于丹东市振兴区'}];
+  const cases=[
+    ['月亮岛附近有什么住宿推荐','丹东月亮岛','hotel'],
+    ['月亮岛冬天开放吗，需要门票吗','丹东月亮岛','ticket'],
+    ['帮我规划一下丹东月亮岛的冬季游玩路线','丹东月亮岛','route'],
+    ['帮我做一个资中两日游攻略','资中','route'],
+    ['内江石板河门票多少钱','内江石板河','ticket'],
+  ];
+  for(const [request,topic,name] of cases){const p=placeLookup(contextualLookup(request,history));assert.equal(p?.topic,topic);assert.equal(p?.name,name);}
+  const bus=placeLookup('丹东月亮岛怎么过去，有公交吗');
+  assert.ok(bus.match('Title: 月亮岛公交站\nURL: https://example.org/bus\n丹东127路公交车经过月亮岛桥北'));
+  const ticket=placeLookup('内江石板河门票多少钱');
+  assert.ok(ticket.match('Title: 石板河景区 门票与游玩信息\nURL: https://example.org/ticket\n内江·威远。石板河景区门票大小同价 ¥25'));
+});
+
+test('recent verified topic evidence survives a full cooldown without crossing users or inventing new facts',async()=>{
+  let phase=0,now=0;const events=[];
+  const search=createSearch([
+    {name:'Exa',async run(){if(phase++)throw Error('HTTP 429');return 'Title: 月亮岛旅游度假区\nURL: https://example.org/moon\n月亮岛位于丹东市，免费开放，适合游玩。'}},
+    {name:'360 搜索',async run(){throw Error('HTTP 429')}},
+  ],()=>now);
+  const first=await search('月亮岛 游玩',5,'u1',false,'丹东月亮岛有什么好玩的景点',{order:[],record:e=>events.push(e)});
+  assert.match(first,/免费开放/);
+  const cached=await search('月亮岛 门票',5,'u1',false,'丹东月亮岛需要门票吗',{order:[],record:e=>events.push(e)});
+  assert.match(cached,/近期已验证资料/);assert.match(cached,/免费开放/);
+  await assert.rejects(search('月亮岛 门票',5,'u2',false,'丹东月亮岛需要门票吗',{order:[],record(){}}),/限流/);
+  now=700000;phase=1;
+  await assert.rejects(search('月亮岛 最新门票',5,'u1',false,'丹东月亮岛最新门票',{order:[],record(){}}),/限流/);
+});
+
 test('personal backup ratings decay, demote fast misses, re-evaluate and recover',async()=>{
   const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');
   const event=(source,status,ms)=>({source,status,ms,turn:0});
