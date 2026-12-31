@@ -64,10 +64,118 @@ test('search source config merges system defaults and personal overrides without
 
 test('SearXNG JSON results require real links and factual snippets',async()=>{
   const {parseSearxng}=await import('../plugins/agents/src/agentic/web-search.ts');
-  const raw=JSON.stringify({results:[{title:'丹东月亮岛',url:'https://example.org/moon',content:'丹东月亮岛免费开放，适合游玩。'},{title:'bad',url:'javascript:alert(1)',content:'丹东月亮岛免费开放'},{title:'empty',url:'https://example.org/e',content:''}]});
+  const raw=JSON.stringify({results:[{title:'丹东月亮岛',url:'https://example.org/moon',content:'丹东月亮岛免费开放，适合游玩。'},{title:'bad',url:'javascript:alert(1)',content:'丹东月亮岛免费开放'},{title:'empty',url:'https://example.org/e',content:''},{title:'验证页',url:'https://example.org/v',content:'{"msg":"您的网络好像不太给力，请稍后再试","code":406,"customData":{"verifyPageUrl":"https://verify.example"}}'}]});
   assert.equal(parseSearxng(raw,5),'Title: 丹东月亮岛\nURL: https://example.org/moon\n丹东月亮岛免费开放，适合游玩。');
   assert.equal(parseSearxng('{"results":[]}',5),'');assert.equal(parseSearxng('<html>challenge</html>',5),'');
   assert.equal(parseSearxng(JSON.stringify({results:[{title:'AI summary',url:'https://ai.so.com/search/so123',content:'丹东月亮岛免费开放'}]}),5),'');
+});
+
+test('self-hosted SearXNG handles concurrent searches and ignores filler words in relevance checks',async()=>{
+  const seen=[];let release;const gate=new Promise(resolve=>release=resolve);
+  const search=createSearch([{name:'SearXNG',kind:'searxng',async run(query){
+    seen.push(query);await gate;
+    return `Title: 小黑牛烤肉(锦山店)\nURL: http://127.0.0.1/${seen.length}\n小黑牛烤肉 丹东 锦山店 营业到22点。`;
+  }}]);
+  const first=search('"小黑牛烤肉" 丹东 几点 营业 晚上',3,'u1');
+  const second=search('小黑牛烤肉 丹东 锦山店 排队',3,'u2');
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(seen.length,2);release();
+  const [a,b]=await Promise.all([first,second]);
+  assert.match(a,/小黑牛烤肉/);assert.match(b,/小黑牛烤肉/);
+});
+
+test('SearXNG normalizes conversational queries and builds a shorter fallback',async()=>{
+  const {normalizeSearchQuery,simplifySearchQuery}=await import('../plugins/agents/src/agentic/web-search.ts');
+  assert.equal(normalizeSearchQuery('请问沈阳站附近有性价比高的宾馆推荐吗？'),'沈阳站附近有性价比高的宾馆推荐');
+  assert.equal(normalizeSearchQuery('"小黑牛烤肉" 丹东 营业时间'),'"小黑牛烤肉" 丹东 营业时间');
+  assert.equal(simplifySearchQuery('小黑牛烤肉 丹东 0415-2181333 opening hours 营业时间'),'小黑牛烤肉 丹东 0415-2181333 营业时间');
+  assert.equal(simplifySearchQuery('丹东 阿里郎烤肉  strøm 韩国烤肉 振兴区 推荐'),'丹东 阿里郎烤肉 strøm 韩国烤肉 振兴区 推荐');
+  assert.equal(normalizeSearchQuery('  “丹东 旅游”  '),'“丹东 旅游”');
+});
+
+test('SearXNG retries with simplified keywords and merges unique results when the first query is noisy',async t=>{
+  const {createServer}=await import('node:http');
+  const {searxngSource}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const queries=[];let calls=0;
+  const server=createServer((req,res)=>{
+    const q=new URL(req.url,'http://127.0.0.1').searchParams.get('q')||'';queries.push(q);calls++;
+    const results=calls===1
+      ? [{title:'小黑牛烤肉',url:'https://example.org/a',content:'小黑牛烤肉丹东店营业时间10:00至21:00。'}]
+      : [{title:'小黑牛烤肉',url:'https://example.org/a',content:'小黑牛烤肉丹东店营业时间10:00至21:00。'},{title:'小黑牛烤肉锦山店',url:'https://example.org/b',content:'锦山店营业到22点，地址在锦山大街。'}];
+    res.setHeader('content-type','application/json');res.end(JSON.stringify({results}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const source=searxngSource(`http://127.0.0.1:${server.address().port}`,'SearXNG');
+  const out=await source.run('请问 小黑牛烤肉 丹东 0415-2181333 opening hours 营业时间？',3);
+  assert.equal(queries.length,2);
+  assert.match(queries[0],/0415-2181333/);
+  assert.equal(queries[1],'小黑牛烤肉 丹东 0415-2181333 营业时间');
+  assert.match(out,/example\.org\/a/);assert.match(out,/example\.org\/b/);
+  assert.equal((out.match(/example\.org\/a/g)||[]).length,1);
+});
+
+test('SearXNG counts relevant rows, keeps query constraints and deduplicates across pages',async t=>{
+  const {createServer}=await import('node:http');
+  const {searxngSource}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const q='site:example.org "Atlas SDK" 3.2 pricing';
+  const requests=[];
+  const row=(id,title,host='example.org')=>({title,url:`https://${host}/${id}`,content:'Release information and pricing for developers.'});
+  const server=createServer((req,res)=>{
+    const params=new URL(req.url,'http://localhost').searchParams;
+    requests.push([params.get('q'),params.get('pageno')]);
+    const first=row('a','Atlas SDK 3.2 pricing');
+    res.end(JSON.stringify({results:requests.length===1?[first,row('b','Atlas SDK 3.20'),row('c','Atlas SDK 3.2','example.org.invalid'),row('d','Atlas tools 3.2')]:[first,row('e','Atlas SDK 3.2 documentation')]}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const src=searxngSource(`http://127.0.0.1:${server.address().port}`);
+  const text=await src.run(q,5);
+  assert.deepEqual(requests,[[q,'1'],[q,'2']]);
+  assert.deepEqual(text.match(/^URL: .+$/gm),['URL: https://example.org/a','URL: https://example.org/e']);
+});
+
+test('irrelevant first page triggers a second page even when the raw result count is high',async t=>{
+  const {createServer}=await import('node:http');
+  const {searxngSource}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const server=createServer((req,res)=>{
+    const page=new URL(req.url,'http://localhost').searchParams.get('pageno');
+    res.end(JSON.stringify({results:Array.from({length:6},(_,i)=>({title:page==='1'?'Python introduction':'Python asyncio timeout',url:`http://127.0.0.1/${page}/${i}`,content:page==='1'?'Basic programming concepts':'Asyncio timeout cancels a task after the deadline.'}))}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const search=createSearch([searxngSource(`http://127.0.0.1:${server.address().port}`,'Local')]);
+  const out=await search('Python asyncio timeout',3,'u');
+  assert.equal(out.match(/^Title: /gm)?.length,3);
+  assert.doesNotMatch(out,/introduction/);
+});
+
+test('SearXNG rejects homepages, stale comparisons and business hours without a time',async t=>{
+  const {createServer}=await import('node:http');
+  const {searxngSource}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const server=createServer((req,res)=>{
+    const results=['Atlas software for teams','Atlas pricing starts at $2','Atlas comparison 2025','Atlas comparison 2026','门店营业时间请咨询','周一至周五营业到21:30'].map((content,i)=>({content,title:'Atlas',url:`https://example.org/${i}`}));
+    res.end(JSON.stringify({results}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const src=searxngSource(`http://127.0.0.1:${server.address().port}`);
+  for(const [q,id] of [['Atlas pricing',1],['Atlas comparison 2026',3],['Atlas 营业时间',5]]){
+    assert.deepEqual((await src.run(q,3)).match(/^URL: .+$/gm),[`URL: https://example.org/${id}`]);
+  }
+});
+
+test('SearXNG page expansion rejects navigation dumps and unrelated content',async()=>{
+  const {usableExpansion}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const title='Title: 沈阳站附近酒店怎么选?5家实测数据';
+  const snippet='沈阳站附近酒店怎么选，基于5家酒店真实住客点评和位置数据。';
+  const article='沈阳站附近酒店怎么选？以下基于5家酒店真实住客点评和位置数据整理，希岸Deluxe距沈阳站步行390米，评分4.8。'+'详细说明'.repeat(80);
+  assert.ok(usableExpansion(article,title,snippet));
+  const nav=Array.from({length:30},(_,i)=>'分类导航'+i).join('\n');
+  assert.ok(!usableExpansion(nav+' 沈阳站附近酒店怎么选',title,snippet));
+  const unrelated='某地天气预报与交通资讯。'.repeat(60);
+  assert.ok(!usableExpansion(unrelated,title,snippet));
+  assert.ok(!usableExpansion(JSON.stringify({code:406,verifyPageUrl:'https://example.org',msg:article}),title,snippet));
 });
 
 test('DuckDuckGo Lite/HTML results decode original links and reject challenges, ads and malformed links',async t=>{
@@ -370,7 +478,7 @@ test('consistently weak fallback moves last and remains available when needed',a
 
 test('nearby listings match separate city and landmark fields without accepting hotels or other neighborhoods',()=>{
   const goal='丹东和谐家园附近的餐馆推荐';
-  assert.equal(placeLookup(goal).query,goal);
+  assert.equal(placeLookup(goal).query,'丹东和谐家园 附近 餐馆 推荐');
   const result=rankResults(goal,`搜索来源：360 搜索
 Title: 鑫兴隆台湾铁板自选快餐(和谐家园店)地址,周边酒店-丹东餐饮美食
 URL: https://example.org/food
@@ -384,4 +492,21 @@ URL: https://example.org/other
   assert.match(result,/example.org\/food/);assert.doesNotMatch(result,/hotel|other/);
   assert.ok(rankResults('南京紫金家园附近的餐馆','搜索来源：Exa\nTitle: 示例小馆（紫金家园店）\nURL: https://example.org/a\n餐厅信息 地 址：南京市测试路1号'));
   assert.equal(rankResults(goal,'搜索来源：Exa\nTitle: 其他餐馆(和谐家园店)\nURL: https://example.org/a\n地址：沈阳市测试街1号'),'');
+});
+
+test('natural nearby hotel questions become compact keywords and keep multiple listing results',()=>{
+  const goal='沈阳站附近有性价比高的宾馆推荐吗';
+  const p=placeLookup(goal);
+  assert.equal(p.query,'沈阳站 附近 性价比高 宾馆 推荐');
+  assert.match(p.retry,/沈阳站 附近 酒店 宾馆 推荐 地址/);
+  const page=(title,url,body)=>`Title: ${title}\nURL: ${url}\n${body}`;
+  const result=rankResults(goal,'搜索来源：SearXNG\n'+[
+    page('沈阳站附近酒店推荐:三档步行可达,评分4.9起','https://example.org/a','沈阳站附近选酒店，追求极致性价比，距沈阳站步行390米，最低200元起。'),
+    page('沈阳站附近酒店怎么选?5家实测数据','https://example.org/b','这篇文章基于5家酒店的真实住客点评和位置数据，把沈阳站附近酒店推荐说清楚，价格带与性价比一目了然。'),
+    page('沈阳站附近有没有价格合理的宾馆?推荐一个','https://example.org/c','和平宾馆 标准间168元 出沈阳站左走南一马路。'),
+    page('沈阳站附近发生道路拥堵','https://example.org/d','沈阳站附近道路拥堵，暂无酒店信息。'),
+    page('沈阳市_百度百科','https://example.org/e','沈阳站附近酒店推荐，沈阳是辽宁省省会。'),
+  ].join('\n'));
+  assert.match(result,/example\.org\/a/);assert.match(result,/example\.org\/b/);assert.match(result,/example\.org\/c/);
+  assert.doesNotMatch(result,/example\.org\/d/);assert.doesNotMatch(result,/example\.org\/e/);
 });

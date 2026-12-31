@@ -6,7 +6,7 @@ import { hasFacts,placeLookup,rankResults } from './lookup.js';
 import {listedRows} from './search-recovery.js';
 import {datedRate,roomRates,tripFacts} from './search-answer.js';
 
-type Source = { name: string; kind?: SearchSourceType; run: (query: string, count: number,signal?:AbortSignal) => Promise<string> };
+type Source = { name: string; kind?: SearchSourceType; run: (query: string, count: number,signal?:AbortSignal,goal?:string) => Promise<string> };
 class Throttled extends Error {
   constructor(readonly retryAfter?:string) { super("限流"); }
 }
@@ -29,6 +29,64 @@ function decode(value: string) {
 }
 
 const plain = (s: string) => decode(s.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
+
+// Strip conversational framing before a search engine sees the query. Keep
+// quotes, operators, numbers and domain terms so refined lookups still work.
+export function normalizeSearchQuery(raw:string){
+  let q=raw.replace(/[\u200b-\u200d\ufeff]/g,'').replace(/[\u3000\t\r\n]+/g,' ').replace(/\s+/g,' ').trim();
+  if(/https?:\/\/|["“”]|\b(?:site|filetype):/i.test(q))return q;
+  q=q.replace(/^(?:(?:请问|麻烦帮我|帮我查一下|帮我查查|我想知道|想了解|查一下|搜索一下)\s*)+/,'');
+  return q.replace(/(?:吗|呢|呀)?[？?！!。]*$/,'').trim()||raw.trim();
+}
+
+export function simplifySearchQuery(raw:string){
+  const q=normalizeSearchQuery(raw);
+  if(/["“”]|\b(?:site|filetype):|https?:\/\//i.test(q))return q;
+  // Keep operators, identifiers, dates and attributes. Drop redundant translations only.
+  return q.replace(/\bopening hours\b/gi,q.includes('营业时间')?' ':'opening hours')
+    .replace(/^(?:best|top|what is|how to)\s+/i,'')
+    .replace(/有没有|有什么|有哪些|推荐一下|怎么样/g,' ')
+    .replace(/\s+/g,' ').trim()||q;
+}
+
+function searchTerms(query:string){
+  const words=normalizeSearchQuery(query).replace(/site:\S+/gi,'').toLowerCase().match(/[\u4e00-\u9fff]{2,}|[a-z][a-z0-9]*(?:[-.][a-z0-9]+)*|\d+(?:\.\d+)+/g)||[];
+  const core=words.filter(t=>!/^(?:几点|晚上|早上|推荐|附近|周边|哪家|有没有|什么|怎么|如何|多少|best|top|comparison|compare|vs|how|what|which|the|and|for|with|or|to|is)$/.test(t));
+  return [...new Set((core.length?core:words).flatMap(t=>/^[\u4e00-\u9fff]{4,}$/.test(t)?Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2)):[t]))];
+}
+
+function matchingRows(text:string,query:string,searxng=true){
+  const words=query.replace(/site:\S+/gi,'').match(/[\u4e00-\u9fff]{2,}|[a-zA-Z]{3,}/g)||[];
+  const terms=searxng?searchTerms(query):words.flatMap(t=>/^[\u4e00-\u9fff]{4,}$/.test(t)?[t.slice(0,2),t.slice(-2)]:[t]);
+  const needed=Math.min(terms.length,Math.max(2,Math.ceil(terms.length/2)));
+  return text.split(/\n(?=Title: )/).filter(item=>{
+    const body=item.replace(/^URL:.*$/gm,'').toLowerCase();
+    return hasFacts(item,query)&&terms.filter(t=>body.includes(t.toLowerCase())).length>=needed;
+  });
+}
+
+function restrictResults(query:string,text:string){
+  const sites=[...query.matchAll(/(?:^|\s)site:([\w.-]+)/gi)].map(m=>m[1].toLowerCase());
+  const phrases=[...query.matchAll(/["“]([^"”]+)["”]/g)].map(m=>m[1].toLowerCase());
+  const subject=query.replace(/\bsite:\S+/gi,'');
+  const versions=subject.toLowerCase().match(/\b(?:[a-z]+-)?\d+\.\d+(?:\.\d+)*\b/g)||[];
+  const year=subject.match(/(?<!\d)20\d{2}(?!\d)/g)||[];
+  const pricing=/\b(?:pricing|prices?)\b|多少钱|房价|票价|价格|人均/i.test(subject);
+  const hours=/\bopening hours\b|营业时间|几点(?:开门|关门|营业)/i.test(subject);
+  const comparison=/\b(?:comparison|compare|vs)\b|对比|测评/i.test(subject);
+  return text.split(/\n(?=Title: )/).filter(row=>{
+    const url=row.match(/^URL: (\S+)/m)?.[1];if(!url)return false;
+    let host:string;
+    try{host=new URL(url).hostname;}catch{return false;}
+    const body=row.replace(/^URL:.*$/gm,'').toLowerCase();
+    if(year.length===1&&!body.includes(year[0]))return false;
+    if(pricing&&!/\bpric(?:ing|es?)\b|\bcosts?\b|报价|价格|房价|票价|收费|定价|免费|[¥￥$€£]\s*\d|\d\s*(?:元|美元|usd)/i.test(body.split('\n').slice(2).join('')))return false;
+    if(hours&&!/(?:\d{1,2}[:：]\d{2}|\d{1,2}\s*点|24\s*小时|全天营业|歇业)/.test(body.split('\n').slice(2).join('')))return false;
+    if(comparison&&!/\b(?:compar\w+|vs|versus|benchmarks?|rankings?)\b|比较|对比|评测|测评|基准|排行|排名/.test(body))return false;
+    return (!sites.length||sites.some(s=>host===s||host.endsWith('.'+s)))&&phrases.every(p=>body.includes(p))&&
+      versions.every(v=>new RegExp('(?:^|[^0-9.])'+v.replaceAll('.','\\.')+'(?![0-9]|\\.\\d)').test(body));
+  }).join('\n');
+}
 
 export function parseResults(html: string, count: number, bing: boolean) {
   const results = new Map<string, string>();
@@ -138,6 +196,9 @@ export function parseSearxng(raw:string,count:number){
     if(!/^https?:$/.test(link.protocol)||link.username||link.password)continue;
     if(/(^|\.)ai\.so\.com$/i.test(link.hostname)&&link.pathname.startsWith('/search/so'))continue;
     const content=typeof r.content==='string'?r.content:typeof r.snippet==='string'?r.snippet:'';
+    // Scraped anti-bot/verification JSON is not a search snippet; skip it so
+    // the next real result fills the slot.
+    if(blockedPage(content))continue;
     const row=`Title: ${plain(r.title).slice(0,180)}\nURL: ${link.href}\n${plain(content).slice(0,1600)}`;
     if(hasFacts(row)&&!found.has(link.href))found.set(link.href,row);
     if(found.size>=count)break;
@@ -183,31 +244,90 @@ async function publicPage(url:string){
     .replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').replace(/[ \t]*\n[ \t]*/g,'\n').trim();
   return text.length>80?text.slice(0,3500):'';
 }
+function expansionRelevant(full:string,title:string,snippet:string){
+  const source=`${title} ${snippet}`.replace(/[^\u4e00-\u9fffA-Za-z0-9]+/g,' ');
+  const tokens=new Set<string>();
+  for(const word of source.split(' ')){
+    if(/^[\u4e00-\u9fff]+$/.test(word)){
+      for(let i=0;i<word.length-1;i++)tokens.add(word.slice(i,i+2));
+    }else if(/^[A-Za-z0-9]{3,}$/.test(word))tokens.add(word.toLowerCase());
+  }
+  const hay=full.toLowerCase();let hits=0;
+  for(const token of tokens)if(hay.includes(token)&&++hits>=Math.min(4,tokens.size))return true;
+  return false;
+}
+function navigationDump(text:string){
+  const lines=text.split('\n').map(line=>line.trim()).filter(Boolean);
+  if(lines.length<20)return false;
+  const short=lines.filter(line=>line.length<=18).length;
+  return short/lines.length>0.55&&short>=18;
+}
+function blockedPage(text:string){
+  return /verifyPageUrl|您的网络好像不太给力|^\s*(?:访问(?:过于)?频繁|请稍后再试|请完成安全验证|请输入验证码|安全验证$)|^\s*\{.*"code"\s*:\s*(?:403|406|429)/i.test(text);
+}
+export function usableExpansion(full:string,title:string,snippet:string){
+  return !!full&&!blockedPage(full)&&full.length>snippet.length+20&&!navigationDump(full)&&expansionRelevant(full,title,snippet);
+}
 async function expandSearxng(text:string,signal?:AbortSignal){
   const rows=text.split(/\n(?=Title: )/);if(!rows.length||rows[0]==='')return text;
   const expanded=await Promise.all(rows.map(async (row,i)=>{
-    if(i>=3||signal?.aborted)return row;
+    if(i>=5||signal?.aborted)return row;
     const lines=row.split('\n'),url=lines[1]?.replace(/^URL:\s*/,'')||'',snippet=lines.slice(2).join('\n').trim();
     if(!url||!/(?:\.\.\.|…)$/.test(snippet)&&snippet.length>=140)return row;
-    try{const full=await publicPage(url);return full&&full.length>snippet.length+20?`${lines[0]}\n${lines[1]}\n${full}`:row;}catch{return row;}
+    try{
+      const full=await publicPage(url);
+      return usableExpansion(full,lines[0],snippet)?`${lines[0]}\n${lines[1]}\n${full.includes(snippet)?full:snippet+'\n'+full}`:row;
+    }catch{return row;}
   }));
   // Keep complete or successfully expanded results ahead of rows that remained truncated.
   return expanded.map((row,i)=>({row,i})).sort((a,b)=>Number(/(?:\.\.\.|…)\s*$/.test(a.row))-Number(/(?:\.\.\.|…)\s*$/.test(b.row))||a.i-b.i).map(x=>x.row).join('\n');
 }
 
-function searxngSource(base:string,name='SearXNG'):Source{
-  return {name,kind:'searxng',async run(query,count,signal){
+function mergeSearxng(first:string,second:string){
+  const seen=new Set<string>(),rows:string[]=[];
+  for(const raw of `${first}\n\n${second}`.split(/\n(?=Title: )/)){
+    const row=raw.trim();if(!row)continue;
+    const key=row.match(/^URL: (.+)$/m)?.[1]||row.slice(0,80);
+    if(seen.has(key))continue;seen.add(key);rows.push(row);
+  }
+  return rows.join('\n\n');
+}
+
+function nearbyPlan(query:string){
+  if(!/附近|周边/.test(query)||/["“”]|\b(?:site|filetype):|https?:|\s-|\bOR\b/i.test(query))return;
+  const plan=placeLookup(query);
+  if(plan?.name==='hotel'||plan?.name==='food')return plan;
+}
+
+export function searxngSource(base:string,name='SearXNG'):Source{
+  return {name,kind:'searxng',async run(query,count,signal,goal=''){
     if(signal?.aborted)throw Error('aborted');
-    const url=base.replace(/\/+$/,'')+'/search?q='+encodeURIComponent(query)+'&format=json&language=zh-CN&safesearch=0';
-    // Self-hosted SearXNG is always contacted directly; never route it through a proxy.
-    const res=await rawHttpGet(url,{},3500,'');
-    if(signal?.aborted)throw Error('aborted');
-    if(res.status===429)throw new Throttled(res.headers['retry-after']||undefined);
-    if(res.status<200||res.status>=300)throw Error(`HTTP ${res.status}`);
-    if(/<html\b|challenge|captcha/i.test(res.body.slice(0,300)))throw new Throttled('60');
-    // SearXNG aggregates results from several engines; fetch a wider candidate set
-    // before evidence filtering so relevant items beyond the first N are not lost.
-    return parseSearxng(res.body,Math.min(24,Math.max(count*3,15)));
+    const limit=Math.min(24,Math.max(count*3,15));
+    const fetchQuery=async(q:string,page=1)=>{
+      const url=base.replace(/\/+$/,'')+'/search?q='+encodeURIComponent(q)+'&format=json&language=zh-CN&safesearch=0&pageno='+page;
+      // Self-hosted SearXNG is always contacted directly; never route it through a proxy.
+      const res=await rawHttpGet(url,{},page===2||q!==primary?1800:3500,'');
+      if(signal?.aborted)throw Error('aborted');
+      if(res.status===429)throw new Throttled(res.headers['retry-after']||undefined);
+      if(res.status<200||res.status>=300)throw Error(`HTTP ${res.status}`);
+      if(/<html\b|challenge|captcha/i.test(res.body.slice(0,300)))throw new Throttled('60');
+      // SearXNG aggregates results from several engines; fetch a wider candidate set
+      // before evidence filtering so relevant items beyond the first N are not lost.
+      return restrictResults(query,parseSearxng(res.body,limit));
+    };
+    const nearby=nearbyPlan(query);
+    const primary=nearby?.query||normalizeSearchQuery(query);
+    let text=await fetchQuery(primary);
+    const target=goal|| (nearby?query:'');
+    const hits=target?(rankResults(target,`source\n${text}`).match(/^Title: /gm)||[]).length:matchingRows(text,query).length;
+    if(hits<Math.min(3,count)&&!signal?.aborted){
+      const fallback=simplifySearchQuery(primary);
+      try{
+        const extra=await fetchQuery(fallback,fallback===primary?2:1);
+        text=mergeSearxng(text,extra);
+      }catch(error){if(!text||signal?.aborted)throw error;}
+    }
+    return text;
   }};
 }
 
@@ -277,7 +397,7 @@ export function createSearch(sources: Source[], now = Date.now) {
   const primary=sources.find(s=>s.kind==='exa'||s.name==='Exa');
   const backups=sources.filter(s=>s!==primary);
   const cooldown = new Map<string, { until: number; reason: string; streak:number; probing?:boolean }>();
-  const inflight = new Set<string>();
+  const inflight = new Map<string,number>();
   const cache = new Map<string, { expires: number; text: string }>();
   // Recent verified evidence is reused only for the same user and topic, and
   // only after a new goal-specific evidence check passes. It never replaces
@@ -294,7 +414,8 @@ export function createSearch(sources: Source[], now = Date.now) {
     const dynamic=timeSensitive(goal||query);
     const evidenceKey=place&&place.topic.length>=4&&!dynamic?user+'|'+place.topic:'';
     const checkEvidence=(source:string,text:string)=>{
-      const result=rankResults(goal||query,`搜索来源：近期已验证资料（${source}）\n${text}`,now());
+      const eligible=sources.some(s=>s.name===source&&s.kind==='searxng')?restrictResults(query,text):text;
+      const result=rankResults(goal||query,`搜索来源：近期已验证资料（${source}）\n${eligible}`,now());
       if(!result)return '';
       const hasList=!requestedRows||result.split(/\n(?=Title: )/).some(page=>listedRows(page,requestedRows).length || /^Title: .*?(?:评选结果|公示|获评名单).*\nURL: https?:\/\/(?:www|m)\.sohu\.com\/a\//m.test(page));
       return hasList?result:'';
@@ -338,7 +459,7 @@ export function createSearch(sources: Source[], now = Date.now) {
     const controller=new AbortController();
     const active=new Map<string,number>();
     const partial:string[]=[];
-    let cursor=0,winner='',degraded=false;
+    let cursor=0,winner='',winnerKind='',degraded=false;
     async function attempt(source:Source){
       const start=now();
       const record=(status:SearchTrace['status'],retryMs?:number)=>feedback?.record({source:source.name,status,ms:now()-start,...(retryMs?{retryMs}:{})});
@@ -349,12 +470,14 @@ export function createSearch(sources: Source[], now = Date.now) {
         failures.push(`${source.name} ${backoff.probing?'正在恢复检查':backoff.reason+'，'+Math.ceil((backoff.until-now())/1000)+' 秒后重试'}`);
         return;
       }
-      if(inflight.has(source.name)){record('skipped');failures.push(`${source.name} 正在处理其他检索`);return;}
+      const concurrent=inflight.get(source.name)||0;
+      if(concurrent>=(source.kind==='searxng'?3:1)){record('skipped');failures.push(`${source.name} 正在处理其他检索`);return;}
       if(backoff)backoff.probing=true;
-      inflight.add(source.name);
+      inflight.set(source.name,concurrent+1);
       active.set(source.name,start);
       try {
-        const text = await source.run(source.kind==='qunar'?sightQuery:query, count,controller.signal);
+        const evidenceGoal=goal||(source.kind==='searxng'&&nearbyPlan(query)?query:'');
+        const text = await source.run(source.kind==='qunar'?sightQuery:query, count,controller.signal,evidenceGoal);
         if(winner||controller.signal.aborted)return;
         if(cooldown.get(source.name)===backoff)cooldown.delete(source.name);
         if (!text.trim()) { record('weak');failures.push(`${source.name} 未返回有效结果`); return; }
@@ -366,8 +489,8 @@ export function createSearch(sources: Source[], now = Date.now) {
         }
         if(!dynamic && usable.split(/\n(?=Title: )/).some(item=>hasFacts(item,goal||query)))remember(usable,source.name);
         const result=`搜索来源：${source.name}\n${usable.slice(0, 32000)}`;
-        if (goal) {
-          const useful=rankResults(goal,result,now());
+        if (evidenceGoal) {
+          const useful=rankResults(evidenceGoal,result,now());
           const items=text.split(/\n(?=Title: )/);
           const hasList=!requestedRows || useful.split(/\n(?=Title: )/).some(page=>listedRows(page,requestedRows).length || /^Title: .*?(?:评选结果|公示|获评名单).*\nURL: https?:\/\/(?:www|m)\.sohu\.com\/a\//m.test(page));
           if (!useful || !hasList) {
@@ -387,20 +510,15 @@ export function createSearch(sources: Source[], now = Date.now) {
              (facts?.hours&&!facts.activities.length&&!facts.duration)){
             record('weak');partial.push(useful.slice(0,8000));return;
           }
-          record('hit');winner=[useful,...partial.map(s=>s.slice(s.indexOf('Title: ')))].join('\n').slice(0,16000);controller.abort();return;
+          record('hit');winnerKind=source.kind||'';winner=[useful,...partial.map(s=>s.slice(s.indexOf('Title: ')))].join('\n').slice(0,16000);controller.abort();return;
         }
         // A result page about only the first word is common for multi-term queries.
-        const tokens=query.replace(/site:\S+/gi,'').match(/[\u4e00-\u9fff]{2,}|[a-zA-Z]{3,}/g) || [];
-        const terms=tokens.flatMap(t=>/^[\u4e00-\u9fff]{4,}$/.test(t)?[t.slice(0,2),t.slice(-2)]:[t]);
-        if (terms.length && /^Title:/m.test(text)) {
-          const relevant=usable.split(/\n(?=Title: )/).filter(item=>{
-            const body=item.replace(/^URL:.*$/gm,'').toLowerCase();
-            return terms.filter(t=>body.includes(t.toLowerCase())).length>=Math.min(terms.length,Math.max(2,Math.ceil(terms.length/2)));
-          });
+        if(/^Title:/m.test(text)){
+          const relevant=matchingRows(usable,query,source.kind==='searxng');
           if(!relevant.length){record('weak');failures.push(`${source.name} 仅匹配部分关键词`);return;}
-          record('hit');winner=`搜索来源：${source.name}\n${relevant.join('\n')}`.slice(0,16000);controller.abort();return;
+          record('hit');winnerKind=source.kind||'';winner=`搜索来源：${source.name}\n${relevant.slice(0,count).join('\n')}`.slice(0,16000);controller.abort();return;
         }
-        record('hit');winner=result.slice(0,16000);controller.abort();return;
+        record('hit');winnerKind=source.kind||'';winner=result.slice(0,16000);controller.abort();return;
       } catch (error) {
         if(winner||controller.signal.aborted)return;
         if(source.name==='Exa')degraded=true;
@@ -414,7 +532,7 @@ export function createSearch(sources: Source[], now = Date.now) {
         record(limited?'limited':'offline',delay);
         cooldown.set(source.name, { until: now() + delay, reason,streak });
         failures.push(`${source.name} ${reason}`);
-      }finally{inflight.delete(source.name);active.delete(source.name);if(backoff)backoff.probing=false;}
+      }finally{inflight.set(source.name,(inflight.get(source.name)||1)-1);active.delete(source.name);if(backoff)backoff.probing=false;}
     }
     async function worker(){
       while(!winner && !controller.signal.aborted && cursor<order.length)await attempt(order[cursor++]);
@@ -441,9 +559,10 @@ export function createSearch(sources: Source[], now = Date.now) {
       }finally{clearTimeout(timer);clearTimeout(deadline);}
     }
     if(winner){
-      if(winner.startsWith('搜索来源：SearXNG\n')){
-        const expanded=await expandSearxng(winner.slice('搜索来源：SearXNG\n'.length));
-        if(expanded)return `搜索来源：SearXNG\n${expanded}`;
+      if(winnerKind==='searxng'&&winner.includes('\n')){
+        const cut=winner.indexOf('\n')+1;
+        const expanded=await expandSearxng(winner.slice(cut).split(/\n(?=Title: )/).slice(0,count).join('\n'));
+        if(expanded)return winner.slice(0,cut)+expanded;
       }
       return winner;
     }

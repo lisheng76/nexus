@@ -83,6 +83,22 @@ export function contextualLookup(q:string,history:{role:string;content:string}[]
 }
 
 // Use the user's requested fact to judge a hit, independently of the model's rewritten query.
+function nearbyKeywords(q:string, topic:string, kind:'hotel'|'food'){
+  let rest=q.replace(topic,' ');
+  rest=rest.replace(/[？?。！!，,；;：:]+/g,' ')
+    .replace(/请问|麻烦|帮我|帮忙|给我|查一下|查查|查询|搜索一下|搜一下|看看|介绍一下|想知道|想找|找个|找一家|有没有|有什么|有哪些|哪家|哪几家|哪个|推荐一下|比较好|不错的|靠谱的|值得去|值得|适合|一点/g,' ')
+    .replace(/(附近|周边)有(?=性价比|便宜|平价|推荐|酒店|宾馆|餐厅)/g,'$1 ')
+    .replace(/的/g,' ')
+    .replace(/(?:吗|呢|啊|吧|呀)(?=\s|$)/g,' ')
+    .replace(/\s+/g,' ').trim();
+  const words=['附近','周边','性价比','便宜','平价','实惠','干净','卫生','亲子','停车','地铁','早餐','安静','高档','轻奢','豪华','快捷','民宿','宾馆','酒店','住宿','餐厅','饭店','餐馆','美食','小吃','推荐','地址','价格','电话','特色','本地人'];
+  for(const w of words) rest=rest.split(w).join(' '+w+' ');
+  rest=rest.replace(/\s+/g,' ').replace(/(?:^|\s)又(?=\s|$)/g,' ').replace(/性价比\s*高|高\s*性价比/g,'性价比高').replace(/\s+/g,' ').trim();
+  if(!rest) rest='附近 '+(kind==='hotel'?'宾馆 酒店':'餐厅 饭店');
+  if(!/推荐|排名|列表|地址|电话/.test(rest)) rest+=' 推荐';
+  return `${topic} ${rest}`.replace(/\s+/g,' ').trim();
+}
+
 export function placeLookup(q:string) {
   q=q.replace(/要不要(?=(?:买)?门票)/g,'需要');
   const except=q.match(/^(.{2,18}?)除了([^，,？?]{2,10}?)(?:以外|之外|外)?[，, ]*还(?:有|能吃)(?:什么|哪些).*?(?:好吃|美食|小吃)/);
@@ -125,10 +141,11 @@ export function placeLookup(q:string) {
   const dates=room?weekendDates(q):undefined;
   const bargain=name==='ticket' && /便宜|团购|折扣|优惠|哪里买|怎么买/.test(q);
   const focus=quality?'酒店 水质 温泉水 检测':room?'酒店 房价 每晚 预订价格':bargain?'门票 团购 优惠 价格':name==='hotel'?'酒店 宾馆 推荐':'';
-  const query=count?`${topic} ${count}道特色名小吃 评选结果 公示名单`:nearby?q.trim():focus?target+' '+focus:weekly?topic+' 本周天气预报 每日气温':name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
+  const nearbyQuery=nearby?nearbyKeywords(q,topic,name):'';
+  const query=count?`${topic} ${count}道特色名小吃 评选结果 公示名单`:nearby?nearbyQuery:focus?target+' '+focus:weekly?topic+' 本周天气预报 每日气温':name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
   // Leave qualifiers such as exact dates, budgets, accessibility and multiple goals to the model.
   if ((!count&&/\d{2,}/.test(q))||(!dates&&/周末|下周/.test(q))||/未来|小时|预算|以内|以下|以上|无障碍|儿童|老人|免费|营业|开放时间|评分|亲子|自驾|高铁|宠物|停车|适合|酒店.*餐厅|景点.*美食|行程.*酒店|并|以及|同时/.test(q)) return;
-    const retry=topic+' '+({ticket:'门票 成人票 元',hotel:'酒店 地址 交通',dishes:'地方名吃 特色菜',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:weekly?'一周天气预报 最高 最低':(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温',bus:'交通 公交路线 下车'}[name]);
+    const retry=nearby?`${topic} 附近 ${name==='hotel'?'酒店 宾馆':'餐厅 饭店'} 推荐 地址`:topic+' '+({ticket:'门票 成人票 元',hotel:'酒店 地址 交通',dishes:'地方名吃 特色菜',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:weekly?'一周天气预报 最高 最低':(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温',bus:'交通 公交路线 下车'}[name]);
   const remaining=(s:string)=>excluded?s.replaceAll(excluded,'').replaceAll(excluded.replace('子面','儿面'),''):s;
   const needsLocation=name==='hotel'||name==='food'||name==='bus';
   function keepsLocation(value:string){
@@ -161,12 +178,15 @@ export function placeLookup(q:string) {
     if(dayTrip && tripFacts(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')).usable)return true;
     if(admission&&/(?:无需|不收取?|不用购买|不需要|免收)门票|(?:景区|公园|园区|景点|入园|门票|对公众|向市民)\s*(?:为|是|[:：])?\s*免费(?:开放|入园|参观|[。 ，,；]|$)|免费(?:开放|入园|参观)/.test(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')))return true;
     if(room&&!nearby&&!quality)return /酒店|宾馆|民宿|住宿|度假村|房价|客房|标间|套房|别墅/.test(clean)&&roomRates(text,entity).length>0;
+    const body=clean.replace(/^Title:.*$/m,'').replace(/^(?:Published|Author):.*$/gm,'').trim();
     const business=clean.split('\n')[0].replace(/^Title:\s*/,'').split(/地址|电话|周边|附近|预订|攻略/)[0];
     const listing=nearby && /[\u4e00-\u9fff]{2,}[（(][^()（）\n]{1,24}店[）)]/.test(business);
+    if(nearby && name==='hotel' && /暂无酒店|没有找到|无相关|发生事故|道路拥堵|停业|已关闭/.test(clean))return false;
+    const hotelNearby=nearby && name==='hotel'
+      && /(?:酒店|宾馆|民宿|客栈|住宿).{0,60}(?:推荐|预订|排名|列表|攻略|怎么选|价格|房价|评分|地址|位置|性价比|步行|距离)|推荐.{0,20}(?:酒店|宾馆|民宿|客栈)|(?:酒店|宾馆|民宿|客栈).{0,20}\d+\s*元(?:起)?/.test(body);
     if (!subject.test(clean) && !(listing && name==='food' && /菜系|餐饮|特色菜/.test(compact))) return false;
     if (duration && !clean.includes(duration) && !clean.includes(duration.replace('日','天'))) return false;
     if (/多少钱|几元|价格|房价|人均/.test(q) && !/\d+\s*元|[¥￥]\s*\d+|免费/.test(clean)) return false;
-      const body=clean.replace(/^Title:.*$/m,'').replace(/^(?:Published|Author):.*$/gm,'').trim();
       if(name==='weather'){
         const offset=/明天/.test(q)?1:/后天/.test(q)?2:0;
         const local=new Date(now+28800000);
@@ -188,17 +208,22 @@ export function placeLookup(q:string) {
     if(name==='ticket' && !bargain && !/优惠|半票|套票|学生/.test(q) && /优惠|优待|半票|套票|学生/.test(body) && !/(?:成人票|全票|普通票|标准票|景区门票)\s*(?:[:：]|价格)?\s*(?:[¥￥]|\d+\s*元|免费)/.test(body))return false;
     if(bargain && /门票|成人票|全票/.test(clean) && /(?:售价|成人票|团购价|门票价格|预订价)\s*[:：]?\s*(?:[¥￥]\s*\d+|\d+(?:\.\d+)?\s*元)/.test(body))return true;
     if(name==='ticket' && /采摘/.test(topic))return /(?:门票|票价|成人票|入园费)(?:价格|每人|为|是|[:：\s]){0,8}(?:免费|[¥￥]\s*\d+|\d+(?:\.\d+)?\s*元(?!\s*[/每]?\s*(?:斤|公斤|千克)))|免门票|免费入园/.test(body);
+    if(nearby && /主营产品|工商注册|统一社会信用代码|注销状态|联系方式页面|荣誉证书|企业资质/.test(clean))return false;
     if(name==='food' && !(nearby && /酒店|宾馆|民宿|客栈/.test(business) && !subject.test(business))){
       const text=remaining(clean);
       if(/(?:餐厅|饭店|餐馆|美食|小吃|酒楼|菜馆|餐饮)[^。\n]{0,40}(?:地址|位于|人均|特色|推荐|排名|排行榜|必吃|老字号)|地址[：:]?\s*[\u4e00-\u9fff]|[\u4e00-\u9fff]{2,}(?:餐厅|饭店|餐馆|酒楼|菜馆)(?:[（(、，,。·\s]|$)/.test(text))return true;
     }
-    if(nearby && !/(?:地\s*址|位置|步行|距离|附近|周边|[路街巷]口|\d+号|\d+\s*(?:公里|米)|[东西南北]广场)/.test(body))return false;
+    if(listing && name==='food' && /美食|餐饮/.test(clean) && /招牌|口味|味道|推荐菜|人均|好吃/.test(body) && !/酒店|宾馆|民宿|客栈/.test(business))return true;
+    const locationCue=/(?:地\s*址|位置|步行|距离|附近|周边|[路街巷]口|\d+号|\d+\s*(?:公里|米)|[东西南北]广场)/.test(body)
+      || (/(?:附近|周边)/.test(clean) && /(?:地址|位于|步行|距离|\d+\s*(?:元|米|号)|[¥￥]\s*\d+|[路街巷])/.test(body));
+    if(nearby && !locationCue)return false;
     if (!body || (name==='food' && /一网打尽|了解当地饭店排名/.test(body) && !/推荐菜[:：]/.test(body))) return false;
     if (nearby && name==='food') {
       if (/酒店|宾馆|民宿|客栈/.test(business) && !subject.test(business)) return false;
       if (listing && /地\s*址\s*(?:位于|[:：])\s*[^\n]{3,80}(?:路|街|巷|号|楼|门市)/.test(body)) return true;
     }
     if(name==='dishes' && /次播放|播放量|视频由/.test(body) && !/包括|、/.test(body))return false;
+    if (hotelNearby) return true;
     return detail.test(remaining((name==='hotel'?clean:body).replaceAll(target,'')));
   }};
 }
