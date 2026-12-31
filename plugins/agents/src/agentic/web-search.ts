@@ -151,24 +151,34 @@ function privateAddress(address:string){
   return p.length!==4||p[0]===10||p[0]===127||p[0]===0||p[0]===169&&p[1]===254||p[0]===172&&p[1]>=16&&p[1]<=31||p[0]===192&&p[1]===168||p[0]>=224;
 }
 async function publicPage(url:string){
-  let u:URL;try{u=new URL(url);}catch{return '';}
-  if(!/^https?:$/.test(u.protocol)||u.username||u.password||/^(?:localhost|.*\.local)$/i.test(u.hostname))return '';
-  if(/(^|\.)(?:bing|google|baidu|so|sogou|duckduckgo)\.com$/i.test(u.hostname))return '';
-  try{
-    const addresses=isIP(u.hostname)?[{address:u.hostname}]:await dnsLookup(u.hostname,{all:true,verbatim:true});
-    if(!addresses.length||addresses.some(a=>privateAddress(a.address)))return '';
-  }catch{return '';}
-  const r=await rawHttpGet(u.href,{},1200,'');
-  if(r.status!==200||r.body.length>512*1024||!/^text\/html\b/i.test(r.headers['content-type']||''))return '';
+  let current:URL;
+  try{current=new URL(url);}catch{return '';}
+  let r:{status:number;headers:Record<string,string>;body:string}|null=null;
+  for(let hop=0;hop<4;hop++){
+    if(!/^https?:$/.test(current.protocol)||current.username||current.password||/^(?:localhost|.*\.local)$/i.test(current.hostname))return '';
+    if(/(^|\.)(?:bing|google|baidu|so|sogou|duckduckgo)\.com$/i.test(current.hostname))return '';
+    try{
+      const addresses=isIP(current.hostname)?[{address:current.hostname}]:await dnsLookup(current.hostname,{all:true,verbatim:true});
+      if(!addresses.length||addresses.some(a=>privateAddress(a.address)))return '';
+    }catch{return '';}
+    r=await rawHttpGet(current.href,{},1200,'');
+    if(r.status>=300&&r.status<400&&r.headers.location){
+      try{current=new URL(r.headers.location,current);}catch{return '';}
+      continue;
+    }
+    break;
+  }
+  if(!r||r.status!==200||r.body.length>512*1024||!/^text\/html\b/i.test(r.headers['content-type']||''))return '';
   if(/<title[^>]*>[^<]*(?:captcha|验证码|安全验证|访问异常)|anomaly-modal|challenge-form/i.test(r.body.slice(0,8000)))return '';
-  const article=r.body.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1];
-  const blockStart=r.body.search(/<(?:div|section)\b[^>]*(?:class|id)=["'][^"']*(?:post[_-]?body|article[_-]?(?:body|content)|rich_media_content|entry[_-]?content|main[_-]?content)[^"']*["'][^>]*>/i);
-  let bodyBlock=blockStart>=0?r.body.slice(blockStart):'';
+  const body=r.body;
+  const article=body.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1];
+  const blockStart=body.search(/<(?:div|section)\b[^>]*(?:class|id)=["'][^"']*(?:post[_-]?body|article[_-]?(?:body|content)|rich_media_content|entry[_-]?content|main[_-]?content)[^"']*["'][^>]*>/i);
+  let bodyBlock=blockStart>=0?body.slice(blockStart):'';
   if(bodyBlock){
     const tail=bodyBlock.slice(200),end=tail.search(/<(?:div|section|footer)\b[^>]*(?:class|id)=["'][^"']*(?:post[_-]?(?:bottom|end)|article[_-]?end|comment|footer|related|recommend)[^"']*["']/i);
     if(end>=0)bodyBlock=bodyBlock.slice(0,end+200);
   }
-  const main=bodyBlock||article||r.body.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]||r.body;
+  const main=bodyBlock||article||body.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]||body;
   const text=decode(main.replace(/<(script|style|noscript|template|nav|header|footer|aside|svg)\b[^>]*>[\s\S]*?<\/\1>/gi,'').replace(/<\/(?:p|div|li|h[1-6]|tr)>|<br\s*\/?>/gi,'\n').replace(/<[^>]*>/g,' '))
     .replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').replace(/[ \t]*\n[ \t]*/g,'\n').trim();
   return text.length>80?text.slice(0,3500):'';
@@ -176,12 +186,13 @@ async function publicPage(url:string){
 async function expandSearxng(text:string,signal?:AbortSignal){
   const rows=text.split(/\n(?=Title: )/);if(!rows.length||rows[0]==='')return text;
   const expanded=await Promise.all(rows.map(async (row,i)=>{
-    if(i>=2||signal?.aborted)return row;
+    if(i>=3||signal?.aborted)return row;
     const lines=row.split('\n'),url=lines[1]?.replace(/^URL:\s*/,'')||'',snippet=lines.slice(2).join('\n').trim();
     if(!url||!/(?:\.\.\.|…)$/.test(snippet)&&snippet.length>=140)return row;
     try{const full=await publicPage(url);return full&&full.length>snippet.length+20?`${lines[0]}\n${lines[1]}\n${full}`:row;}catch{return row;}
   }));
-  return expanded.join('\n');
+  // Keep complete or successfully expanded results ahead of rows that remained truncated.
+  return expanded.map((row,i)=>({row,i})).sort((a,b)=>Number(/(?:\.\.\.|…)\s*$/.test(a.row))-Number(/(?:\.\.\.|…)\s*$/.test(b.row))||a.i-b.i).map(x=>x.row).join('\n');
 }
 
 function searxngSource(base:string,name='SearXNG'):Source{
@@ -194,7 +205,9 @@ function searxngSource(base:string,name='SearXNG'):Source{
     if(res.status===429)throw new Throttled(res.headers['retry-after']||undefined);
     if(res.status<200||res.status>=300)throw Error(`HTTP ${res.status}`);
     if(/<html\b|challenge|captcha/i.test(res.body.slice(0,300)))throw new Throttled('60');
-    return parseSearxng(res.body,count);
+    // SearXNG aggregates results from several engines; fetch a wider candidate set
+    // before evidence filtering so relevant items beyond the first N are not lost.
+    return parseSearxng(res.body,Math.min(24,Math.max(count*3,15)));
   }};
 }
 

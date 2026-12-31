@@ -188,6 +188,10 @@ export function placeLookup(q:string) {
     if(name==='ticket' && !bargain && !/优惠|半票|套票|学生/.test(q) && /优惠|优待|半票|套票|学生/.test(body) && !/(?:成人票|全票|普通票|标准票|景区门票)\s*(?:[:：]|价格)?\s*(?:[¥￥]|\d+\s*元|免费)/.test(body))return false;
     if(bargain && /门票|成人票|全票/.test(clean) && /(?:售价|成人票|团购价|门票价格|预订价)\s*[:：]?\s*(?:[¥￥]\s*\d+|\d+(?:\.\d+)?\s*元)/.test(body))return true;
     if(name==='ticket' && /采摘/.test(topic))return /(?:门票|票价|成人票|入园费)(?:价格|每人|为|是|[:：\s]){0,8}(?:免费|[¥￥]\s*\d+|\d+(?:\.\d+)?\s*元(?!\s*[/每]?\s*(?:斤|公斤|千克)))|免门票|免费入园/.test(body);
+    if(name==='food' && !(nearby && /酒店|宾馆|民宿|客栈/.test(business) && !subject.test(business))){
+      const text=remaining(clean);
+      if(/(?:餐厅|饭店|餐馆|美食|小吃|酒楼|菜馆|餐饮)[^。\n]{0,40}(?:地址|位于|人均|特色|推荐|排名|排行榜|必吃|老字号)|地址[：:]?\s*[\u4e00-\u9fff]|[\u4e00-\u9fff]{2,}(?:餐厅|饭店|餐馆|酒楼|菜馆)(?:[（(、，,。·\s]|$)/.test(text))return true;
+    }
     if(nearby && !/(?:地\s*址|位置|步行|距离|附近|周边|[路街巷]口|\d+号|\d+\s*(?:公里|米)|[东西南北]广场)/.test(body))return false;
     if (!body || (name==='food' && /一网打尽|了解当地饭店排名/.test(body) && !/推荐菜[:：]/.test(body))) return false;
     if (nearby && name==='food') {

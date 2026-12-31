@@ -51,33 +51,42 @@ export default function SearchSourcesEditor({ sources, onChange }: { sources: Se
   };
   const remove = (index: number) => onChange(sources.filter((_, i) => i !== index));
   return (
-    <div className="stack">
-      <table className="table">
-        <thead><tr><th>启用</th><th>名称</th><th>类型</th><th>地址</th><th>顺序</th><th></th></tr></thead>
-        <tbody>
-          {sources.map((s, i) => (
-            <tr key={s.id}>
-              <td><input type="checkbox" checked={s.enabled} onChange={(e) => update(i, { enabled: e.target.checked })} /></td>
-              <td><input value={s.name} onChange={(e) => update(i, { name: e.target.value })} placeholder="显示名称" /></td>
-              <td>
-                <select value={s.type} onChange={(e) => {
-                  const type = e.target.value as SearchSourceType;
-                  update(i, { type, url: DEFAULT_URLS[type] ? (s.url || DEFAULT_URLS[type]) : undefined });
-                }}>
-                  {TYPES.map((t) => <option key={t} value={t}>{TYPE_LABELS[t]}</option>)}
-                </select>
-              </td>
-              <td><input value={s.url || ""} disabled={s.type === "exa"} onChange={(e) => update(i, { url: e.target.value })} placeholder={s.type === "exa" ? "内置" : "https://..."} /></td>
-              <td>
-                <button type="button" className="small-btn" disabled={i === 0} onClick={() => move(i, -1)}>上移</button>
-                <button type="button" className="small-btn" disabled={i === sources.length - 1} onClick={() => move(i, 1)}>下移</button>
-              </td>
-              <td><button type="button" className="danger small-btn" onClick={() => remove(i)}>删除</button></td>
-            </tr>
-          ))}
-          {!sources.length && <tr><td colSpan={6} className="muted">未配置搜索源</td></tr>}
-        </tbody>
-      </table>
+    <div className="search-sources-editor">
+      {sources.length > 0 && (
+        <div className="search-source-head">
+          <span>启用</span><span>名称</span><span>类型</span><span>地址</span><span></span>
+        </div>
+      )}
+      {sources.map((s, i) => (
+        <div className="search-source-row" key={s.id}>
+          <label className="search-source-enabled" title="启用">
+            <input type="checkbox" checked={s.enabled} onChange={(e) => update(i, { enabled: e.target.checked })} />
+          </label>
+          <label className="search-source-field name">
+            <span>名称</span>
+            <input value={s.name} onChange={(e) => update(i, { name: e.target.value })} placeholder="显示名称" />
+          </label>
+          <label className="search-source-field type">
+            <span>类型</span>
+            <select value={s.type} onChange={(e) => {
+              const type = e.target.value as SearchSourceType;
+              update(i, { type, url: DEFAULT_URLS[type] ? (s.url || DEFAULT_URLS[type]) : undefined });
+            }}>
+              {TYPES.map((t) => <option key={t} value={t}>{TYPE_LABELS[t]}</option>)}
+            </select>
+          </label>
+          <label className="search-source-field url">
+            <span>地址</span>
+            <input value={s.url || ""} disabled={s.type === "exa"} onChange={(e) => update(i, { url: e.target.value })} placeholder={s.type === "exa" ? "内置" : "https://..."} />
+          </label>
+          <div className="search-source-actions">
+            <button type="button" className="small-btn" disabled={i === 0} onClick={() => move(i, -1)} title="上移">↑</button>
+            <button type="button" className="small-btn" disabled={i === sources.length - 1} onClick={() => move(i, 1)} title="下移">↓</button>
+            <button type="button" className="danger small-btn" onClick={() => remove(i)}>删除</button>
+          </div>
+        </div>
+      ))}
+      {!sources.length && <div className="muted small">未配置搜索源</div>}
       <div className="form-actions"><button type="button" className="small-btn" onClick={add}>添加搜索源</button></div>
     </div>
   );
