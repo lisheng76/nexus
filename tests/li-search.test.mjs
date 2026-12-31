@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSearch, parseResults, parseBaidu, parseCards, webSearch } from '../plugins/agents/src/agentic/web-search.ts';
+import { createSearch, parseResults, parseBaidu, parseCards, parseSearxng, webSearch, resolveSearchConfig } from '../plugins/agents/src/agentic/web-search.ts';
 import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
 import { quickLookup,placeLookup,rankResults,contextualLookup } from '../plugins/agents/src/agentic/lookup.ts';
@@ -50,6 +50,16 @@ test('recent verified topic evidence survives a full cooldown without crossing u
   await assert.rejects(search('月亮岛 门票',5,'u2',false,'丹东月亮岛需要门票吗',{order:[],record(){}}),/限流/);
   now=700000;phase=1;
   await assert.rejects(search('月亮岛 最新门票',5,'u1',false,'丹东月亮岛最新门票',{order:[],record(){}}),/限流/);
+});
+
+test('search source config merges system defaults and personal overrides without cross-user leakage',()=>{
+  const system=[{id:'exa',type:'exa',name:'Exa',enabled:true},{id:'s',type:'searxng',name:'Local',url:'http://127.0.0.1:8888',enabled:true}];
+  const personal=[{id:'only',type:'bing',name:'Personal Bing',url:'https://cn.bing.com/search?q=',enabled:true}];
+  const db={get(sql,userId){if(sql.includes('FROM settings'))return {value:JSON.stringify(system)};if(sql.includes('user_preferences')&&userId==='u1')return {value:JSON.stringify(personal)};return undefined;}};
+  assert.deepEqual(resolveSearchConfig(db,'u1'),personal);
+  assert.deepEqual(resolveSearchConfig(db,'u2'),system);
+  assert.deepEqual(resolveSearchConfig(db,'u1',true),system);
+  assert.equal(resolveSearchConfig(undefined,'u1')[0].type,'exa');
 });
 
 test('SearXNG JSON results require real links and factual snippets',async()=>{

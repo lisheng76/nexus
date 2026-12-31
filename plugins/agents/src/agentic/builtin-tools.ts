@@ -6,7 +6,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSyn
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { getMcpPool } from "./mcp-client.js";
-import { webSearch } from "./web-search.js";
+import { webSearch,resolveSearchConfig } from "./web-search.js";
 import type { skillLearning } from './skill-learning.js';
 import { findSkill } from './skill-catalog.js';
 import { formatOf,inspectArtifact } from './artifacts.js';
@@ -463,7 +463,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { query: str("query", "搜索查询，自然语言"), evidenceGoal:str('evidenceGoal','首次检索失败后可指定支撑原任务的可核实子问题，保留原实体，不含私人信息'), numResults: { type: "number", description: "结果条数 1-10，默认 5" } }, required: ["query"] },
     exec: async (ctx, args) => {
       try {
-        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5, ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal,ctx.searchFeedback));
+        return ok(await webSearch(String(args?.query ?? ""), Number(args?.numResults) || 5, ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal,ctx.searchFeedback,resolveSearchConfig(ctx.db,ctx.userId,ctx.shared)));
       } catch (e) { return err(`搜索失败：${String((e as Error)?.message || e)}`); }
     },
   },

@@ -154,8 +154,9 @@ export function placeLookup(q:string) {
     if (!located || /_百度百科|百度地图|高德地图/.test(clean)) return false;
     if(name==='route'){
       const text=clean.replace(/^(?:Title|Published|Author):.*$/gm,'');
-      const markers=(text.match(/古镇|文庙|寺庙|景区|公园|纪念馆|博物馆|风景区|大桥|索道|湖|山|洞|街|塔|寺|宫|祠|故居|游乐场|美术馆|夜市|度假区/g)||[]).length;
-      if(markers>=2 && /路线|攻略|游览|游玩|一日游|两日游|景点|度假区/.test(text))return true;
+      const markers=(text.match(/古镇|文庙|寺庙|景区|公园|纪念馆|博物馆|风景区|大桥|断桥|长城|索道|游船|温泉|漂流|湖|山|洞|街|塔|寺|宫|祠|故居|游乐场|美术馆|夜市|度假区|江|岛/g)||[]).length;
+      const explicit=/首日|次日|第[一二三四五六七八九十\d]+天|上午.{0,60}下午|→/.test(text);
+      if((explicit||markers>=2) && /路线|攻略|游览|游玩|一日游|两日游|景点|度假区|行程/.test(text))return true;
     }
     if(dayTrip && tripFacts(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')).usable)return true;
     if(admission&&/(?:无需|不收取?|不用购买|不需要|免收)门票|(?:景区|公园|园区|景点|入园|门票|对公众|向市民)\s*(?:为|是|[:：])?\s*免费(?:开放|入园|参观|[。 ，,；]|$)|免费(?:开放|入园|参观)/.test(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')))return true;
@@ -240,7 +241,7 @@ export function rankResults(request:string,output:string,now=Date.now(),review=f
     const score=terms.size?[...terms].filter(t=>text.includes(t)).length/terms.size:1;
     return {item,score:fresh?Number(fresh.accepts(item,now)):review?Number(score>0 && (!place?.needsLocation||place.keepsLocation(text))):place?Number(place.match(item,now)):score,timely:timely&&hasFacts(item,request)};
   }).filter(r=>r.timely && r.score>=0.65 && /^URL: https?:\/\//m.test(r.item)).sort((a,b)=>b.score-a.score);
-  return ranked.length ? [source,...ranked.slice(0,4).map(r=>r.item.trim())].join('\n') : '';
+  return ranked.length ? [source,...ranked.slice(0,6).map(r=>r.item.trim())].join('\n') : '';
 }
 
 // Keep evidence outside the compressed conversation. A review can select excerpts, never invent them.
@@ -255,7 +256,7 @@ export class SearchReview {
       if(!body.trim() || /[<>`\[\]]/.test(url))continue;
       const previous=this.rows.get(url);
       if(previous && previous.body.length>=body.length)continue;
-      if(previous || this.size<16)this.rows.set(url,{title:title.slice(0,150),body:body.replace(/^(?:Published|Author|Highlights):.*$/gm,'').trim().slice(0,600)});
+      if(previous || this.size<16)this.rows.set(url,{title:title.slice(0,150),body:body.replace(/^(?:Published|Author|Highlights):.*$/gm,'').trim().slice(0,1200)});
     }
   }
   prompt(){

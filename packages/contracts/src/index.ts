@@ -56,12 +56,35 @@ export interface AgentDefinition {
   updatedAt: string;
 }
 
+export type SearchSourceType = "exa" | "searxng" | "360" | "duckduckgo" | "sogou" | "quark" | "baidu" | "bing" | "qunar";
+export interface SearchSourceConfig {
+  id: string;
+  type: SearchSourceType;
+  name: string;
+  url?: string;
+  enabled: boolean;
+}
+export function defaultSearchSources(searxngUrl = ""): SearchSourceConfig[] {
+  return [
+    { id: "exa", type: "exa", name: "Exa", enabled: true },
+    { id: "searxng", type: "searxng", name: "SearXNG", url: searxngUrl, enabled: Boolean(searxngUrl) },
+    { id: "qunar", type: "qunar", name: "去哪儿", url: "https://touch.piao.qunar.com/touch/list.htm?keyword=", enabled: true },
+    { id: "360", type: "360", name: "360 搜索", url: "https://www.so.com/s?q=", enabled: true },
+    { id: "duckduckgo", type: "duckduckgo", name: "DuckDuckGo", url: "https://lite.duckduckgo.com/lite/?q=", enabled: true },
+    { id: "sogou", type: "sogou", name: "搜狗", url: "https://m.sogou.com/web/searchList.jsp?keyword=", enabled: true },
+    { id: "quark", type: "quark", name: "夸克", url: "https://quark.sm.cn/s?q=", enabled: true },
+    { id: "baidu", type: "baidu", name: "百度", url: "https://m.baidu.com/s?word=", enabled: true },
+    { id: "bing", type: "bing", name: "必应", url: "https://cn.bing.com/search?q=", enabled: true },
+  ];
+}
+
 export interface SystemSettings {
   siteName: string;
   registrationEnabled: boolean;
   registrationRequiresApproval: boolean;
   defaultLocale: string;
   telemetryEnabled: boolean;
+  searchSources: SearchSourceConfig[];
 }
 
 export interface UserPreferences {
@@ -71,6 +94,7 @@ export interface UserPreferences {
   ttsProvider: string;
   promptSuggestionsEnabled: boolean;
   promptSuggestionsCount: number;
+  searchSources?: SearchSourceConfig[];
 }
 
 export interface PluginManifest {

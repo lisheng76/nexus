@@ -1,5 +1,5 @@
 import { Context, Service } from "@deepseek-ai/cordis";
-import type { SystemSettings, UserPreferences, UserPublic } from "@nexus/contracts";
+import { defaultSearchSources, type SearchSourceConfig, type SearchSourceType, type SystemSettings, type UserPreferences, type UserPublic } from "@nexus/contracts";
 import { HttpError, asBoolean, asString, isRecord, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
@@ -23,7 +23,32 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   registrationRequiresApproval: false,
   defaultLocale: "zh-CN",
   telemetryEnabled: false,
+  searchSources: defaultSearchSources(process.env.NEXUS_SEARXNG_URL || ""),
 };
+
+const SEARCH_TYPES: SearchSourceType[] = ["exa", "searxng", "360", "duckduckgo", "sogou", "quark", "baidu", "bing", "qunar"];
+function normalizeSearchSources(value: unknown): SearchSourceConfig[] {
+  if (!Array.isArray(value) || value.length > 32) throw new HttpError(400, "VALIDATION_ERROR", "searchSources must be an array of at most 32 sources");
+  const ids = new Set<string>();
+  return value.map((item, index) => {
+    if (!isRecord(item)) throw new HttpError(400, "VALIDATION_ERROR", `searchSources[${index}] must be an object`);
+    const id = asString(item.id, `searchSources[${index}].id`, { min: 1, max: 64 });
+    if (ids.has(id)) throw new HttpError(400, "VALIDATION_ERROR", `duplicate search source id: ${id}`);
+    ids.add(id);
+    if (typeof item.type !== "string" || !SEARCH_TYPES.includes(item.type as SearchSourceType)) throw new HttpError(400, "VALIDATION_ERROR", `invalid search source type: ${String(item.type)}`);
+    const type = item.type as SearchSourceType;
+    const name = asString(item.name, `searchSources[${index}].name`, { min: 1, max: 60 });
+    const url = item.url === undefined || item.url === "" ? undefined : asString(item.url, `searchSources[${index}].url`, { min: 1, max: 500 });
+    if (type !== "exa" && url !== undefined) {
+      let parsed: URL;
+      try { parsed = new URL(url); } catch { throw new HttpError(400, "VALIDATION_ERROR", `invalid search source url: ${url}`); }
+      if (!/^https?:$/.test(parsed.protocol)) throw new HttpError(400, "VALIDATION_ERROR", "search source url must use http or https");
+    }
+    if (type !== "exa" && type !== "searxng" && !url) throw new HttpError(400, "VALIDATION_ERROR", `search source ${name} requires url`);
+    if (type === "searxng" && item.enabled !== false && !url) throw new HttpError(400, "VALIDATION_ERROR", `SearXNG source ${name} requires url`);
+    return { id, type, name, ...(url ? { url } : {}), enabled: asBoolean(item.enabled, `searchSources[${index}].enabled`) };
+  });
+}
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   theme: "system",
@@ -99,6 +124,7 @@ export class SettingsService extends Service {
     if (patch.registrationRequiresApproval !== undefined) next.registrationRequiresApproval = asBoolean(patch.registrationRequiresApproval, "registrationRequiresApproval");
     if (patch.defaultLocale !== undefined) next.defaultLocale = asString(patch.defaultLocale, "defaultLocale", { min: 2, max: 20 });
     if (patch.telemetryEnabled !== undefined) next.telemetryEnabled = asBoolean(patch.telemetryEnabled, "telemetryEnabled");
+    if (patch.searchSources !== undefined) next.searchSources = normalizeSearchSources(patch.searchSources);
     const now = nowIso();
     for (const key of Object.keys(next) as (keyof SystemSettings)[]) {
       if (patch[key] === undefined && current[key] === next[key]) continue;
@@ -114,10 +140,18 @@ export class SettingsService extends Service {
     const out: UserPreferences = { ...DEFAULT_USER_PREFERENCES };
     const rows = this.db.all<any>("SELECT key, value FROM user_preferences WHERE user_id = ?", userId);
     for (const row of rows) {
-      const key = String(row.key) as keyof UserPreferences;
-      if (!(key in out)) continue;
+      const key = String(row.key);
+      if (key === "searchSources") {
+        try {
+          const parsed = JSON.parse(row.value);
+          if (Array.isArray(parsed)) out.searchSources = normalizeSearchSources(parsed);
+        } catch { /* ignore */ }
+        continue;
+      }
+      const typed = key as keyof UserPreferences;
+      if (!(typed in out)) continue;
       try {
-        (out as any)[key] = JSON.parse(row.value);
+        (out as any)[typed] = JSON.parse(row.value);
       } catch {
         /* ignore */
       }
@@ -142,12 +176,28 @@ export class SettingsService extends Service {
       if (!Number.isInteger(n) || n < 1 || n > 5) throw new HttpError(400, "VALIDATION_ERROR", "promptSuggestionsCount must be an integer between 1 and 5");
       next.promptSuggestionsCount = n;
     }
+    let searchSources: SearchSourceConfig[] | undefined;
+    if (patch.searchSources !== undefined) {
+      if (patch.searchSources === null) {
+        this.db.run("DELETE FROM user_preferences WHERE user_id = ? AND key = ?", userId, "searchSources");
+        delete next.searchSources;
+      } else {
+        searchSources = normalizeSearchSources(patch.searchSources);
+        next.searchSources = searchSources;
+      }
+    }
     const now = nowIso();
     for (const key of ["theme", "locale", "ttsVoice", "ttsProvider", "promptSuggestionsEnabled", "promptSuggestionsCount"] as (keyof UserPreferences)[]) {
       if (patch[key] === undefined) continue;
       this.db.run(
         "INSERT INTO user_preferences (user_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
         userId, key, JSON.stringify(next[key]), now,
+      );
+    }
+    if (searchSources) {
+      this.db.run(
+        "INSERT INTO user_preferences (user_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        userId, "searchSources", JSON.stringify(searchSources), now,
       );
     }
     return next;

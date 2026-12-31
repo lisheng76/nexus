@@ -1,0 +1,84 @@
+export type SearchSourceType = "exa" | "searxng" | "360" | "duckduckgo" | "sogou" | "quark" | "baidu" | "bing" | "qunar";
+
+export interface SearchSourceConfig {
+  id: string;
+  type: SearchSourceType;
+  name: string;
+  url?: string;
+  enabled: boolean;
+}
+
+const TYPE_LABELS: Record<SearchSourceType, string> = {
+  exa: "Exa",
+  searxng: "SearXNG",
+  "360": "360 搜索",
+  duckduckgo: "DuckDuckGo",
+  sogou: "搜狗",
+  quark: "夸克",
+  baidu: "百度",
+  bing: "必应",
+  qunar: "去哪儿",
+};
+
+const DEFAULT_URLS: Record<SearchSourceType, string> = {
+  exa: "",
+  searxng: "http://127.0.0.1:8888",
+  "360": "https://www.so.com/s?q=",
+  duckduckgo: "https://lite.duckduckgo.com/lite/?q=",
+  sogou: "https://m.sogou.com/web/searchList.jsp?keyword=",
+  quark: "https://quark.sm.cn/s?q=",
+  baidu: "https://m.baidu.com/s?word=",
+  bing: "https://cn.bing.com/search?q=",
+  qunar: "https://touch.piao.qunar.com/touch/list.htm?keyword=",
+};
+
+const TYPES = Object.keys(TYPE_LABELS) as SearchSourceType[];
+
+export default function SearchSourcesEditor({ sources, onChange }: { sources: SearchSourceConfig[]; onChange: (sources: SearchSourceConfig[]) => void }) {
+  const update = (index: number, patch: Partial<SearchSourceConfig>) => {
+    onChange(sources.map((s, i) => (i === index ? { ...s, ...patch } : s)));
+  };
+  const move = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= sources.length) return;
+    const next = [...sources];
+    [next[index], next[target]] = [next[target], next[index]];
+    onChange(next);
+  };
+  const add = () => {
+    const id = `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    onChange([...sources, { id, type: "searxng", name: "SearXNG", url: DEFAULT_URLS.searxng, enabled: true }]);
+  };
+  const remove = (index: number) => onChange(sources.filter((_, i) => i !== index));
+  return (
+    <div className="stack">
+      <table className="table">
+        <thead><tr><th>启用</th><th>名称</th><th>类型</th><th>地址</th><th>顺序</th><th></th></tr></thead>
+        <tbody>
+          {sources.map((s, i) => (
+            <tr key={s.id}>
+              <td><input type="checkbox" checked={s.enabled} onChange={(e) => update(i, { enabled: e.target.checked })} /></td>
+              <td><input value={s.name} onChange={(e) => update(i, { name: e.target.value })} placeholder="显示名称" /></td>
+              <td>
+                <select value={s.type} onChange={(e) => {
+                  const type = e.target.value as SearchSourceType;
+                  update(i, { type, url: DEFAULT_URLS[type] ? (s.url || DEFAULT_URLS[type]) : undefined });
+                }}>
+                  {TYPES.map((t) => <option key={t} value={t}>{TYPE_LABELS[t]}</option>)}
+                </select>
+              </td>
+              <td><input value={s.url || ""} disabled={s.type === "exa"} onChange={(e) => update(i, { url: e.target.value })} placeholder={s.type === "exa" ? "内置" : "https://..."} /></td>
+              <td>
+                <button type="button" className="small-btn" disabled={i === 0} onClick={() => move(i, -1)}>上移</button>
+                <button type="button" className="small-btn" disabled={i === sources.length - 1} onClick={() => move(i, 1)}>下移</button>
+              </td>
+              <td><button type="button" className="danger small-btn" onClick={() => remove(i)}>删除</button></td>
+            </tr>
+          ))}
+          {!sources.length && <tr><td colSpan={6} className="muted">未配置搜索源</td></tr>}
+        </tbody>
+      </table>
+      <div className="form-actions"><button type="button" className="small-btn" onClick={add}>添加搜索源</button></div>
+    </div>
+  );
+}

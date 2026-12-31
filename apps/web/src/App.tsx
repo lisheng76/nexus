@@ -11,6 +11,7 @@ import AgentsTab from "./AgentsTab";
 import SystemUpdatePanel from "./SystemUpdatePanel";
 import FederationTab from "./FederationTab";
 import PublicShare from "./PublicShare";
+import SearchSourcesEditor, { type SearchSourceConfig } from "./SearchSourcesEditor";
 import { copyText } from "./clipboard";
 
 type Role = "superadmin" | "admin" | "user";
@@ -62,8 +63,9 @@ type SystemSettings = {
   registrationRequiresApproval: boolean;
   defaultLocale: string;
   telemetryEnabled: boolean;
+  searchSources: SearchSourceConfig[];
 };
-type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number };
+type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchSources?: SearchSourceConfig[] };
 type ApiToken = { id: string; name: string; prefix: string; createdAt: string; lastUsedAt?: string | null };
 type AuditLog = { id: number; actorUsername?: string | null; action: string; targetType: string; targetId: string; detail: Record<string, unknown>; createdAt: string };
 type SetupInfo = { needsSetup: boolean; registrationEnabled: boolean; registrationRequiresApproval: boolean };
@@ -160,6 +162,9 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [prefs, setPrefs] = useState<Preferences>(preferences);
+  const [searchSources, setSearchSources] = useState<SearchSourceConfig[]>(preferences.searchSources ?? system.searchSources ?? []);
+  const [sourcesMsg, setSourcesMsg] = useState("");
+  const [sourcesErr, setSourcesErr] = useState("");
   const [tokens, setTokens] = useState<ApiToken[]>([]);
   const [tokenName, setTokenName] = useState("");
   const [newToken, setNewToken] = useState("");
@@ -176,6 +181,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
   }, []);
   useEffect(() => { void loadTokens(); }, [loadTokens]);
   useEffect(() => { setPrefs(preferences); }, [preferences]);
+  useEffect(() => { setSearchSources(preferences.searchSources ?? system.searchSources ?? []); }, [preferences.searchSources, system.searchSources]);
 
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -197,10 +203,32 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
     e.preventDefault();
     setMsg(""); setErr("");
     try {
-      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify(prefs) });
+      const body: Record<string, unknown> = { ...prefs };
+      delete body.searchSources;
+      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify(body) });
       onPreferences(res.preferences);
       setMsg("偏好设置已保存");
     } catch (e) { setErr(errMessage(e)); }
+  }
+
+  async function saveSearchSources(e: React.FormEvent) {
+    e.preventDefault();
+    setSourcesMsg(""); setSourcesErr("");
+    try {
+      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchSources }) });
+      onPreferences(res.preferences);
+      setSourcesMsg("搜索源已保存（仅对当前账号生效）");
+    } catch (e) { setSourcesErr(errMessage(e)); }
+  }
+
+  async function resetSearchSources() {
+    setSourcesMsg(""); setSourcesErr("");
+    try {
+      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchSources: null }) });
+      onPreferences(res.preferences);
+      setSearchSources(res.preferences.searchSources ?? system.searchSources ?? []);
+      setSourcesMsg("已恢复使用系统默认搜索源");
+    } catch (e) { setSourcesErr(errMessage(e)); }
   }
 
   async function createToken(e: React.FormEvent) {
@@ -255,6 +283,19 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
           </label>
           <div className="form-actions"><button className="primary" type="submit">保存偏好</button></div>
         </form>
+      </section>
+      <section className="card">
+        <h3>搜索工具搜索源</h3>
+        <p className="muted small">
+          当前状态：{preferences.searchSources ? "个人自定义" : "使用系统默认"}。可增删改来源、启停、编辑地址和调整初始顺序；保存后对后续搜索生效。Exa 仍作为内置主来源优先尝试。
+        </p>
+        {sourcesMsg && <div className="banner ok">{sourcesMsg}</div>}
+        {sourcesErr && <div className="banner error">{sourcesErr}</div>}
+        <SearchSourcesEditor sources={searchSources} onChange={setSearchSources} />
+        <div className="form-actions">
+          <button className="primary" type="button" onClick={saveSearchSources}>保存个人搜索源</button>
+          <button className="small-btn" type="button" onClick={resetSearchSources}>恢复系统默认</button>
+        </div>
       </section>
       <section className="card">
         <h3>个人 API Token</h3>
@@ -559,7 +600,14 @@ function SystemTab({ system, onSaved }: { system: SystemSettings; onSaved: (s: S
     e.preventDefault(); setMsg(""); setErr("");
     try {
       const res = await api<{ settings: SystemSettings }>("/api/v1/admin/settings", { method: "PUT", body: JSON.stringify(draft) });
-      onSaved(res.settings); setMsg("系统设置已保存");
+      onSaved(res.settings); setDraft(res.settings); setMsg("系统设置已保存");
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  async function saveSources() {
+    setMsg(""); setErr("");
+    try {
+      const res = await api<{ settings: SystemSettings }>("/api/v1/admin/settings", { method: "PUT", body: JSON.stringify({ searchSources: draft.searchSources }) });
+      onSaved(res.settings); setDraft(res.settings); setMsg("默认搜索源已保存");
     } catch (e) { setErr(errMessage(e)); }
   }
   return (
@@ -576,6 +624,12 @@ function SystemTab({ system, onSaved }: { system: SystemSettings; onSaved: (s: S
           <label className="check-row"><input type="checkbox" checked={draft.telemetryEnabled} onChange={(e) => setDraft({ ...draft, telemetryEnabled: e.target.checked })} />启用遥测</label>
           <div className="form-actions"><button className="primary" type="submit">保存系统设置</button></div>
         </form>
+      </section>
+      <section className="card">
+        <h3>默认搜索源</h3>
+        <p className="muted small">未设置个人搜索源的用户使用此列表；用户可在“常规与个人”中覆盖。</p>
+        <SearchSourcesEditor sources={draft.searchSources || []} onChange={(searchSources) => setDraft({ ...draft, searchSources })} />
+        <div className="form-actions"><button className="primary" type="button" onClick={saveSources}>保存默认搜索源</button></div>
       </section>
       <SystemUpdatePanel />
     </div>
@@ -679,7 +733,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [setup, setSetup] = useState<SetupInfo>({ needsSetup: false, registrationEnabled: false, registrationRequiresApproval: false });
   const [user, setUser] = useState<User | null>(null);
-  const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false });
+  const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false, searchSources: [] });
   const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1 });
   const [view, setView] = useState("chat");
   const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
