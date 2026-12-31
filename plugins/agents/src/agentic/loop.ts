@@ -548,6 +548,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const diagnostics=new Set<string>();
   let retryQuery='';
   const tried=new Set<string>();
+  const locationGap=()=>place?.needsLocation?`未能核实“${place.topic}”的${place.name==='hotel'?'住宿':'餐饮'}信息。请补充所在城市或附近地标，以便准确定位。`:'';
   const tryAlternative=()=>{
     if(!weakEvidence || searches>=4 || finishOnly || nextSearchAt>Date.now() || iteration+1>=maxIterations)return false;
     const options=place?[place.retry,place.query]:fresh?[fresh.retry,fresh.query]:[];
@@ -684,7 +685,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       const extracts=review.excerpts(outcome.content);
       state.uncertain.set('partial','web_search');
       if(policy)policy.adaptive.trace.partial=!!extracts;
-      const gap=place?.name==='ticket'?`未能核实${place.topic}的门票或入园费。不能据此认定免费，也不能用其他消费价格代替。`:place?.count?`未能逐条核实${place.count}条名单。`:place?.excluded?`未能确认${place.excluded}以外的当地菜品。`:'未能核实全部要求。';
+      const gap=place?.name==='ticket'?`未能核实${place.topic}的门票或入园费。不能据此认定免费，也不能用其他消费价格代替。`:place?.count?`未能逐条核实${place.count}条名单。`:place?.excluded?`未能确认${place.excluded}以外的当地菜品。`:locationGap()||'未能核实全部要求。';
       result.text=gap+`已尝试 ${tried.size} 组关键词。`+(extracts?'\n\n检索到的相关原文如下。\n\n'+extracts:'');
       live?.close();opts.onTextDelta(result.text);return result;
     }
@@ -827,6 +828,10 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         const outputs=script?scripts.get(script):inferredOutputs(cmd);
         if(outputs?.length)args.outputs=outputs;
       }
+      if(quick && place?.needsLocation && call.name==='web_search' && typeof args.query==='string' && !place.keepsLocation(args.query)){
+        args.query=[place.query,place.retry].find(q=>!tried.has(q.toLowerCase()))||place.retry;
+        delete args.evidenceGoal;
+      }
       opts.onToolStart(callId, call.name, args);
       const fingerprint = compressKey(JSON.stringify([call.name, invalid ? call.argsText : Object.entries(args).filter(([k])=>call.name!=='run_command'||!['outputs','timeoutSeconds'].includes(k)).sort(([a],[b])=>a.localeCompare(b))]));
       const version=call.name==='run_command'?'command':call.name==='grep'?'grep':remember(call.name,args);
@@ -872,7 +877,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
             tried.add(query);
             if(place&&(args.query===place.query||args.query===place.retry))policy?.adaptive.recordQuery(place.name,sourceTurn,args.query===place.retry?'compact':'original');
             const proposed=String(args.evidenceGoal||'').trim();
-            if(searches && proposed && !place?.excluded && !place?.count && !day && !fresh && !/今[天日]|昨天|明天|昨日|\d{4}|最新|实时/.test(request) && proposed.length<=80 &&
+            if(searches && proposed && !place?.needsLocation && !place?.excluded && !place?.count && !day && !fresh && !/今[天日]|昨天|明天|昨日|\d{4}|最新|实时/.test(request) && proposed.length<=80 &&
               [...request.matchAll(/(?=([\u4e00-\u9fff]{2}|[a-z0-9]{3,}))/gi)].some(m=>proposed.includes(m[1])&&query.includes(m[1])))goal=proposed;
           }
           const learned=call.name==='web_search' && !steered?policy?.adaptive.search(sourceTurn++):undefined;
@@ -1183,7 +1188,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       if(tryAlternative())continue;
       if(review.size && iteration<maxIterations){finishOnly=true;continue;}
       state.stalled=true;live?.close();
-      result.text=`这次搜索未能核实所需信息。已尝试 ${tried.size} 组不同关键词。`+(sourceIssues.size?[...sourceIssues].join('、')+'。':'');
+      result.text=(locationGap()||'这次搜索未能核实所需信息。')+`已尝试 ${tried.size} 组不同关键词。`+(sourceIssues.size?[...sourceIssues].join('、')+'。':'');
       opts.onTextDelta(result.text);return result;
     }
     if(!quick && useTools && stalled>=threshold && !live?.pending && retryGap()){

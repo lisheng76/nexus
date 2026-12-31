@@ -60,7 +60,8 @@ export function placeLookup(q:string) {
   const target=count?list![1]:excluded?(before.endsWith(excluded)?before.slice(0,-excluded.length):before):prefix.split(/有什么|有哪些|哪个|怎么|推荐|好吃的|旅游|[一二两三四五六七八九十\d]+[日天]|比较|应该|游玩|住|附近|周边|景区|今天|明天|后天|昨天|这周|本周|的|[，,？?\s]/)[0];
   if (!/^[\u4e00-\u9fffA-Za-z]{2,14}$/.test(target)) return;
   const duration=name==='route'?q.match(/[一二两三四五六七八九十\d]+[天日]/)?.[0]:undefined;
-    const locality=target.replace(/^(?:辽宁|吉林|广东|浙江|江苏|四川|河南|河北|山东|湖南|湖北)省?(?=[\u4e00-\u9fff]{2})/,'');
+  const short=target.replace(/^(?:辽宁|吉林|广东|浙江|江苏|四川|河南|河北|山东|湖南|湖北)省?(?=[\u4e00-\u9fff]{2})/,'');
+  const locality=/^(?:新区|市区|城区|开发区|高新区|工业园区|自贸区|老城区|大学城|市中心)$/.test(short)?target:short;
     const topic=name==='dishes'?locality.replace(/^(.{2,})[县市]$/,'$1'):locality;
   const nearby=/附近|周边/.test(q) && (name==='food'||name==='hotel');
     const weekly=name==='weather'&&/这周|本周/.test(q);
@@ -69,12 +70,17 @@ export function placeLookup(q:string) {
   if ((!count&&/\d{2,}/.test(q))||/周末|下周|未来|小时|预算|以内|以下|以上|无障碍|儿童|老人|免费|营业|开放时间|评分|亲子|自驾|高铁|宠物|停车|适合|酒店.*餐厅|景点.*美食|行程.*酒店|并|以及|同时/.test(q)) return;
     const retry=topic+' '+({ticket:'门票 成人票 元',hotel:'酒店 地址 交通',dishes:'地方名吃 特色菜',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:weekly?'一周天气预报 最高 最低':(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温'}[name]);
   const remaining=(s:string)=>excluded?s.replaceAll(excluded,'').replaceAll(excluded.replace('子面','儿面'),''):s;
-  return {name,query,topic,count,excluded,remaining,retry:count?topic+' 特色名小吃 获评名单 店名':retry,match(text:string,now=Date.now()){
+  const needsLocation=name==='hotel'||name==='food';
+  function keepsLocation(value:string){
+    const compact=value.replace(/\s/g,'');
+    return compact.includes(topic)|| (nearby && Array.from({length:Math.max(0,topic.length-4)},(_,i)=>i+2)
+      .some(i=>compact.includes(topic.slice(0,i)) && compact.includes(topic.slice(i))));
+  }
+  return {name,query,topic,count,excluded,needsLocation,keepsLocation,retry:count?topic+' 特色名小吃 获评名单 店名':retry,match(text:string,now=Date.now()){
     const clean=text.replace(/^URL:.*$/gm,'');
     // City and landmark can occur in separate fields of the same listing, in either order.
     const compact=clean.replace(/\s+/g,'');
-    const located=compact.includes(topic) || (name==='ticket'&&topic.endsWith('采摘园')&&topic.length>=7&&compact.includes(topic.slice(0,-3))&&compact.includes('采摘')) || (nearby && Array.from({length:Math.max(0,topic.length-4)},(_,i)=>i+2)
-      .some(i=>compact.includes(topic.slice(0,i)) && compact.includes(topic.slice(i))));
+    const located=keepsLocation(compact) || (name==='ticket'&&topic.endsWith('采摘园')&&topic.length>=7&&compact.includes(topic.slice(0,-3))&&compact.includes('采摘'));
     if (!located || /_百度百科|百度地图|高德地图/.test(clean)) return false;
     const business=clean.split('\n')[0].replace(/^Title:\s*/,'').split(/地址|电话|周边|附近|预订|攻略/)[0];
     const listing=nearby && /[\u4e00-\u9fff]{2,}[（(][^()（）\n]{1,24}店[）)]/.test(business);
@@ -149,7 +155,7 @@ export function rankResults(request:string,output:string,now=Date.now(),review=f
     const dated=explicit?.slice(1).map(s=>s.padStart(2,'0')).join('') || relative || (/刚刚|今天|今日/.test(text)?bulletinDate('今天新闻联播',now):/昨天|昨日/.test(text)?bulletinDate('昨天新闻联播',now):undefined);
     const timely=(!episode || title.includes('新闻联播')) && (!day || (day===dated && (!short || day.endsWith(short[1].padStart(2,'0')+short[2].padStart(2,'0')))));
     const score=terms.size?[...terms].filter(t=>text.includes(t)).length/terms.size:1;
-    return {item,score:fresh?Number(fresh.accepts(item,now)):review?Number(score>0):place?Number(place.match(item,now)):score,timely:timely&&hasFacts(item,request)};
+    return {item,score:fresh?Number(fresh.accepts(item,now)):review?Number(score>0 && (!place?.needsLocation||place.keepsLocation(text))):place?Number(place.match(item,now)):score,timely:timely&&hasFacts(item,request)};
   }).filter(r=>r.timely && r.score>=0.65 && /^URL: https?:\/\//m.test(r.item)).sort((a,b)=>b.score-a.score);
   return ranked.length ? [source,...ranked.slice(0,4).map(r=>r.item.trim())].join('\n') : '';
 }

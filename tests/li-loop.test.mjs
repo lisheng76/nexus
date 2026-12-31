@@ -304,6 +304,16 @@ test('a premature model answer cannot skip an unused recovery query after weak s
   assert.match(answer.text,/成人票30元/);assert.equal(new Set(queries).size,3);
 });
 
+test('a rewritten hotel query cannot silently switch districts or approve unrelated leads',async t=>{
+  const {run}=await fixture(t,()=>message('',tool('web_search',{query:'济南起步区酒店',evidenceGoal:'济南起步区酒店有哪些'})));
+  const queries=[];
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(_,args)=>{
+    queries.push(args.query);return {isError:true,text:'[未核实线索]\nTitle: 济南起步区新区酒店\nURL: https://example.org/a\n示例酒店 地址：济南市示例路1号'};
+  });
+  const r=await run({prompt:'山东新区有哪些宾馆？'});
+  assert.equal(queries.length,2);assert.ok(queries.every(q=>q.includes('山东新区')));assert.match(r.text,/所在城市/);assert.doesNotMatch(r.text,/济南/);
+});
+
 test('a fully cooled pool ends a quick lookup immediately without a model guess',async t=>{
   const {run,events}=await fixture(t,()=>assert.fail('no model required'));
   t.mock.method(BUILTIN_TOOLS.find(v=>v.name==='web_search'),'exec',async ctx=>{
