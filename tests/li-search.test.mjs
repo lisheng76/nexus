@@ -52,6 +52,13 @@ test('recent verified topic evidence survives a full cooldown without crossing u
   await assert.rejects(search('月亮岛 最新门票',5,'u1',false,'丹东月亮岛最新门票',{order:[],record(){}}),/限流/);
 });
 
+test('SearXNG JSON results require real links and factual snippets',async()=>{
+  const {parseSearxng}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const raw=JSON.stringify({results:[{title:'丹东月亮岛',url:'https://example.org/moon',content:'丹东月亮岛免费开放，适合游玩。'},{title:'bad',url:'javascript:alert(1)',content:'丹东月亮岛免费开放'},{title:'empty',url:'https://example.org/e',content:''}]});
+  assert.equal(parseSearxng(raw,5),'Title: 丹东月亮岛\nURL: https://example.org/moon\n丹东月亮岛免费开放，适合游玩。');
+  assert.equal(parseSearxng('{"results":[]}',5),'');assert.equal(parseSearxng('<html>challenge</html>',5),'');
+});
+
 test('DuckDuckGo Lite/HTML results decode original links and reject challenges, ads and malformed links',async t=>{
   const {parseDuckDuckGo}=await import('../plugins/agents/src/agentic/web-search.ts');
   const page=`<a href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://example.org/report')}&amp;rut=x" class='result-link'>OpenAI &amp; research</a><td class='result-snippet'>OpenAI develops AI models.</td>`;

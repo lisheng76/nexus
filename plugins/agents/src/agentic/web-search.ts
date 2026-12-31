@@ -1,4 +1,4 @@
-import { getMcpPool, mcpResultText } from "./mcp-client.js";
+import { getMcpPool, mcpResultText, rawHttpGet } from "./mcp-client.js";
 import { hasFacts,placeLookup,rankResults } from './lookup.js';
 import {listedRows} from './search-recovery.js';
 import {datedRate,roomRates,tripFacts} from './search-answer.js';
@@ -124,6 +124,35 @@ export function parseDuckDuckGo(html:string,count:number){
     if(found.size>=count)break;
   }
   return [...found.values()].join('\n\n');
+}
+
+export function parseSearxng(raw:string,count:number){
+  let data:any;try{data=JSON.parse(raw);}catch{return '';}
+  const found=new Map<string,string>();
+  for(const r of Array.isArray(data?.results)?data.results:[]){
+    if(!r||typeof r.title!=='string'||typeof r.url!=='string'||r.url.length>1500||/[\s<>]/.test(r.url))continue;
+    let link:URL;try{link=new URL(decode(r.url));}catch{continue;}
+    if(!/^https?:$/.test(link.protocol)||link.username||link.password)continue;
+    const content=typeof r.content==='string'?r.content:typeof r.snippet==='string'?r.snippet:'';
+    const row=`Title: ${plain(r.title).slice(0,180)}\nURL: ${link.href}\n${plain(content).slice(0,550)}`;
+    if(hasFacts(row)&&!found.has(link.href))found.set(link.href,row);
+    if(found.size>=count)break;
+  }
+  return [...found.values()].join('\n\n');
+}
+
+function searxngSource(base:string):Source{
+  return {name:'SearXNG',async run(query,count,signal){
+    if(signal?.aborted)throw Error('aborted');
+    const url=base.replace(/\/+$/,'')+'/search?q='+encodeURIComponent(query)+'&format=json&language=zh-CN&safesearch=0';
+    // Self-hosted SearXNG is always contacted directly; never route it through a proxy.
+    const res=await rawHttpGet(url,{},3500,'');
+    if(signal?.aborted)throw Error('aborted');
+    if(res.status===429)throw new Throttled(res.headers['retry-after']||undefined);
+    if(res.status<200||res.status>=300)throw Error(`HTTP ${res.status}`);
+    if(/<html\b|challenge|captcha/i.test(res.body.slice(0,300)))throw new Throttled('60');
+    return parseSearxng(res.body,count);
+  }};
 }
 
 // Decode only the JSON array, never the enclosing page script or booking URLs.
@@ -397,4 +426,6 @@ const duck:Source={name:'DuckDuckGo',async run(query,count,signal){
   if(/anomaly\.js|anomaly-modal|challenge-form|captcha/i.test(res.body))throw new Throttled(CAPTCHA_COOLDOWN);
   return parseDuckDuckGo(res.body,count);
 }};
-export const webSearch = createSearch([exa, sights, so, duck, sogou, quark, baidu, bing]);
+const searxngUrl=(process.env.NEXUS_SEARXNG_URL||'').trim();
+const searxng=searxngUrl?searxngSource(searxngUrl):undefined;
+export const webSearch = createSearch([exa, ...(searxng?[searxng]:[]), sights, so, duck, sogou, quark, baidu, bing]);
