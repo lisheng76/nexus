@@ -156,7 +156,7 @@ export function placeLookup(q:string) {
       const text=clean.replace(/^(?:Title|Published|Author):.*$/gm,'');
       const markers=(text.match(/古镇|文庙|寺庙|景区|公园|纪念馆|博物馆|风景区|大桥|断桥|长城|索道|游船|温泉|漂流|湖|山|洞|街|塔|寺|宫|祠|故居|游乐场|美术馆|夜市|度假区|江|岛/g)||[]).length;
       const explicit=/首日|次日|第[一二三四五六七八九十\d]+天|上午.{0,60}下午|→/.test(text);
-      if((explicit||markers>=2) && /路线|攻略|游览|游玩|一日游|两日游|景点|度假区|行程/.test(text))return true;
+      if((explicit||markers>=2) && /路线|攻略|游览|游玩|一日游|两日游|景点|度假区|行程/.test(clean))return true;
     }
     if(dayTrip && tripFacts(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')).usable)return true;
     if(admission&&/(?:无需|不收取?|不用购买|不需要|免收)门票|(?:景区|公园|园区|景点|入园|门票|对公众|向市民)\s*(?:为|是|[:：])?\s*免费(?:开放|入园|参观|[。 ，,；]|$)|免费(?:开放|入园|参观)/.test(clean.replace(/^(?:Title|Published|Author):.*$/gm,'')))return true;
