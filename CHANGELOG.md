@@ -2,6 +2,16 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.10.2] - 2026-12-31
+
+### Added
+- Verify generated artifacts, inspect host resources and return immediate receipts for eligible file deliveries.
+- Recommend verified steps across tasks and adapt query strategies using per-user, device-specific outcomes.
+
+### Fixed
+- Retain file requirements through follow-ups, check citations and temperature extrema, and reject search results with no useful body.
+- Track requested skill invocations separately from output checks and prompt replanning after repeated failures.
+
 ## [1.10.1] - 2026-12-31
 
 ### Fixed
@@ -980,6 +990,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.10.2]: https://github.com/lisheng76/nexus/releases/tag/v1.10.2
 [1.10.1]: https://github.com/lisheng76/nexus/releases/tag/v1.10.1
 [1.10.0]: https://github.com/lisheng76/nexus/releases/tag/v1.10.0
 [1.9.0]: https://github.com/lisheng76/nexus/releases/tag/v1.9.0

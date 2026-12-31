@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.10.1-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.2-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -330,6 +330,11 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.10.2 — 2026-12-31
+
+- li 可检查新生成的文件、核对指定技能入口，并在简单文件任务验收通过后直接返回回执。
+- 个人经验可跨任务推荐已验证的步骤。搜索会过滤空正文，并根据同类任务的实际效果调整查询方式。详见 [li 使用手册](docs/li-agent.md)。
 
 ### v1.10.1 — 2026-12-31
 
