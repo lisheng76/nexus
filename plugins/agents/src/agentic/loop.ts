@@ -541,6 +541,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const searchLeads=new Set<string>();
   const review=new SearchReview(request);
   const sourceIssues=new Set<string>();
+  let nextSearchAt=0;
   const supporting:string[]=[];
   const tried=new Set<string>();
   let satisfied=false, fallback='';
@@ -562,6 +563,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if (opts.signal?.aborted) return interrupted();
     if (live?.pending) {
       state.steered=true;
+      nextSearchAt=0;
       faults.clear();online=onlineLearning(opts.ctx.workspace);scripts.clear();series.length=0;revised=false;citations.clear();
       review.clear();
       checklist.length=0;verified.clear();reviewed.clear();gaps.clear();receipts.clear();recovered.clear();
@@ -622,7 +624,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     } else if (finishOnly) {
       body.messages=[...messages,{role:'user',content:'停止调用工具，根据已有结果立即简短答复。给出可核实的结论、来源和未能确认的部分，不得声称未验证的成功。'}];
     } else if (useTools) {
-      body.tools = openAiTools.filter(t=>readTarget ? t.function.name===readTarget : quick ? t.function.name==='web_search' : !noSearch || t.function.name!=='web_search');
+      body.tools = openAiTools.filter(t=>readTarget ? t.function.name===readTarget : quick ? t.function.name==='web_search' : (!noSearch && nextSearchAt<=Date.now()) || t.function.name!=='web_search');
       body.tool_choice = "auto";
     }
     const requestTimeout = AbortSignal.timeout(300_000);
@@ -855,7 +857,9 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
               [...request.matchAll(/(?=([\u4e00-\u9fff]{2}|[a-z0-9]{3,}))/gi)].some(m=>proposed.includes(m[1])&&query.includes(m[1])))goal=proposed;
           }
           const learned=call.name==='web_search' && !steered?policy?.adaptive.search(sourceTurn++):undefined;
+          const retryTimes:number[]=[];
           const feedback={order:learned?.order||[],weak:learned?.weak,record(e:import('./web-search.js').SearchTrace){
+            retryTimes.push(e.retryMs?Date.now()+e.retryMs:0);
             learned?.record(e);
             if(e.status!=='hit')sourceIssues.add(e.source+({weak:'证据不足',limited:'限流',offline:'暂不可用',skipped:'冷却中'}[e.status]));
           }};
@@ -863,6 +867,10 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
             ()=>builtin.exec(call.name==='web_search'?{...opts.ctx,alternateSearch:alternate,searchGoal:goal,searchFeedback:feedback}:opts.ctx,args),
             path=>BUILTIN_TOOLS.find(t=>t.name==='verify_artifact')!.exec(opts.ctx,{path}));
           outputText = r.text;
+          if(r.isError && retryTimes.length && retryTimes.every(Boolean)){
+            nextSearchAt=Math.min(...retryTimes);
+            if(nextSearchAt>Date.now())outputText+='\n当前所有来源都在冷却。不要重复改写查询，先处理已有证据或其他独立步骤。';
+          }
           isError = r.isError;
           partial=!!r.partial;
           unchecked=!!r.unchecked;verifiedFormats=r.verified||[];
@@ -1097,6 +1105,13 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       const raw=fallback || (state.uncertain.size?'未能读取指定目标。':'（空文件）');
       result.text=literalText(raw);
       opts.onTextDelta(result.text);return result;
+    }
+    if(nextSearchAt>Date.now() && !live?.pending){
+      if(quick && !satisfied && !supporting.length && !review.size){
+        state.stalled=true;live?.close();result.text='当前搜索源均处于限流或暂时不可用状态，未能核实所需信息。';
+        opts.onTextDelta(result.text);return result;
+      }
+      if(quick)finishOnly=true;
     }
     if (quick && !satisfied && !supporting.length && searches>=2 && (!weakEvidence || !progress || searches>=4) && !live?.pending) {
       if(review.size && iteration<maxIterations){finishOnly=true;continue;}

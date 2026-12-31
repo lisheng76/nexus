@@ -255,6 +255,15 @@ test('quick lookup uses one good search, rejects side effects, retries only stal
   for(const request of ['搜索新闻并保存文件','搜索新闻并对比多家报道','查一下我的记忆','搜索工作区文件','编写新闻脚本']) assert.equal(quickLookup(request),false);
 });
 
+test('a fully cooled pool ends a quick lookup immediately without a model guess',async t=>{
+  const {run,events}=await fixture(t,()=>assert.fail('no model required'));
+  t.mock.method(BUILTIN_TOOLS.find(v=>v.name==='web_search'),'exec',async ctx=>{
+    for(const source of ['Exa','百度','360 搜索','必应'])ctx.searchFeedback.record({source,status:'skipped',ms:0,retryMs:50000});
+    return {isError:true,text:'各来源均限流'};
+  });
+  assert.match((await run({prompt:'本溪水洞门票多少钱'})).text,/未能核实/);assert.equal(events.length,1);
+});
+
 test('place lookup retries weak evidence with a new query before summarizing, never guesses if both attempts fail',async t=>{
   let answers=0,valid=true;
   const {run,events}=await fixture(t,({tools,messages})=>{

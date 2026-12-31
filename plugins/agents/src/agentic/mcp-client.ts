@@ -252,7 +252,7 @@ export class McpPool {
     const rpcOnce = async (proxy: string) => {
       const body = JSON.stringify({ jsonrpc: "2.0", id: idBase, method, params });
       const res = await rawHttpPost(url, body, headers, timeoutMs, proxy);
-      if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}: ${res.body.slice(0, 200)}`);
+      if (res.status < 200 || res.status >= 300) throw Object.assign(new Error(`HTTP ${res.status}: ${res.body.slice(0, 200)}`),{retryAfter:res.headers['retry-after']});
       return extractRpcResult(res.body, idBase);
     };
     try {

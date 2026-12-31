@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSearch, parseResults, webSearch } from '../plugins/agents/src/agentic/web-search.ts';
+import { createSearch, parseResults, parseBaidu, webSearch } from '../plugins/agents/src/agentic/web-search.ts';
 import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
 import { quickLookup,placeLookup,rankResults } from '../plugins/agents/src/agentic/lookup.ts';
 
 const bing = '<li class="b_algo"><h2><a href="https://example.org/a?a=1&amp;b=2"><strong>中文</strong>示例</a></h2><p>结果&#183;摘要</p></li>';
-const so = '<h3 class="res-title"><a href="https://www.so.com/link" data-mdurl="https://example.org/b">备用</a></h3><div class="res-comm-con"><p></p><span data-result-summary>正确摘要</span></div>';
+const so = '<h3 class="res-title"><a href="https://www.so.com/link" data-mdurl="https://example.org/b">天气备用</a></h3><div class="res-comm-con"><p></p><span data-result-summary>正确摘要</span></div>';
 
 test('metadata, navigation and repeated questions cannot settle either search path',async()=>{
   const goal='搜索航天新闻';
@@ -35,7 +35,7 @@ test('fresh lookups require dated facts and reject unrelated or stale pages even
 test('parse real destinations, deduplicate and reject non-web links', () => {
   const text = parseResults(bing.repeat(2) + bing.replace('https://','javascript:'), 5, true);
   assert.equal(text, 'Title: 中文示例\nURL: https://example.org/a?a=1&b=2\n结果·摘要');
-  assert.equal(parseResults(so, 1, false), 'Title: 备用\nURL: https://example.org/b\n正确摘要');
+  assert.equal(parseResults(so, 1, false), 'Title: 天气备用\nURL: https://example.org/b\n正确摘要');
 });
 
 test('coalesce simultaneous requests, isolate users, expire success and recover after cooldown', async () => {
@@ -70,8 +70,9 @@ test('built-in search calls anonymous Exa before other engines and stops on usef
 });
 
 test('real tool switches on 429, skips cooled sources and rejects Exa quota text', async t => {
-  let first=0, second=0, exa=0;
+  let first=0, second=0, exa=0,baidu=0;
   t.mock.method(globalThis,'fetch',async url=>{
+    if(String(url).startsWith('https://m.baidu.com/s?word=')){baidu++;return new Response('<title>百度安全验证</title>');}
     if (String(url).includes('bing.com')) { first++; return new Response('',{status:429,headers:{'retry-after':'60'}}); }
     second++; return new Response(second===1 ? so : '<html>empty</html>');
   });
@@ -84,7 +85,44 @@ test('real tool switches on 429, skips cooled sources and rejects Exa quota text
   const bad=await tool.exec({workspace:'.'},{query:'文档'});
   assert.equal(bad.isError,true);assert.match(bad.text,/限流/);assert.doesNotMatch(bad.text,/Sign in/);
   await assert.rejects(webSearch('重试',3,'u'));
-  assert.deepEqual([first,second,exa],[1,3,1]);
+  assert.deepEqual([first,second,exa,baidu],[1,3,1,1]);
+});
+
+test('Baidu uses only structured citations and checks local dishes independently of restaurants',()=>{
+  const row={title:'资中特色小吃',abstract:'资中名吃有兔儿面、罗泉豆腐和球溪鲶鱼。',url:'https://example.org/food'};
+  const page=`<script>throw Error('untrusted')</script><script type="application/json">${JSON.stringify({data:{citationList:[row,row,{...row,url:'javascript:alert(1)'},{...row,url:'https://user@fake.org'},{...row,url:'https://nourl.ubs.baidu.com/a'}]}})}</script>`;
+  const results=parseBaidu(page,5);assert.equal(results.split('URL:').length,2);
+  assert.match(results,/example.org/);assert.doesNotMatch(results,/javascript|untrusted|fake.org/);
+  for(const goal of ['四川省资中县的美食有哪些？','资中县有什么特色小吃？']){
+    assert.equal(placeLookup(goal).name,'dishes');assert.ok(rankResults(goal,'搜索来源：百度\n'+results));
+    assert.equal(rankResults(goal,'搜索来源：百度\n'+results.replaceAll('资中','沈阳')),'');
+  }
+});
+
+test('rate limits honor Retry-After, grow on failed probes, and allow only one recovery request',async()=>{
+  let now=0,attempts=0,release;const events=[];
+  const ask=createSearch([{name:'Exa',async run(){attempts++;if(attempts===1)throw Object.assign(Error('HTTP 429'),{retryAfter:'180'});
+    if(attempts===2)throw Error('HTTP 429');if(attempts===3)return new Promise(r=>release=r);return 'ok';}},{name:'百度',run:async()=>'ok'}],()=>now);
+  const query=q=>ask(q,3,'u',false,'',{order:[],record:e=>events.push(e)});
+  await query('a');now=121000;await query('b');assert.equal(attempts,1);
+  now=180000;await query('c');assert.deepEqual(events.filter(e=>e.status==='limited').map(e=>e.retryMs),[180000,240000]);
+  now+=240000;const probe=query('d');assert.match(await query('e'),/百度/);release('ok');assert.match(await probe,/Exa/);assert.equal(attempts,3);
+  assert.match(await query('f'),/Exa/);
+});
+
+test('a slow backup is cancelled only when a second backup passes the goal',async()=>{
+  const events=[];let aborted=false;
+  const lookup=createSearch([{name:'Exa',run:async()=>{throw Error('HTTP 429')}},{name:'slow',run:async(q,n,signal)=>new Promise((_,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(Error('cancelled'))}))},
+    {name:'bad',run:async()=>'Title: 其他景区\nURL: https://example.org/other\n门票15元'},
+    {name:'百度',run:async()=>'Title: 本溪水洞门票\nURL: https://example.org/a\n成人票120元'}]);
+  assert.match(await lookup('门票',5,'u',false,'本溪水洞门票多少钱',{order:[],record:e=>events.push(e.status)}),/120元/);
+  assert.ok(aborted);assert.deepEqual(events,['limited','weak','hit']);
+});
+
+test('weekly weather needs several dates in the right week and tomorrow cannot use today alone',()=>{
+  const now=Date.parse('2026-12-31T05:00:00Z');const page='搜索来源：百度\nTitle: 沈阳天气\nURL: https://example.org/w\n今天12月31日晴 -7℃';
+  assert.equal(rankResults('沈阳这周天气趋势怎么样',page,now),'');assert.equal(rankResults('明天沈阳天气怎么样',page,now),'');
+  assert.ok(rankResults('沈阳这周天气趋势怎么样',page+' 1月1日 -8℃ 1月2日 -9℃',now));
 });
 
 test('place requests need factual details, not a matching city name or a booking page heading',()=>{
@@ -110,10 +148,28 @@ test('Exa stays first, unrelated hits trigger another source and weak results ne
   const source=(name,body)=>({name,async run(){calls.push(name);return `Title: 鸭绿江断桥门票\nURL: https://example.org/${name}\n${body}`;}});
   const search=createSearch([source('Exa','购票指南'),source('A','全票30元'),source('B','成人票30元')]);
   const goal='鸭绿江断桥门票多少钱';
-  assert.match(await search('test',5,'a',false,goal),/全票30元/);
-  assert.match(await search('test',5,'a',true,goal),/成人票30元/);
+  assert.match(await search('门票',5,'a',false,goal),/全票30元/);
+  assert.match(await search('门票',5,'a',true,goal),/成人票30元/);
   assert.deepEqual(calls,['Exa','A','Exa','B']);
-  assert.match(await search('test',5,'a'),/购票指南/);
+  assert.match(await search('门票',5,'a'),/购票指南/);
+});
+
+test('learned order cannot race or displace Exa and fallback cache expires at recovery',async()=>{
+  let clock=0,n=0;const calls=[];
+  const lookup=createSearch([{name:'百度',run:async()=>{calls.push('百度');return 'backup'}},{name:'Exa',run:async()=>{
+    calls.push('Exa');if(!n++)throw Object.assign(Error('HTTP 429'),{retryAfter:'2'});return 'primary';}}],()=>clock);
+  const ask=()=>lookup('same',3,'u',true,'',{order:['百度'],weak:['Exa'],record(){}});
+  await ask();clock=1999;await ask();clock=2000;assert.match(await ask(),/primary/);assert.deepEqual(calls,['Exa','百度','Exa']);
+});
+
+test('a completed fallback gets an immediate trial, a weak result demotes it within the run',async()=>{
+  const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');
+  const sample=(outcome,status)=>({outcome,tools:JSON.stringify({_trace:{steps:[],sources:[{source:'Exa',turn:0,status:'limited',ms:10},{source:'百度',turn:0,status,ms:100}]}})});
+  const hit=sample('完成','hit'),weak=sample('未确认','weak');
+  const learned=adaptation([hit],new Set());assert.deepEqual(learned.order,['百度']);
+  learned.search(0).record({source:'百度',status:'weak',ms:100});assert.deepEqual(learned.search(1).weak,['百度']);
+  assert.deepEqual(adaptation([weak,weak,hit],new Set()).order,[]);
+  assert.deepEqual(adaptation([sample('未确认','hit')],new Set()).order,[]);
 });
 test('query strategy transfers only within a device and fact family and backs off on regression',async()=>{
   const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');

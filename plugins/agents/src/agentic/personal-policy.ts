@@ -84,7 +84,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       const {_trace,...tools}=JSON.parse(r.tools);
       const trace:Trace|undefined=_trace;
       const detail=Object.entries(tools as Record<string,{n:number;ms:number}>).map(([name,v])=>`${name} ×${v.n} (${v.ms})`).join('，')+
-        (trace?.sources.length?' · '+trace.sources.map(e=>`${e.source} ${{hit:'命中',weak:'不足',limited:'限流',offline:'异常',skipped:'冷却'}[e.status]} ${e.ms}ms`).join(' → '):'')+
+        (trace?.sources.length?' · '+trace.sources.map(e=>`${e.source} ${{hit:'命中',weak:'不足',limited:'限流',offline:'异常',skipped:'冷却'}[e.status]} ${e.ms}ms${e.retryMs?'（'+Math.ceil(e.retryMs/1000)+'秒后可重试）':''}`).join(' → '):'')+
         (trace?.recommendations?.length?' · 建议 '+trace.recommendations.join('，'):'')+
         (trace?.delivery?` · 验收 ${trace.delivery.verified}/${trace.delivery.total}，恢复 ${trace.delivery.recovered} 项`:'')+
         (trace?.online?` · 本轮恢复 ${trace.online.repairs}，重复故障提醒 ${trace.online.changes}`:'')+

@@ -281,7 +281,7 @@ test('source outcomes survive 429, separate cooldown from failure and change the
   const goal='搜索航天新闻';
   for(let i=0;i<3;i++){
     const p=personalPolicy(ctx,goal);p.round();const result=await search('query'+i,5,'u',false,goal,p.adaptive.search(0));
-    assert.deepEqual(p.adaptive.trace.sources.map(s=>s.status),[i?'skipped':'limited','weak','hit']);
+    assert.deepEqual(p.adaptive.trace.sources.map(s=>s.status),i?['skipped','hit']:['limited','weak','hit']);
     p.observe('web_search',false,result);p.finish(false);
   }
   clock=150000;log.length=0;const p=personalPolicy(ctx,goal);

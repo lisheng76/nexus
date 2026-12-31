@@ -22,6 +22,7 @@ function best(table:Map<string,Score>){
 // Each independent task votes once per option. A later recovery must also lead to a completed run.
 export function adaptation(rows:Sample[],allowed:Set<string>){
   const sources=new Map<string,Score>(),recovery=new Map<string,Map<string,Score>>();
+  const fallback=new Map<string,Score>();
   const modes=new Map<string,Score>();
   const queries=new Map<string,Map<string,Score>>();
   const paths=new Map<string,Map<string,Score>>();
@@ -49,6 +50,7 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
       sample(paths.get(prefix)!,next,done,trace.steps.reduce((sum,s)=>sum+s.ms,0),trace.steps.length);
     }
     const bySource=new Map<string,Attempt[]>();
+    const unavailable=new Set(trace.sources.filter(e=>e.source==='Exa'&&['skipped','limited','offline'].includes(e.status)).map(e=>e.turn));
     for(const e of trace.sources){
       if(e.status==='skipped'||e.status==='limited'||e.status==='offline')continue;
       if(!bySource.has(e.source))bySource.set(e.source,[]);
@@ -56,6 +58,10 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
     }
     for(const [source,events] of bySource){
       sample(sources,source,done && events.some(e=>e.status==='hit'),events.reduce((sum,e)=>sum+e.ms,0));
+      const backup=events.filter(e=>unavailable.has(e.turn));
+      if(backup.length && (!trace.transfer||trace.transfer.device===device)){
+        sample(fallback,source,done&&backup.some(e=>e.status==='hit'),backup.reduce((sum,e)=>sum+e.ms,0));
+      }
     }
     const actual=trace.sources.filter(e=>e.status==='hit'||e.status==='weak');
     if(trace.transfer?.device===device)for(const {family,turn,shape} of trace.queries||[]){
@@ -88,8 +94,9 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
     }
   }
   const trace:Trace={steps:[],sources:[],recommendations:[]};
-  const order=best(sources).filter(name=>name!=='Exa');
-  const weak=[...sources].filter(([name,s])=>name!=='Exa' && s.streak>=3).map(([name])=>name);
+  const candidates=[...fallback].filter(([,s])=>s.ok && !s.streak && s.n<3).sort(([,a],[,b])=>b.ok-a.ok||a.ms/a.n-b.ms/b.n).map(([k])=>k);
+  const order=[...new Set([...best(fallback),...best(sources),...candidates])].filter(name=>name!=='Exa' && (fallback.get(name)?.streak||0)<2);
+  const weak=[...sources].filter(([name,s])=>name!=='Exa' && (s.streak>=3||(fallback.get(name)?.streak||0)>=2)).map(([name])=>name);
   const first=modes.get('first'),trial=modes.get('model');
   const comparable=new Map([...modes].filter(([k])=>k!=='first'));
   const preferModel=trial && (trial.n>=3 || trial.streak>=2) ? best(comparable)[0]==='model' :
@@ -138,7 +145,11 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
       trace.recommendations.push(`${tool} → ${next}`);
       return `同类任务在 ${tool} 失败后，${s.ok}/${s.n} 次改用${next===tool?'修正参数后的同一工具':next}并完成。仅供参考，先确认适用性与权限，勿重放有副作用的操作。`;
     },
-    search(turn:number){return {order,weak,record(event:SearchTrace){
+    search(turn:number){
+      const recent=new Map(trace.sources.filter(e=>e.source!=='Exa'&&e.status!=='skipped').map(e=>[e.source,e.status]));
+      const local=[...recent].filter(([,status])=>status==='hit').map(([name])=>name);
+      const demoted=[...recent].filter(([,status])=>status!=='hit').map(([name])=>name);
+      return {order:[...new Set([...local,...order])],weak:[...new Set([...weak,...demoted])].filter(name=>!local.includes(name)),record(event:SearchTrace){
       if(trace.sources.length<60)trace.sources.push({...event,turn});
     }};},
     observe(tool:string,failed:boolean,ms:number,round:number,output:string){
