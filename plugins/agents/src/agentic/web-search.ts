@@ -211,7 +211,7 @@ function privateAddress(address:string){
   const p=address.split('.').map(Number);
   return p.length!==4||p[0]===10||p[0]===127||p[0]===0||p[0]===169&&p[1]===254||p[0]===172&&p[1]>=16&&p[1]<=31||p[0]===192&&p[1]===168||p[0]>=224;
 }
-async function publicPage(url:string){
+async function publicPage(url:string,deadline:number){
   let current:URL;
   try{current=new URL(url);}catch{return '';}
   let r:{status:number;headers:Record<string,string>;body:string}|null=null;
@@ -222,7 +222,9 @@ async function publicPage(url:string){
       const addresses=isIP(current.hostname)?[{address:current.hostname}]:await dnsLookup(current.hostname,{all:true,verbatim:true});
       if(!addresses.length||addresses.some(a=>privateAddress(a.address)))return '';
     }catch{return '';}
-    r=await rawHttpGet(current.href,{},1200,'');
+    const remaining=deadline-Date.now();
+    if(remaining<=0)return '';
+    r=await rawHttpGet(current.href,{},Math.min(1200,remaining),'');
     if(r.status>=300&&r.status<400&&r.headers.location){
       try{current=new URL(r.headers.location,current);}catch{return '';}
       continue;
@@ -268,17 +270,22 @@ function blockedPage(text:string){
 export function usableExpansion(full:string,title:string,snippet:string){
   return !!full&&!blockedPage(full)&&full.length>snippet.length+20&&!navigationDump(full)&&expansionRelevant(full,title,snippet);
 }
-async function expandSearxng(text:string,signal?:AbortSignal){
+export async function expandSearxng(text:string,load=publicPage,budget=1600){
   const rows=text.split(/\n(?=Title: )/);if(!rows.length||rows[0]==='')return text;
+  // DNS resolution can outlast the HTTP timeout. Keep completed pages and
+  // original snippets for everything still outstanding at the shared deadline.
+  const deadline=Date.now()+budget;
+  let timer:ReturnType<typeof setTimeout>;
+  const timeout=new Promise<string>(resolve=>{timer=setTimeout(()=>resolve(''),budget);});
   const expanded=await Promise.all(rows.map(async (row,i)=>{
-    if(i>=5||signal?.aborted)return row;
+    if(i>=5)return row;
     const lines=row.split('\n'),url=lines[1]?.replace(/^URL:\s*/,'')||'',snippet=lines.slice(2).join('\n').trim();
     if(!url||!/(?:\.\.\.|…)$/.test(snippet)&&snippet.length>=140)return row;
     try{
-      const full=await publicPage(url);
+      const full=await Promise.race([load(url,deadline),timeout]);
       return usableExpansion(full,lines[0],snippet)?`${lines[0]}\n${lines[1]}\n${full.includes(snippet)?full:snippet+'\n'+full}`:row;
     }catch{return row;}
-  }));
+  })).finally(()=>clearTimeout(timer));
   // Keep complete or successfully expanded results ahead of rows that remained truncated.
   return expanded.map((row,i)=>({row,i})).sort((a,b)=>Number(/(?:\.\.\.|…)\s*$/.test(a.row))-Number(/(?:\.\.\.|…)\s*$/.test(b.row))||a.i-b.i).map(x=>x.row).join('\n');
 }

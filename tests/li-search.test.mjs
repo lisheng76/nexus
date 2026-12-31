@@ -165,6 +165,14 @@ test('SearXNG rejects homepages, stale comparisons and business hours without a 
   }
 });
 
+test('a hanging page cannot delay completed expansions or erase the other snippets',{timeout:1000},async()=>{
+  const {expandSearxng}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const text='Title: Slow page\nURL: https://example.org/slow\nOriginal snippet...\nTitle: Python asyncio timeout\nURL: https://example.org/fast\nPython asyncio timeout example...';
+  const out=await expandSearxng(text,async url=>url.endsWith('slow')?new Promise(()=>{}):'Python asyncio timeout example with a completed task and a detailed explanation.',20);
+  assert.match(out,/completed task/);
+  assert.match(out,/Original snippet/);
+});
+
 test('SearXNG page expansion rejects navigation dumps and unrelated content',async()=>{
   const {usableExpansion}=await import('../plugins/agents/src/agentic/web-search.ts');
   const title='Title: 沈阳站附近酒店怎么选?5家实测数据';
