@@ -99,6 +99,24 @@ test('Baidu uses only structured citations and checks local dishes independently
   }
 });
 
+test('article recovery ignores arbitrary links, false headings and duplicate list entries',async t=>{
+  const {listedRows,articleRecovery}=await import('../plugins/agents/src/agentic/search-recovery.ts');
+  t.mock.method(globalThis,'fetch',()=>assert.fail('unapproved destination'));
+  for(const url of ['https://www.sohu.com@localhost/a/12345_1234','https://www.sohu.com/a/12345_1234/../../other','https://127.0.0.1/']){
+    assert.deepEqual(await articleRecovery()('Title: 资中\nURL: '+url,'资中',new AbortController().signal),[]);
+  }
+  assert.deepEqual(listedRows('Title: 2道小吃\n公示名单\n鸡公粑\n鸡公粑',2),[]);
+  assert.deepEqual(listedRows('Title: 2道小吃\n名单\n鸡公粑',2),[]);
+});
+
+test('separate admission charges from produce prices and distinguish weak results during outages',async()=>{
+  const {classify}=await import('../plugins/agents/src/agentic/tool-memory.ts');
+  assert.equal(classify('web_search','Exa 限流；必应 未提供所需事实'),'检索');assert.equal(classify('web_search','Exa 限流'),undefined);
+  const ask=placeLookup('资中血橙采摘园门票多少钱');
+  assert.ok(ask.match('Title: 资中血橙采摘\n入园费每人20元'));
+  assert.ok(!ask.match('Title: 资中血橙采摘园门票\n门票未知，血橙采摘每人10元/斤'));
+});
+
 test('rate limits honor Retry-After, grow on failed probes, and allow only one recovery request',async()=>{
   let now=0,attempts=0,release;const events=[];
   const ask=createSearch([{name:'Exa',async run(){attempts++;if(attempts===1)throw Object.assign(Error('HTTP 429'),{retryAfter:'180'});

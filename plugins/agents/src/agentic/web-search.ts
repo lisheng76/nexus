@@ -1,5 +1,6 @@
 import { getMcpPool, mcpResultText } from "./mcp-client.js";
-import { hasFacts,rankResults } from './lookup.js';
+import { hasFacts,placeLookup,rankResults } from './lookup.js';
+import {listedRows} from './search-recovery.js';
 
 type Source = { name: string; run: (query: string, count: number,signal?:AbortSignal) => Promise<string> };
 class Throttled extends Error {
@@ -119,6 +120,7 @@ export function createSearch(sources: Source[], now = Date.now) {
   async function lookup(query: string, count: number, alternate:boolean,goal:string,feedback?:SearchFeedback) {
     const failures: string[] = [];
     const leads=new Map<string,string>();
+    const requestedRows=goal?placeLookup(goal)?.count:0;
     // Keep the preferred provider first, rotate only the fallbacks on a refined query.
     const preferred=feedback?.order||[];
     const ranked=preferred.length || feedback?.weak?.length ? [...backups].sort((a,b)=>{
@@ -149,9 +151,15 @@ export function createSearch(sources: Source[], now = Date.now) {
         const result=`搜索来源：${source.name}\n${usable.slice(0, 24000)}`;
         if (goal) {
           const useful=rankResults(goal,result,now());
-          if (!useful) {
+          const items=text.split(/\n(?=Title: )/);
+          const hasList=!requestedRows || useful.split(/\n(?=Title: )/).some(page=>listedRows(page,requestedRows).length || /^Title: .*?(?:评选结果|公示|获评名单).*\nURL: https?:\/\/(?:www|m)\.sohu\.com\/a\//m.test(page));
+          if (!useful || !hasList) {
             record('weak');failures.push(`${source.name} 未提供所需事实`);
-            for(const item of text.split(/\n(?=Title: )/).slice(0,3)){
+            if(requestedRows){
+              const priority=(item:string)=>Number(/^Title: .*(?:评选结果|公示|获评名单)/.test(item));
+              items.sort((a,b)=>priority(b)-priority(a));
+            }
+            for(const item of items.slice(0,3)){
               const url=item.match(/^URL: (https?:\/\/\S+)/m)?.[1];
               if(url)leads.set(url,item.slice(0,360));
             }

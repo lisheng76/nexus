@@ -160,12 +160,18 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         const identity=stepId??(key==='web_search'?'web_search':name+target);
         if (error){
           errors++;
-          if (/限流|timeout|超时|ECONN|HTTP (429|5\d\d)|已中止/i.test(output)) {ignore=true;return;}
+          if (adaptive.trace.steps[previous]?.cause!=='检索' && /限流|timeout|超时|ECONN|HTTP (429|5\d\d)|已中止/i.test(output)) {ignore=true;return;}
           if (/参数|未知工具/.test(output)) failed.add('arguments');
           else if (Object.hasOwn(rules,key)) failed.add(key as Rule);
           unresolved.add(identity);
           if(stepId && adaptive.trace.steps.length>previous && !localFailures.has(identity))localFailures.set(identity,adaptive.trace.steps[previous]);
-        } else unresolved.delete(identity);
+        } else {
+          unresolved.delete(identity);
+          const step=localFailures.get(identity);
+          if(step && step.tool===key && (key==='edit_file'||key==='web_search') && allowed.has(key) && step.round<batch){
+            step.repairedBy=key;localFailures.delete(identity);
+          }
+        }
       },
       finish(stalled:boolean,reason:End=stalled?'停滞':'完成'){
         if (finished || (!calls && !rounds)) return;

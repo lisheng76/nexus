@@ -83,7 +83,7 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
       pitfalls.set(key,(pitfalls.get(key)||0)+1);
       if(step.repairedBy && allowed.has(step.repairedBy)){
         if(!repairs.has(key))repairs.set(key,new Map());
-        sample(repairs.get(key)!,step.repairedBy,true,step.ms);
+          sample(repairs.get(key)!,step.repairedBy,step.tool!=='web_search'||done,step.ms);
       }else if(repairs.has(key)){
         for(const option of repairs.get(key)!.keys())sample(repairs.get(key)!,option,false,step.ms);
       }

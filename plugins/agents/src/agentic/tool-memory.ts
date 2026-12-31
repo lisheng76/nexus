@@ -6,6 +6,7 @@ import type { AgenticContext } from './builtin-tools.js';
 // The workspace is user-editable. Only recognized tool names, categories, dates
 // and counters are read back. Never promote arbitrary Markdown into a prompt.
 const advice = {
+  检索:'保留原实体和限制，针对缺失事实查原文。未取得正文时改用同义词或拆分问题，不重复提交相同检索。',
   模块遮蔽:'先核对导入来源，隔离当前目录或使用安全导入路径，不移动、改名或删除已有文件。',
   接口:'查本机实际版本、对象类型和可用方法签名，改用已确认存在的接口。',
   初始化:'检查运行环境与组件初始化顺序，用最小只读调用验证，再运行主任务。',
@@ -33,6 +34,7 @@ const end = '<!-- /li-tool-memory -->';
 const day = 86400000;
 
 export function classify(tool: string, error: string): Kind | undefined {
+  if(tool==='web_search' && /未提供所需事实|没有可用正文|仅匹配部分关键词|未找到符合主题|\[未核实线索/.test(error.split('\n',2).join('\n')))return '检索';
   if (/限流|rate.limit|timeout|超时|HTTP (429|5\d\d)|ECONN|fetch failed|已中止/i.test(error)) return;
   if (/未知工具/.test(error)) return '工具选择';
   if (/权限|沙箱|拒绝|只能修改|EACCES|EPERM|permission denied/i.test(error)) return '权限';

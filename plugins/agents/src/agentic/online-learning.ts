@@ -11,7 +11,7 @@ export function onlineLearning(workspace:string){
   const rejected=new Map<string,number>();
   const revisions=new Map<string,number>();
   const failedFiles=new Set<string>();
-  let warning='',repairs=0,changes=0;
+  let warning='',warningId='',repairs=0,changes=0;
   const key=(path:string)=>resolve(workspace,path);
   return {
     edited(path:string){const file=key(path);failedFiles.delete(file);revisions.set(file,(revisions.get(file)||0)+1);},
@@ -28,8 +28,14 @@ export function onlineLearning(workspace:string){
       if(!cause||cause==='权限')return;
       const count=(counts.get(cause)||0)+1;counts.set(cause,count);
       if(count===2)changes++;
+      warningId=id;
       warning=`${cause}（${count} 次）。${recoveryHint(cause)}${count>=2?'暂停原路径，先取能区分根因的新证据，优先复用已验证入口。':''}`;
       if(paths.length && (tool==='verify_artifact'||tool==='run_command'))open.set(id,{targets:new Set(paths.map(key)),item,cause});
+    },
+    corrected(id:string,tool:string){
+      if(warningId!==id || !warning || (tool!=='edit_file' && tool!=='web_search'))return;
+      warning='';repairs++;
+      learned.set(tool,tool==='edit_file'?'编辑已在原目标成功，后续匹配失败先读回原文。':'检索调整后取得相关资料，仍须对照原任务确认覆盖范围。');
     },
     prove(paths:string[],via:string,item?:number){
       const resolved:string[]=[];
@@ -41,7 +47,7 @@ export function onlineLearning(workspace:string){
         counts.delete(gap.cause);
         learned.set(gap.cause,`${gap.cause} 已由 ${via} 对同一目标验证恢复`);
       }
-      if(resolved.length)warning='';
+      if(resolved.includes(warningId))warning='';
       for(const path of paths){const format=formatOf(path);if(format!=='other')learned.set(format,`${via} 已验证 ${format}`);}
       return resolved;
     },

@@ -169,6 +169,18 @@ test('learn a verified repair before the next decision in the same task',async t
   assert.equal((await run({ctx:{workspace,userRole:'superadmin'}})).text,'已完成');assert.equal(n,3);
 });
 
+test('failed edit reads the actual target before replanning and requires a successful correction',async t=>{
+  let round=0;
+  const {run,workspace,events}=await fixture(t,({messages})=>{
+    if(++round===1)return message('',tool('edit_file',{path:'a.txt',oldString:'stale',newString:'new'}));
+    if(round===2){assert.match(messages.at(-1).content,/只读诊断[\s\S]+current/);return message('',tool('edit_file',{path:'a.txt',oldString:'current',newString:'new'}));}
+    assert.match(messages[0].content,/编辑已在原目标成功/);assert.doesNotMatch(messages[0].content,/当前故障/);return message('修正成功');
+  });
+  await writeFile(join(workspace,'a.txt'),'current');
+  assert.equal((await run()).text,'修正成功');assert.equal(await readFile(join(workspace,'a.txt'),'utf8'),'new');
+  assert.deepEqual(events.map(e=>e[1]),['edit_file','read_file','edit_file']);
+});
+
 test('failed input edits stop dependent execution in the batch but leave independent work intact',async t=>{
   let n=0;const {run,workspace}=await fixture(t,()=>++n===1?message('',tool('edit_file',{path:'x.cjs',oldString:'bad',newString:'ok'}),tool('run_command',{command:'node x.cjs'}),tool('write_file',{path:'other.txt',content:'ok'})):message('未完成'));
   await writeFile(join(workspace,'x.cjs'),`require('fs').writeFileSync('ran.txt','old')`);
@@ -253,6 +265,43 @@ test('quick lookup uses one good search, rejects side effects, retries only stal
   stale=true;assert.equal((await run(task)).text,'ok');assert.equal(events.length,3);
   assert.equal(rankResults('搜索航天新闻',hit('2026-12-30').replace('航天新闻','篮球')),'');
   for(const request of ['搜索新闻并保存文件','搜索新闻并对比多家报道','查一下我的记忆','搜索工作区文件','编写新闻脚本']) assert.equal(quickLookup(request),false);
+});
+
+test('recover a named list from the original article, never infer count from the title',async t=>{
+  const {run}=await fixture(t,()=>assert.fail('no synthesis needed'));
+  const queries=[];
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(_,args)=>{
+    queries.push(args.query);return {isError:true,text:`搜索失败：Exa 限流\n[未核实线索]\nTitle: 资中特色名小吃评选结果\nURL: https://www.sohu.com/a/12345_1234?ignore=1\n名单里包括双椒干拌面`};
+  });
+  let reads=0;
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    reads++;assert.equal(url,'https://www.sohu.com/a/12345_1234');assert.equal(opts.redirect,'error');
+    return new Response('<title>资中特色名小吃评选</title><article><p>公示名单</p><script>bad()</script><p>一、面食类</p><p>双椒干拌面</p><p>罗泉豆腐</p></article>',{headers:{'Content-Type':'text/html'}});
+  });
+  const ok=await run({prompt:'资中2道名小吃具体有哪些'});assert.match(ok.text,/1\. 双椒干拌面\n2\. 罗泉豆腐/);assert.doesNotMatch(ok.text,/bad|ignore/);
+  const partial=await run({prompt:'资中25道名小吃具体有哪些'});assert.match(partial.text,/尚未逐条核实/);assert.equal(reads,2);assert.equal(queries.length,4);
+});
+
+test('a single local dish triggers a new query and an excluded dish cannot satisfy the request',async t=>{
+  const {run}=await fixture(t,()=>message('罗泉豆腐、球溪鲶鱼'));
+  const queries=[];
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(_,args)=>{
+    queries.push(args.query);return {isError:false,text:'搜索来源：测试\nTitle: 资中名小吃\nURL: https://example.org/d\n'+(queries.length%2?'资中兔子面':'罗泉豆腐、球溪鲶鱼')};
+  });
+  for(const prompt of ['四川省资中县的美食有哪些？','资中兔子面除了兔子面还有什么好吃的'])assert.match((await run({prompt})).text,/罗泉豆腐/);
+  assert.equal(queries.length,4);assert.ok(queries.every(q=>!q.includes('餐厅')));
+});
+
+test('a premature model answer cannot skip an unused recovery query after weak search results',async t=>{
+  const {run}=await fixture(t,({tools})=>tools?message('',tool('web_search',{query:'古镇票务'})):message('成人票30元'));
+  const queries=[];
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(_,args)=>{
+    queries.push(args.query);
+    if(queries.length===3)return {isError:false,text:'搜索来源：测试\nTitle: 罗泉古镇门票\nURL: https://example.org/price\n成人票30元'};
+    return {isError:true,text:'Exa 限流\n[未核实线索]\nTitle: 罗泉古镇介绍\nURL: https://example.org/info\n当地建筑历史悠久'};
+  });
+  const answer=await run({prompt:'罗泉古镇门票多少钱'});
+  assert.match(answer.text,/成人票30元/);assert.equal(new Set(queries).size,3);
 });
 
 test('a fully cooled pool ends a quick lookup immediately without a model guess',async t=>{
