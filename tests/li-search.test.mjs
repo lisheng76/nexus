@@ -6,6 +6,60 @@ import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
 import { quickLookup,placeLookup,rankResults,contextualLookup } from '../plugins/agents/src/agentic/lookup.ts';
 
 const bing = '<li class="b_algo"><h2><a href="https://example.org/a?a=1&amp;b=2"><strong>中文</strong>示例</a></h2><p>结果&#183;摘要</p></li>';
+
+test('public transit uses the destination and requires actual routes',()=>{
+  const q='帽盔山公园怎么去，有公交吗';assert.ok(quickLookup(q));assert.equal(placeLookup(q).topic,'帽盔山公园');
+  const result='来源\nTitle: 帽盔山公园公交站\nURL: https://example.org/bus\n经过的公交线路有9条';
+  assert.equal(rankResults(q,result),'');assert.match(rankResults(q,result+'，124路(站前广场-王家堡)'),/124路/);
+});
+
+test('admission questions separate the park from the verb and reject free parking',()=>{
+  for(const goal of ['帽盔山公园需要门票吗','请问帽盔山公园要不要门票','帽盔山公园是否需要买门票']){
+    const p=placeLookup(goal);assert.equal(p.topic,'帽盔山公园');
+    assert.equal(p.match('Title: 帽盔山公园\n公园免费开放。'),true);
+    assert.equal(p.match('Title: 帽盔山公园\n附近停车免费。'),false);
+  }
+});
+
+test('personal backup ratings decay, demote fast misses, re-evaluate and recover',async()=>{
+  const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');
+  const event=(source,status,ms)=>({source,status,ms,turn:0});
+  const sample=(...sources)=>({outcome:'完成',tools:JSON.stringify({_trace:{sources,steps:[]}})});
+  const good=sample(event('slow','hit',1800),event('fast','hit',250),event('empty','weak',2),event('down','offline',20));
+  const miss=sample(event('slow','hit',1800),event('fast','weak',10));
+  const score=rows=>adaptation(rows,new Set());
+  const first=score([good,good,good]);assert.deepEqual(first.order,['fast','slow']);
+  assert.deepEqual(first.search(0).weak,['empty','down']);
+  first.search(0).record(event('fast','weak',10));assert.equal(first.search(1).order[0],'slow');
+  first.search(1).record(event('fast','hit',90));assert.ok(first.search(2).order.includes('fast'));
+  assert.equal(score([miss,miss,good,good,good]).order[0],'slow');
+  const recovered=sample(event('fast','hit',90),event('slow','offline',1000));
+  assert.equal(score([recovered,recovered,miss,miss,good,good]).order[0],'fast');
+  assert.deepEqual(score([sample(event('fast','skipped',0)),good]).ratings,score([good]).ratings);
+  assert.equal(score([...Array(6).fill(sample(event('slow','hit',200))),good]).search(0).probe!==undefined,true);
+});
+
+test('ticket JSON produces only real positive ticket rates and separates special hours',async()=>{
+  const {parseSights}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const {tripFacts,adultTicket}=await import('../plugins/agents/src/agentic/search-answer.ts');
+  const price={productType:'TICKET',ticketTypeName:'鸭绿江断桥门票成人票',qunarPrice:'30'};
+  const data={sightList:[{name:'鸭绿江断桥',id:'1234',openTime:'10月1日-10月7日：08:00-20:30；1月1日-12月31日：08:00-17:00',priceList:[price,{...price,qunarPrice:'0'},{...price,qunarPrice:'12',cpc:true}]}],sort:[]};
+  const text=parseSights(JSON.stringify(data),5);
+  assert.match(text,/成人票 ¥30/);assert.doesNotMatch(text,/¥0|¥12/);
+  assert.equal(tripFacts(text).hours,'08:00-17:00');assert.match(adultTicket('鸭绿江断桥',text),/30 元/);
+});
+
+test('dated room quotes outrank stale prices and reject incidental charges',async()=>{
+  const {weekendDates,roomRates}=await import('../plugins/agents/src/agentic/search-answer.ts');
+  const now=Date.parse('2026-12-31T07:00:00Z');
+  assert.deepEqual(weekendDates('这个周末',now),['2027-01-02','2027-01-03']);
+  assert.deepEqual(weekendDates('下周末',now),['2027-01-09','2027-01-10']);
+  const goal='天沐君澜温泉酒店这个周末的价格',dates=weekendDates(goal);
+  const page=body=>`Title: 天沐君澜温泉度假酒店\nURL: https://example.org/a\n${body}`;
+  assert.deepEqual(roomRates(page('加床价：￥198/晚。早餐100元。温泉门票 ¥60。客房 ¥399 起'),'天沐君澜温泉').map(s=>s.value),[399]);
+  const search=createSearch([{name:'Exa',run:async()=>page('标间 629元起')},{name:'B',run:async()=>page(`入住日期 ${dates[0]} 标间 699元`)}]);
+  assert.match(await search('房价',5,'u',false,goal),/699元/);
+});
 const so = '<h3 class="res-title"><a href="https://www.so.com/link" data-mdurl="https://example.org/b">天气备用</a></h3><div class="res-comm-con"><p></p><span data-result-summary>正确摘要</span></div>';
 
 test('metadata, navigation and repeated questions cannot settle either search path',async()=>{

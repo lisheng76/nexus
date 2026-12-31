@@ -272,6 +272,14 @@ test('RSI ranks completed paths after the same prefix and clears history on expl
   assert.match(hint(),/read_file → grep/);personalPolicy(ctx,'回退个人策略 编辑');assert.equal(hint(),'');
 });
 
+test('unsupported weekend quotes cannot stream or promote a false completion',async t=>{
+  const {ctx,db}=fixture(t);let shown='';
+  t.mock.method(globalThis,'fetch',async()=>Response.json({choices:[{message:{content:'这个周末是2020-01-01，房价999元。'}}]}));
+  const r=await runAgenticLoop({baseUrl:'https://example.invalid',model:'mock',apiKey:'',ctx,history:[],prompt:'帮我查一下天沐君澜这个周末的价格',onTextDelta:s=>shown+=s,onThinkingDelta(){},onToolStart(){},onToolEnd(){}});
+  assert.equal(shown,r.text);assert.doesNotMatch(shown,/2020-01|999/);assert.match(shown,/没有核实/);
+  assert.equal(db.get('select outcome from li_task_metrics').outcome,'未确认');
+});
+
 test('source outcomes survive 429, separate cooldown from failure and change the next real provider order',async t=>{
   const {ctx}=fixture(t);
   const {createSearch}=await import('../plugins/agents/src/agentic/web-search.ts');

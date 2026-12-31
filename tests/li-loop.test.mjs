@@ -23,6 +23,40 @@ async function fixture(t, reply) {
   return {workspace,events,run};
 }
 
+test('recover actual hotel prices and synthesize an itinerary from facilities without more requests',async t=>{
+  const {run,events}=await fixture(t,()=>assert.fail('no summary needed'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(_,args)=>{
+    const room=args.query.includes('君澜');
+    if(room)assert.match(args.query,/丹东 天沐君澜温泉酒店/);
+    return {isError:false,text:'搜索来源：搜狗\n'+(room?'Title: 丹东天沐君澜温泉度假酒店\nURL: https://example.org/h\n￥ 399 起\n加床价：￥198/晚':'Title: 鸿河谷温泉\nURL: https://example.org/s\n建议游玩3-5小时。室外温泉、游泳馆、儿童水寨。')};
+  });
+  const history=[{role:'user',content:'辽宁省丹东市哪儿可以泡温泉'},{role:'assistant',content:'天沐君澜温泉度假酒店'}];
+  const hotel=await run({prompt:'天沐君澜温泉酒店多少钱一晚',history});
+  assert.match(hotel.text,/399 元起/);assert.doesNotMatch(hotel.text,/198/);
+  for(const prompt of ['鸿河谷温泉一日游怎么安排比较好','鸿河谷温泉一日游行程怎么安排']){
+    const answer=await run({prompt});assert.match(answer.text,/3-5小时[\s\S]*上午[\s\S]*游泳馆[\s\S]*下午[\s\S]*example.org/);
+  }
+  assert.equal(events.length,3);
+});
+
+test('weekend follow-up uses at most two searches and retains the resolved dates',async t=>{
+  const {weekendDates}=await import('../plugins/agents/src/agentic/search-answer.ts');
+  const {run,events}=await fixture(t,()=>assert.fail('no guess'));
+  const prompt='帮我查一下天沐君澜这个周末的价格';
+  const history=[{role:'user',content:'天沐君澜温泉酒店怎么预订'},{role:'assistant',content:'天沐君澜温泉酒店'}];
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({isError:true,text:'[未核实线索]\nTitle: 天沐君澜温泉酒店\nURL: https://example.org/h\n加床198元'}));
+  const r=await run({prompt,history});assert.equal(events.length,2);assert.doesNotMatch(r.text,/198/);
+  for(const d of weekendDates(prompt))assert.ok(r.text.includes(d));
+});
+
+test('unsupported distance and amount cannot be streamed or retained after revision',async t=>{
+  let shown='',calls=0;
+  const {run}=await fixture(t,()=>++calls===1?message('',tool('web_search',{query:'朝阳庵村 交通'})):message('可从镇上前往。\n距离20公里，包车300元。'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({isError:false,text:'搜索来源：测试\nTitle: 朝阳庵村交通\nURL: https://example.org/x\n可从镇上前往。'}));
+  const r=await run({prompt:'朝阳庵村合并后现在怎么过去',onTextDelta:s=>shown+=s});
+  assert.equal(calls,3);assert.equal(r.text,shown);assert.doesNotMatch(r.text,/20公里|300元/);assert.match(r.text,/镇上/);
+});
+
 test('host snapshots avoid model calls, remain private and leave complex requests to planning',async t=>{
   const {run,events,workspace}=await fixture(t,({tools})=>{assert.ok(!tools.some(t=>t.function.name==='host_info'));return message('no host access');});
   const prompt='当前系统内存使用情况。';

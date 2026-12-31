@@ -75,6 +75,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       const a=historyFor(k,read(k));
       for(const lesson of a.lessons)lines.push(`- ${k} · ${lesson}`);
       if(a.order.length)lines.push(`- ${k} · Exa 不可用时优先尝试 ${a.order.join(' → ')}`);
+      for(const s of a.ratings)lines.push(`- ${k} · ${s.name} · 评分 ${(100*s.score).toFixed(1)} · ${s.n} 项任务 · 加权命中 ${Math.round(s.hit*100)}% · 命中且任务通过 ${Math.round(s.accepted*100)}% · 可用 ${Math.round(s.available*100)}% · ${s.ms}ms`);
       if(a.preferModel)lines.push(`- ${k} · 补查更有效，下次由模型拟定首个查询词`);
     }
     lines.push('','## 最近任务（执行循环）','','工具通过不代表答案已获用户确认。耗时为毫秒，工具时间为各调用累加，含并行重叠。','',
@@ -97,7 +98,15 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
   }
   const allowed=new Set(knownTools);
   if(ctx.userRole!=='superadmin'){allowed.delete('run_command');allowed.delete('host_info');}
-  const historyFor=(k:string,s:State)=>adaptation(db.all<{tools:string;outcome:string}>('SELECT tools,outcome FROM li_task_metrics WHERE owner=? AND kind=? AND id>? ORDER BY id DESC LIMIT 30',userId,k,s.after||0),allowed);
+  const historyFor=(k:string,s:State)=>{
+    type Sample={tools:string;outcome:string};
+    const rows=db.all<Sample>('SELECT tools,outcome FROM li_task_metrics WHERE owner=? AND kind=? AND id>? ORDER BY id DESC LIMIT 30',userId,k,s.after||0);
+    const related=db.all<Sample>(`SELECT m.tools,m.outcome FROM li_task_metrics m
+      LEFT JOIN li_personal_policy p ON p.owner=m.owner AND p.kind=m.kind
+      WHERE m.owner=? AND m.kind<>? AND m.id>max(?,coalesce(json_extract(p.state,'$.after'),0))
+      AND m.tools LIKE '%"sources":[{%' ORDER BY m.id DESC LIMIT 12`,userId,k,s.after||0);
+    return adaptation(rows,allowed,related);
+  };
   const read=(k:string):State=>JSON.parse(db.get<{state:string}>('SELECT state FROM li_personal_policy WHERE owner=? AND kind=?',userId,k)?.state||'null') || fresh();
   try {
     methods=experience(db,userId,kind,ctx.userRole==='superadmin',request);

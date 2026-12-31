@@ -1,6 +1,7 @@
 import type {SearchTrace} from './web-search.js';
 import {classify} from './tool-memory.js';
 import {device} from './experience.js';
+import {rateBackups,type Vote} from './source-rating.js';
 
 // Records contain only tool identifiers normalized by personalPolicy and numeric outcomes.
 type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string;repairedBy?:string};
@@ -20,9 +21,14 @@ function best(table:Map<string,Score>){
 }
 
 // Each independent task votes once per option. A later recovery must also lead to a completed run.
-export function adaptation(rows:Sample[],allowed:Set<string>){
-  const sources=new Map<string,Score>(),recovery=new Map<string,Map<string,Score>>();
-  const fallback=new Map<string,Score>();
+export function adaptation(rows:Sample[],allowed:Set<string>,related:Sample[]=[]){
+  const recovery=new Map<string,Map<string,Score>>();
+  const votes:Vote[]=[];
+  for(const row of related.slice().reverse()){
+    if(!['完成','未确认','停滞','上限'].includes(row.outcome))continue;
+    const t:Trace|undefined=JSON.parse(row.tools)._trace;
+    if(t?.transfer?.device===device)votes.push({events:t.sources,accepted:row.outcome==='完成'&&!t.partial&&(!t.delivery||t.delivery.total===t.delivery.verified),related:true});
+  }
   const modes=new Map<string,Score>();
   const queries=new Map<string,Map<string,Score>>();
   const paths=new Map<string,Map<string,Score>>();
@@ -49,20 +55,7 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
       if(!paths.has(prefix))paths.set(prefix,new Map());
       sample(paths.get(prefix)!,next,done,trace.steps.reduce((sum,s)=>sum+s.ms,0),trace.steps.length);
     }
-    const bySource=new Map<string,Attempt[]>();
-    const unavailable=new Set(trace.sources.filter(e=>e.source==='Exa'&&['skipped','limited','offline'].includes(e.status)).map(e=>e.turn));
-    for(const e of trace.sources){
-      if(e.status==='skipped'||e.status==='limited'||e.status==='offline')continue;
-      if(!bySource.has(e.source))bySource.set(e.source,[]);
-      bySource.get(e.source)!.push(e);
-    }
-    for(const [source,events] of bySource){
-      sample(sources,source,done && events.some(e=>e.status==='hit'),events.reduce((sum,e)=>sum+e.ms,0));
-      const backup=events.filter(e=>unavailable.has(e.turn));
-      if(backup.length && (!trace.transfer||trace.transfer.device===device)){
-        sample(fallback,source,done&&backup.some(e=>e.status==='hit'),backup.reduce((sum,e)=>sum+e.ms,0));
-      }
-    }
+    if(!trace.transfer||trace.transfer.device===device)votes.push({events:trace.sources,accepted:done});
     const actual=trace.sources.filter(e=>e.status==='hit'||e.status==='weak');
     if(trace.transfer?.device===device)for(const {family,turn,shape} of trace.queries||[]){
       const attempts=actual.filter(e=>e.turn===turn);
@@ -94,9 +87,8 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
     }
   }
   const trace:Trace={steps:[],sources:[],recommendations:[]};
-  const candidates=[...fallback].filter(([,s])=>s.ok && !s.streak && s.n<3).sort(([,a],[,b])=>b.ok-a.ok||a.ms/a.n-b.ms/b.n).map(([k])=>k);
-  const order=[...new Set([...best(fallback),...best(sources),...candidates])].filter(name=>name!=='Exa' && (fallback.get(name)?.streak||0)<2);
-  const weak=[...sources].filter(([name,s])=>name!=='Exa' && (s.streak>=3||(fallback.get(name)?.streak||0)>=2)).map(([name])=>name);
+  const ratings=rateBackups(votes);
+  const order=ratings.filter(s=>s.accepted>0&&s.score>.4&&s.streak<2).map(s=>s.name);
   const first=modes.get('first'),trial=modes.get('model');
   const comparable=new Map([...modes].filter(([k])=>k!=='first'));
   const preferModel=trial && (trial.n>=3 || trial.streak>=2) ? best(comparable)[0]==='model' :
@@ -118,7 +110,7 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
   const earlyReview=recent.length>=3 && recent.filter(ok=>!ok).length>recent.length/2 && !recent.slice(-2).every(Boolean);
   if(earlyReview)lessons.unshift(`近期 ${recent.length} 次多项交付中 ${recent.filter(ok=>!ok).length} 次有缺项。优先检查缺项，避免反复处理已有结果。`);
   return {
-    trace,order,preferModel,lessons,earlyReview,
+    trace,order,ratings,preferModel,lessons,earlyReview,
     compactFirst(family:string){
       const scores=queries.get(family),compact=scores?.get('compact'),original=scores?.get('original');
       if(!compact||!original||compact.streak>=2||!compact.ok)return false;
@@ -147,9 +139,12 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
     },
     search(turn:number){
       const recent=new Map(trace.sources.filter(e=>e.source!=='Exa'&&e.status!=='skipped').map(e=>[e.source,e.status]));
-      const local=[...recent].filter(([,status])=>status==='hit').map(([name])=>name);
-      const demoted=[...recent].filter(([,status])=>status!=='hit').map(([name])=>name);
-      return {order:[...new Set([...local,...order])],weak:[...new Set([...weak,...demoted])].filter(name=>!local.includes(name)),record(event:SearchTrace){
+      const ranked=rateBackups([...votes,{events:trace.sources}]);
+      const weak=ranked.filter(s=>recent.has(s.name)?recent.get(s.name)!=='hit':s.streak>=2||s.score<.4).map(s=>s.name);
+      const preferred=ranked.filter(s=>!weak.includes(s.name)).map(s=>s.name);
+      // Give a long-idle provider another chance only as a second choice.
+      const probe=ranked.filter(s=>s.age>=5).sort((a,b)=>b.age-a.age)[0]?.name;
+      return {order:preferred,weak,probe,record(event:SearchTrace){
       if(trace.sources.length<60)trace.sources.push({...event,turn});
     }};},
     observe(tool:string,failed:boolean,ms:number,round:number,output:string){
