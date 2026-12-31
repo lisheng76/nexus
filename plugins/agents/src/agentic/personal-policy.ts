@@ -87,6 +87,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         (trace?.sources.length?' · '+trace.sources.map(e=>`${e.source} ${{hit:'命中',weak:'不足',limited:'限流',offline:'异常',skipped:'冷却'}[e.status]} ${e.ms}ms`).join(' → '):'')+
         (trace?.recommendations?.length?' · 建议 '+trace.recommendations.join('，'):'')+
         (trace?.delivery?` · 验收 ${trace.delivery.verified}/${trace.delivery.total}，恢复 ${trace.delivery.recovered} 项`:'')+
+        (trace?.online?` · 本轮恢复 ${trace.online.repairs}，重复故障提醒 ${trace.online.changes}`:'')+
         (trace?.partial?' · 部分成果':'')+
         (trace?.transfer?.events.filter(e=>e.offered).map(e=>e.offered===e.action?e.verified?' · 建议路径一致且校验通过':' · 建议路径一致，未验证':' · 改用其他路径').join('')||'');
       lines.push(`| ${r.at} | ${r.kind} | ${r.version} | ${r.outcome} | ${r.rounds} | ${r.calls} | ${r.errors} | ${r.repeats} | ${r.first_ms??'-'} | ${r.ms} | ${detail} |`);

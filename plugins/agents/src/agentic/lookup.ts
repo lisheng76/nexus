@@ -6,7 +6,34 @@ export function quickLookup(text:string) {
   if (q.length>100 || /[\n;；]|文件|写入|保存|生成|制作|编写|开发|转发|发给|做成|下载|导出|上传|发送|报告|整理成|代码|脚本|执行|命令|运行|调试|部署|工作区|记忆|技能|笔记|本地|我的|之前|上面|附件|数据库|日志|工具|插件|配置|监控|持续|等待|轮询|多源|多个来源|多家|对比|比较|分析|深入|核实|核查|验证|交叉|逐条|不要|禁止|无需|别搜|朗读|改进|修复|排查|调用|订阅|翻译|表格|分别|然后|并且|MCP|report|file|script|compare|research|monitor|verify|pdf|excel|ppt|word/i.test(q)) return false;
   return /^(?:请|麻烦)?(?:帮我)?(?:搜索一下|搜一下|搜搜|搜索|联网查|网上查|上网搜|联网搜|搜一搜|web search|search the web)/i.test(q)
     || /(?:新闻|最新消息|要闻|快讯|天气|实时行情|最新进展|最新价格|latest news)(?:有哪些|是什么|怎么样|如何|情况|内容|吗)?[？?。！!]*$/i.test(q)
-    || !!bulletinDate(q) || !!placeLookup(q);
+    || !!freshQuery(q) || !!bulletinDate(q) || !!placeLookup(q);
+}
+
+// Keep a live quote or a recent trend tied to the requested entity and time.
+export function freshQuery(q:string){
+  if(q.length>48||/接口|抓取|代码|命令|推荐|预测|历史|介绍|比较|解释|如何|为什么|原理|分析|本机|我的|文件|不要|不联网|离线|私有|密码|token|@|https?:/i.test(q))return;
+  const m=q.trim().match(/^(?:请|帮我|查一下|查询|搜索|看看|查查|请帮我)*\s*(当前|实时|最新|今天|今日|近期|最近)?\s*([\w\u4e00-\u9fff .-]{1,30}?)(?:的)?\s*(近日|近期|最近|今日|今天|实时|当前|最新)?(热点|热榜|热搜|热门项目|指数|股价|汇率|行情)(?:是多少|多少|有哪些|怎么样)?[？?。]*$/);
+  if(!m||!(m[1]||m[3])||/^(?:当地|这里|它|这个|该)$/.test(m[2]))return;
+  const trend=/热/.test(m[4]),topic=m[2].trim(),subject=topic+(trend?'':m[4]);
+  const days=/近期|最近|近日/.test(q)?7:1;
+  return {query:`${subject} ${trend?'热门 排行':'实时 数据 时间'}`,retry:`${subject} ${trend?'热榜 最新':'最新 报价 更新时间'}`,
+    supported(answer:string,source:string){
+      if(trend)return true;
+      const values=(s:string)=>[...s.replace(/https?:\/\/\S+/g,'').replace(/(?<=\d),(?=\d{3})/g,'').matchAll(/\d+\.\d+|\d+(?=\s*(?:点|元|%))/g)].map(m=>Number(m[0]));
+      const evidence=values(source.replace(/^(?:Title|URL|Author|Published):.*$/gm,''));
+      const reported=values(answer);
+      return reported.length>0&&reported.every(n=>evidence.includes(n));
+    },
+    accepts(item:string,now:number){
+      const text=item.replace(/^URL:.*$/gm,'').toLowerCase().replace(/\s/g,'');
+      if(!text.includes(topic.toLowerCase().replace(/\s/g,'')))return false;
+      const body=item.replace(/^(?:Title|URL|Author|Published):.*$/gm,'');
+      if(trend?!/热点|热榜|热搜|热门|排行|榜单|trending/i.test(text):!/(?:\d[\d,]*\.\d+|\d+\s*(?:点|元|%))/.test(body))return false;
+      const day=(ms:number)=>new Date(ms+8*3600000).toISOString().slice(0,10);
+      const dates=(s:string)=>[...s.matchAll(/(20\d\d)[年.\/-](\d{1,2})[月.\/-](\d{1,2})(?!\d)/g)].map(x=>`${x[1]}-${x[2].padStart(2,'0')}-${x[3].padStart(2,'0')}`);
+      const dataDates=dates(body),stamp=dataDates.length?dataDates:dates(item.replace(/^URL:.*$/gm,''));
+      return stamp.length?stamp.some(v=>v>=day(now-(days-1)*86400000)&&v<=day(now)):/刚刚|\d+分钟前|(?:今天|今日)\d{1,2}:\d\d/.test(text);
+    }};
 }
 
 // Use the user's requested fact to judge a hit, independently of the model's rewritten query.
@@ -77,6 +104,7 @@ export function hasFacts(item:string,query=''){
 // A dated query needs dated evidence. Avoid matching a year buried in a URL or page footer.
 export function rankResults(request:string,output:string,now=Date.now(),review=false) {
   const place=placeLookup(request);
+  const fresh=freshQuery(request);
   const episode=bulletinDate(request,now);
   const day=episode || request.match(/\b(20\d{2})[-年/.](\d{1,2})[-月/.](\d{1,2})日?/)?.slice(1).map(s=>s.padStart(2,'0')).join('')
     || (/今天|今日|今晚|昨天|昨日/.test(request)?bulletinDate((/昨/.test(request)?'昨天':'今天')+'新闻联播',now):undefined);
@@ -95,7 +123,7 @@ export function rankResults(request:string,output:string,now=Date.now(),review=f
     const dated=explicit?.slice(1).map(s=>s.padStart(2,'0')).join('') || relative || (/刚刚|今天|今日/.test(text)?bulletinDate('今天新闻联播',now):/昨天|昨日/.test(text)?bulletinDate('昨天新闻联播',now):undefined);
     const timely=(!episode || title.includes('新闻联播')) && (!day || (day===dated && (!short || day.endsWith(short[1].padStart(2,'0')+short[2].padStart(2,'0')))));
     const score=terms.size?[...terms].filter(t=>text.includes(t)).length/terms.size:1;
-    return {item,score:review?Number(score>0):place?Number(place.match(item)):score,timely:timely&&hasFacts(item,request)};
+    return {item,score:fresh?Number(fresh.accepts(item,now)):review?Number(score>0):place?Number(place.match(item)):score,timely:timely&&hasFacts(item,request)};
   }).filter(r=>r.timely && r.score>=0.65 && /^URL: https?:\/\//m.test(r.item)).sort((a,b)=>b.score-a.score);
   return ranked.length ? [source,...ranked.slice(0,4).map(r=>r.item.trim())].join('\n') : '';
 }

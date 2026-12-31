@@ -27,6 +27,7 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
       const voted=new Set<string>();
       for(const e of past.transfer.events){
         if(!valid(e.action)||voted.has(e.state))continue;
+        if(e.state.startsWith('start/')&&!/^(?:write_file|edit_file|run_command)$/.test(e.action))continue;
         if(row.kind!==kind && e.state.startsWith('gap/any/'))continue;
         voted.add(e.state);
         if(!scores.has(e.state))scores.set(e.state,new Map());
@@ -70,7 +71,11 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
     },
     // A starting step is not a reusable route until the requested files were delivered.
     finish(done:boolean){
-      if(goal && events[0]?.state==='start/'+goal)events[0].verified=!!(done && !events[0].failed && trace.delivery && trace.delivery.total===trace.delivery.verified && !trace.partial && events.some(e=>e.verified));
+      if(goal && events[0]?.state==='start/'+goal){
+        const first=events[0];
+        const prepared=/^(write_file|edit_file)$/.test(first.action)&&events[1]?.action==='run_command'&&events[1].verified;
+        first.verified=!!(done && !first.failed && trace.delivery && trace.delivery.total===trace.delivery.verified && !trace.partial && (first.verified||prepared));
+      }
     }
   };
 }

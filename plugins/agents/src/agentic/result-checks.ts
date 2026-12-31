@@ -32,9 +32,10 @@ export function requestedOutputs(request:string){
   if(/不要|禁止|无需|如何|怎么|示例|举例|如果|是否|能否|解释|教程|do not|how to/i.test(request))return [];
   const paths=new Set<string>();
   for(const clause of request.split(/[；;。\n]/)){
-    const match=clause.match(/(?:保存为|另存为|写入到|导出为|输出到|创建文件|新建文件|save as|export to)\s*[:：]?\s*(.+)/i);
+    const match=clause.match(/(?:保存为|另存为|写入到|导出为|输出到|创建文件|新建文件|save as|export to)\s*[:：]?\s*(.+)/i)
+      ??clause.match(/生成(?:文件)?\s*[:：]?\s*(.+)/);
     if(!match)continue;
-    for(const part of match[1].split(/[、,，]|\s+and\s+/)){
+    for(const part of match[1].split(/[、,，]|\s+(?:和|及|and)\s+/i)){
       const path=part.trim().match(/^[`“"']?([\w\u4e00-\u9fff./-]+\.[a-zA-Z0-9]{1,10})(?=[`”"'\s]|$)/)?.[1];
       if(!path || path.includes('..') || path.startsWith('/'))break;
       paths.add(path);

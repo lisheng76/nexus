@@ -10,7 +10,8 @@ export function outputKind(q:string){
   if(!/保存|生成|制作|输出|导出|绘制|画图|另存|export|render|save|create/i.test(q))return '';
   if(/图片文件|图像文件|为图片|成图片|为图像|as (?:an? )?image/i.test(q))return 'image';
   const ext=q.match(/(?:保存为|输出为|导出为|生成|另存为|save as|export to)\s*(png|jpeg|jpg|pdf|csv|json|shp)\b/i)?.[1];
-  return ext?formatOf('.out.'+ext):'';
+  if(ext)return formatOf('.out.'+ext);
+  return /(?:绘制|生成|画出).{0,36}(?:曲线|抛物线|折线图|柱状图|散点图|热图|热力图)/.test(q)&&!/代码|脚本|教程|源文件|交互|模型|网页|svg|pdf/i.test(q)?'image':'';
 }
 export function outputGoal(q:string){
   const types=[...new Set(requestedOutputs(q).map(formatOf))].sort();
@@ -38,12 +39,12 @@ export function skillDriver(ctx:AgenticContext,id:string,request:string){
   }catch{/* optional resource */}
 }
 
-export function delivery(workspace:string,request:string,driver?:ReturnType<typeof skillDriver>){
+export function delivery(workspace:string,request:string,driver?:{name:string;prefix:string;executable?:boolean}){
   const named=new Set(requestedOutputs(request).filter(f=>formatOf(f)!=='other').map(f=>resolve(workspace,f)));
   const kind=named.size?'':outputKind(request);
   const image=(f:string)=>f==='png'||f==='jpg';
   const accepts=(f:string)=>kind==='image'?image(f):kind===f;
-  const needsDriver=driver && (kind||named.size||/绘制|画图|画一|制图|生成|导出|计算|执行|运行|render|draw|export/i.test(request));
+  const needsDriver=driver && !/如何|怎么|讲解|教程|示例|只写|无需执行|不用运行|能否|是否|how to/i.test(request) && (kind||named.size||/绘制|画图|画一|制图|生成|导出|计算|执行|运行|求解|模拟|render|draw|export/i.test(request));
   const candidates=new Map<string,{version:string;native:boolean}>();
   const relevant=(p:string)=>named.has(resolve(workspace,p))||accepts(formatOf(p));
   const results=new Map<string,{type:string;native:boolean}>();
@@ -51,7 +52,12 @@ export function delivery(workspace:string,request:string,driver?:ReturnType<type
   const matches=(cmd:string)=>{
     if(!driver)return true;
     const line=cmd.trim().replaceAll('/','\\').toLowerCase(),prefix=driver.prefix.replaceAll('/','\\').toLowerCase();
-    return (line===prefix||line.startsWith(prefix+' '))&&!/[&|\r\n]/.test(line);
+    if(driver.executable){
+      const launch=line.match(/^(?:"([^"]+)"|(\S+))\s+(.+)$/);
+      return !!launch && !/[&|;\r\n]/.test(line.replace(/"[^"\r\n]*"/g,'')) &&
+        (launch[1]||launch[2]).split('\\').pop()!.replace(/\.exe$/,'')===prefix && !/^[-/\\]*(?:v|version|help|ver|h)\b/i.test(launch[3]);
+    }
+    return (line===prefix||line.startsWith(prefix+' '))&&!/[&|\r\n]/.test(line)&&!/^[-/\\]*(?:v|version|help|ver|h)\b/i.test(line.slice(prefix.length).trim());
   };
   function snapshot(){
     if(!kind&&!named.size)return;
@@ -65,6 +71,8 @@ export function delivery(workspace:string,request:string,driver?:ReturnType<type
     }catch{return;}
   }
   return {
+    requiresDriver:!!needsDriver,
+    target:relevant,
     pending(){
       const missing=[];
       if(kind && ![...results.values()].some(r=>accepts(r.type)))missing.push(`本轮新生成并通过检查的${kind==='image'?'图片':kind}文件`);
@@ -79,8 +87,8 @@ export function delivery(workspace:string,request:string,driver?:ReturnType<type
       results.set(p,{type:formatOf(p),native});candidates.delete(p);
       return !needsDriver||native;
     },
-    accept(command:string,paths:string[]){
-      const native=matches(command);if(native)invoked=true;
+    accept(command:string,paths:string[],output=''){
+      const native=matches(command);if(native&&(paths.length||output.trim()&&!output.startsWith('[命令完成，无输出]')))invoked=true;
       for(const path of paths)results.set(resolve(workspace,path),{type:formatOf(path),native});
       return !needsDriver||native;
     },
@@ -89,6 +97,13 @@ export function delivery(workspace:string,request:string,driver?:ReturnType<type
       const before=command && (!Array.isArray(args.outputs)||!args.outputs.length)?snapshot():undefined;
       const r=await run();
       if(r.isError)return r;
+      // A script or intermediate file without a validator cannot invalidate a
+      // checked primary deliverable. Never waive an explicit or broken output.
+      if(command && r.deferred?.length && !r.partial && !checkWrite && r.checkedPaths?.some(relevant) &&
+        r.deferred.every(p=>!request.toLowerCase().includes(p.toLowerCase()) && !request.toLowerCase().includes(p.split('.').at(-1)!.toLowerCase()))){
+        args.outputs=r.checkedPaths;
+        return {...r,unchecked:false};
+      }
       let path=(name==='write_file'||name==='edit_file') && typeof args.path==='string' && (checkWrite||relevant(args.path)) && formatOf(args.path)!=='other'?args.path:'';
       if(before){
         const changed=[...(snapshot()||[])].filter(([p,v])=>before.get(p)!==v);

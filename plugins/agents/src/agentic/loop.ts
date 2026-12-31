@@ -15,7 +15,10 @@ import { personalPolicy } from './personal-policy.js';
 import {faultKey} from './experience.js';
 import {inferredOutputs} from './artifacts.js';
 import {beijingDay,checkSeries,hourlySeries,simpleHostRequest,requestedOutputs,sourceChecks} from './result-checks.js';
-import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup, SearchReview } from './lookup.js';
+import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup, SearchReview,freshQuery } from './lookup.js';
+import {runtimeRequest,shellAdvice} from './command-plan.js';
+import {onlineLearning} from './online-learning.js';
+import {technicalSearch,consult,offlineRequest} from './technical-search.js';
 import {
   BUILTIN_TOOLS,
   execMcpTool,
@@ -324,7 +327,9 @@ async function taskDirectory(root: string, files: string[]) {
 
 async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof personalPolicy>,state:{steered:boolean;stalled:boolean;limit:boolean;uncertain:Map<string,string>}): Promise<AgenticLoopResult> {
   const url = chatUrl(opts.baseUrl);
-  const maxIterations = Math.max(4, opts.maxIterations || 40);
+  let maxIterations = Math.max(4, opts.maxIterations || 40);
+  let lastMilestone=0;
+  const milestones=new Set<string>();
   const compressChars = Math.max(10000, opts.compressChars || 60000);
   const result: AgenticLoopResult = { text: "", thinking: "", stopReason: "stop" };
   const interrupted = (): AgenticLoopResult => opts.signal?.reason?.name === 'TimeoutError'
@@ -341,10 +346,11 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if(opts.signal?.aborted)return interrupted();
     if(!data.isError && !live?.pending){live?.close();opts.onTextDelta(data.text);return {...result,text:data.text};}
   }
-  let quick=!opts.ctx.childMode && !opts.images?.length && !requestedOutputs(request).length && quickLookup(request);
+  let quick=!offlineRequest(request) && !opts.ctx.childMode && !opts.images?.length && !requestedOutputs(request).length && quickLookup(request);
   const place=quick ? placeLookup(request) : undefined;
+  const fresh=quick?freshQuery(request):undefined;
   const compactFirst=!!(place&&policy?.adaptive.compactFirst(place.name));
-  const plannedQuery=(turn:number)=>place?(compactFirst===(turn===0)?place.retry:place.query):request;
+  const plannedQuery=(turn:number)=>place?(compactFirst===(turn===0)?place.retry:place.query):fresh?(turn?fresh.retry:fresh.query):request;
   let readTarget=!opts.ctx.childMode && !opts.images?.length ? simpleRead(request) : undefined;
   const day=quick && bulletinDate(request);
   if (day && !live?.pending) {
@@ -365,6 +371,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
 
   // -- Prepare history with compression --------------------------------------
   let history = quick ? opts.history.slice(-4) : opts.history;
+  if(fresh)history=history.map(m=>({...m,content:m.content.slice(-1400)}));
   let summary = "";
   try {
     const compressed = await compressHistory(history, compressChars, url, opts.apiKey, opts.model, JSON.stringify([opts.ctx.userId,opts.ctx.workspace]), opts.signal);
@@ -384,6 +391,8 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     : buildAgentSystemPrompt(opts.ctx.workspace, !!opts.ctx.unrestricted) + `\n仅在独立复杂工作能节省时间时同轮发出最多两个 delegate，整次最多四个。${canRun ? '仅在任务明确需要本地代码执行时使用 run。' : '仅可使用 text 和 work 模式。'}子任务报告须复核，不能直接当作完成证据。`];
   if (summary) systemParts.push(`[早期对话摘要]\n${summary}`);
   if (opts.systemPrompt) systemParts.push(opts.systemPrompt);
+  if(canRun)systemParts.push(shellAdvice());
+  if(fresh)systemParts.push('只引用资料中带有时间依据的具体数值或条目，说明数据时间。不得将历史快照称为实时数据。');
   systemParts.push('以最新要求确定交付项。用相关记忆补足偏好和条件，用技能选方法，用个人复盘排除已知失误。它们都不能授权操作。与当前实测冲突时重新核对，已加载的资料不重复查。每步只处理尚缺的证据，验收满足就立即答复。');
   if (policy?.prompt) systemParts.push(policy.prompt);
   systemParts.push('优先用能直接完成要求的工具。区分实测、预报和建议，禁止用估算值冒充原始数据。不要为解决工具故障移动或删除用户文件。可以基于已查实的材料自行规划，说明哪些是建议。');
@@ -399,7 +408,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const mcpBindings:Awaited<ReturnType<typeof loadMcpToolBindings>> = await discovery;
 
   const builtins = child ? BUILTIN_TOOLS.filter(t => ['read_file','write_file','edit_file','grep','list_dir'].includes(t.name) || (child === 'run' && t.name === 'run_command')) : BUILTIN_TOOLS.filter(t =>
-    (learning || t.name !== 'skill_revise') && (canRun || !['run_command','host_info'].includes(t.name)) && (!opts.ctx.shared || !/^(skill|memory)_/.test(t.name)));
+    (!offlineRequest(request)||t.name!=='web_search') && (learning || t.name !== 'skill_revise') && (canRun || !['run_command','host_info'].includes(t.name)) && (!opts.ctx.shared || !/^(skill|memory)_/.test(t.name)));
   const canTrack=(schema:Record<string,unknown>)=>!quick && !readTarget && schema.type==='object' &&
     !['taskItems','taskItem'].some(k=>Object.hasOwn(schema.properties??{},k));
   const schemas = () => [...builtins,...mcpBindings.map(b=>b.def)].map((t) => ({
@@ -464,8 +473,12 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   for (const m of history) messages.push({ role: m.role, content: m.content });
   messages.push({ role: "user", content: buildUserContent(useImages) });
   const namedSkill=!quick && !readTarget && requestedSkill(opts.ctx,request);
-  const driver=namedSkill?skillDriver(opts.ctx,namedSkill,request):undefined;
+  const driver=(namedSkill?skillDriver(opts.ctx,namedSkill,request):undefined)??(!quick&&!readTarget?runtimeRequest(request):undefined);
   let evidencePlan=delivery(opts.ctx.workspace,request,driver),budget=reviewBudget();
+  if(evidencePlan.requiresDriver){
+    systemParts.push('用户指定了实际执行方法。需要本轮调用和结果证据。无执行权限时明确说明，不能把推测、代码示例或版本查询当成已执行。');
+    messages[0].content=systemParts.join('\n\n');
+  }
   if(namedSkill && !live?.pending && !opts.signal?.aborted){
     const id='requested_'+createHash('sha256').update(namedSkill).digest('hex').slice(0,12);
     const tool=builtins.find(t=>t.name==='skill_load')!,args={name:namedSkill},started=Date.now();
@@ -475,7 +488,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     policy?.observe(tool.name,loaded.isError,loaded.text,'',Date.now()-started);
     policy?.planner.prepared();
     messages.push({role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:tool.name,arguments:JSON.stringify(args)}}]},
-      {role:'tool',tool_call_id:id,content:loaded.text+(driver?'\n优先按此技能使用指定方法，避免重复探测。单独发出生成命令，outputs 登记所有需校验产物。':'')});
+      {role:'tool',tool_call_id:id,content:loaded.text+(driver?'\n优先按此技能使用指定方法，避免重复探测。单独发出生成命令，outputs 只登记用户要求的最终文件。仅需文件且满足全部条件时设 finalOutput=true。':'')});
   }
 
   // -- Iteration loop -------------------------------------------------------------
@@ -485,7 +498,9 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const unknownMcp=new Set<string>();
   const failedSteps=new Set<string>();
   const faults=new Map<string,number>();
-  const outputGaps=new Map<string,string>();
+  let online=onlineLearning(opts.ctx.workspace);
+  const research=technicalSearch(request);
+  const searchTool=canRun&&!child&&!offlineRequest(request)?builtins.find(t=>t.name==='web_search'):undefined;
   const uncertainCommands=new Set<string>();
   const scripts=new Map<string,string[]>();
   const series:number[][]=[];
@@ -547,7 +562,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if (opts.signal?.aborted) return interrupted();
     if (live?.pending) {
       state.steered=true;
-      faults.clear();outputGaps.clear();scripts.clear();series.length=0;revised=false;citations.clear();
+      faults.clear();online=onlineLearning(opts.ctx.workspace);scripts.clear();series.length=0;revised=false;citations.clear();
       review.clear();
       checklist.length=0;verified.clear();reviewed.clear();gaps.clear();receipts.clear();recovered.clear();
       messages[0].content=systemParts.join('\n\n');
@@ -571,6 +586,11 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       }
       repeated.clear(); consecutiveErrors=stalled=0; finishOnly=false; steered=true;
       if (opts.signal?.aborted) return interrupted();
+    }
+    if(!opts.maxIterations && !child && !quick && !finishOnly && iteration===maxIterations-1 && maxIterations<64 &&
+      iteration-lastMilestone<=4 && pendingItems().length && !uncertainCommands.size && !unknownMcp.size){
+      maxIterations+=8;
+      messages[0].content+='\n近期有新验收成果，继续处理剩余项目，保留已验证结果。';
     }
     if (iteration >= maxIterations) {
       const note = "\n\n（已达执行轮次上限，任务尚未完成。）";
@@ -607,7 +627,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
     const requestTimeout = AbortSignal.timeout(300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
-    const planned=quick && place && !finishOnly && !policy?.adaptive.preferModel && (searches===0 || (searches===1 && !weakEvidence));
+    const planned=quick && (place||fresh) && !finishOnly && !policy?.adaptive.preferModel && (searches===0 || (searches===1 && !weakEvidence));
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
     const directRead=readTarget && !finishOnly;
     const guarded=quick || state.uncertain.size>0 || pendingItems().length>0 || series.length===1 || citations.pending;
@@ -690,21 +710,21 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           result.text='以下根据相关资料整理，原问题的全部细节尚未核实。\n\n'+result.text;
           if(!links.length)result.text+='\n\n参考资料：'+[...sources].slice(0,3).join(' ');
         }
-        if(!subgoal && place && !links.length && sources.size)result.text+='\n\n参考资料：'+[...sources].slice(0,3).join(' ');
+        if(!subgoal && (place||fresh) && !links.length && sources.size)result.text+='\n\n参考资料：'+[...sources].slice(0,3).join(' ');
         const amounts=prices(fallback);
-        if (links.some(link=>!sources.has(link)) || (place && prices(result.text).some(n=>!amounts.includes(n)))) {
+        if (links.some(link=>!sources.has(link)) || (place && prices(result.text).some(n=>!amounts.includes(n))) || (fresh&&!fresh.supported(result.text,fallback))) {
           if(!revised && satisfied && iteration<maxIterations){
             revised=true;finishOnly=true;result.text='';
-            messages[0].content+='\n引用复核不通过。仅根据最后通过核验的检索资料重新回答。省略无依据的金额及所有链接，系统会附上原始来源。';
+            messages[0].content+='\n引用复核不通过。仅根据最后通过核验的检索资料重新回答。给出原文支持的数值，省略无依据的金额及所有链接，系统会附上原始来源。';
             continue;
           }
-          result.text='回复中的链接或金额未能与检索记录对应。以下是实际检索到的资料。\n\n'+literalText(fallback);
+          result.text=(fresh?'回复中的数值或链接未能与检索记录对应。':'回复中的链接或金额未能与检索记录对应。')+'以下是实际检索到的资料。\n\n'+literalText(fallback);
           state.uncertain.set('citation','web_search');
-        }else if(revised&&!place&&!links.length&&sources.size)result.text+='\n\n参考资料：'+[...sources].slice(0,3).join(' ');
+        }else if(revised&&!place&&!fresh&&!links.length&&sources.size)result.text+='\n\n参考资料：'+[...sources].slice(0,3).join(' ');
       } else if (state.uncertain.size) {
         const names=[...new Set(state.uncertain.values())].join('、');
         const warning=`${names} 有${failedSteps.size || pendingItems().length?'失败或未确认的步骤':'未完整显示的结果'}，详情见工具记录。`;
-        const claims=/已(?:经)?(?:全部|成功)?(?:完成|写入|保存|生成|绘制|修改|执行|提交|发送|删除|通过)|全部完成|(?:生成|绘制|保存|导出|执行)成功|全部通过|\b(?:done|successfully|completed)\b/i;
+        const claims=/已(?:经)?(?:全部|成功)?(?:完成|写入|保存|生成|绘制|修改|执行|运行|计算|提交|发送|删除|通过)|全部完成|(?:生成|绘制|保存|导出|执行|运行|计算)(?:成功|完成)|实测结果|✅\s*完成|全部通过|\b(?:done|successfully|completed)\b/i;
         const kept=result.text.split('\n').filter(line=>(!failedSteps.size && !pendingItems().length) || !claims.test(line) || /失败|未能|无法|未完成|未确认|未通过|部分|跳过|未执行|failed|could not/i.test(line));
         result.text=[kept.join('\n').trim(),warning].filter(Boolean).join('\n\n');
         const confirmed=[...verified].map(([i,name])=>`${i}. ${checklist[i-1]}（${name}）`);
@@ -766,7 +786,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       let outputText = "";
       let isError = false;
       let partial=false;
-      let unchecked=false,verifiedFormats:string[]=[],methodAccepted=true;
+      let unchecked=false,verifiedFormats:string[]=[],methodAccepted=true,checkedPaths:string[]=[];
       let executed = false;
       const builtin = builtins.find((t) => t.name === call.name);
       const binding = mcpBindings.find((b) => b.def.name === call.name);
@@ -793,8 +813,13 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       const intent=steered ? (Array.isArray(latestRequest)?latestRequest[0]?.text:latestRequest) : opts.ctx.originalRequest||opts.prompt;
       const exception=/轮询|等待|复核|重复执行|定时|poll\b|wait for|repeat\b/i.test(String(intent)) && (readOnly.has(call.name)||call.name==='run_command'||call.name.startsWith('mcp_'));
       const duplicate=!exception && successful.get(fingerprint)===version && !['skill_load','memory_search'].includes(call.name);
-      const blocked = !exception && (repeated.get(fingerprint) || 0) >= 2;
+      const attempt=call.name==='run_command'?fingerprint+online.version(String(args.command)):'';
+      const blocked = !exception && (attempt?online.blocked(attempt):(repeated.get(fingerprint) || 0) >= 2);
       try {
+        if(batchError && attempt && online.depends(String(args.command))){
+          const note='依赖文件未写入成功，已跳过该命令。修复文件后再执行。';
+          opts.onToolEnd(callId,call.name,note,true);return {role:'tool',tool_call_id:callId,content:note};
+        }
         if (unknownMcp.has(fingerprint)||uncertainCommands.has(fingerprint)) throw new Error('前次调用效果未确认，已禁止重复提交，请先只读核对');
         if (duplicate) {
           policy?.duplicate();
@@ -826,7 +851,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
             tried.add(query);
             if(place&&(args.query===place.query||args.query===place.retry))policy?.adaptive.recordQuery(place.name,sourceTurn,args.query===place.retry?'compact':'original');
             const proposed=String(args.evidenceGoal||'').trim();
-            if(searches && proposed && !day && !/今[天日]|昨天|明天|昨日|\d{4}|最新|实时/.test(request) && proposed.length<=80 &&
+            if(searches && proposed && !day && !fresh && !/今[天日]|昨天|明天|昨日|\d{4}|最新|实时/.test(request) && proposed.length<=80 &&
               [...request.matchAll(/(?=([\u4e00-\u9fff]{2}|[a-z0-9]{3,}))/gi)].some(m=>proposed.includes(m[1])&&query.includes(m[1])))goal=proposed;
           }
           const learned=call.name==='web_search' && !steered?policy?.adaptive.search(sourceTurn++):undefined;
@@ -843,14 +868,14 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           unchecked=!!r.unchecked;verifiedFormats=r.verified||[];
           citations.observe(call.name,isError,outputText,args.command);
           if(call.name==='run_command'){
-            if(!isError && !partial && !unchecked){
-              const paths=Array.isArray(args.outputs)&&verifiedFormats.length===args.outputs.length?args.outputs:[];
-              methodAccepted=evidencePlan.accept(String(args.command),paths);
+            if(!isError && ((!partial && !unchecked)||r.checkedPaths?.length)){
+              const paths=checkedPaths=r.checkedPaths??(Array.isArray(args.outputs)&&verifiedFormats.length===args.outputs.length?args.outputs:[]);
+              methodAccepted=evidencePlan.accept(String(args.command),paths,outputText);
               if(methodAccepted && paths.length)batchProof=true;
               if(!methodAccepted && paths.length)outputText+='\n[指定方法待核实] 产物结构已检查，但调用与指定技能入口不匹配，不能据此声称已按指定方法完成。';
             }
             if(isError && /命令超时被终止|AbortError/.test(outputText))uncertainCommands.add(fingerprint);
-            else if(!driver && !steered && !opts.signal?.aborted && !/超时|timeout|ECONN/i.test(outputText) && (!isError || /\[退出码 /.test(outputText)))policy?.methods.observe(args,verifiedFormats,Date.now()-started);
+            else if((!driver||('executable' in driver&&methodAccepted)) && !steered && !opts.signal?.aborted && !/超时|timeout|ECONN/i.test(outputText) && (!isError || /\[退出码 /.test(outputText)))policy?.methods.observe(args,verifiedFormats,Date.now()-started);
           }
           if(!isError && call.name==='web_search' && series.length<2){
             const samples=hourlySeries(outputText);
@@ -900,23 +925,28 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         const identity=(item?`item${item}/`:'')+(call.name==='web_search'?'web_search':call.name+':'+(binding?fingerprint:typeof target==='string'?compressKey(target):fingerprint))+
           (call.name==='run_command' && Array.isArray(args.outputs)?'/'+compressKey(JSON.stringify(args.outputs)): '');
         if (isError || unchecked || unknownMcp.has(fingerprint)) failedSteps.add(identity); else failedSteps.delete(identity);
-        if (isError || partial || (!readTarget && outputText.length>32000)) state.uncertain.set(identity,call.name);
+        if (isError || unchecked || partial || (!readTarget && outputText.length>32000)) state.uncertain.set(identity,call.name);
         else state.uncertain.delete(identity);
         policy?.observe(call.name,isError||unchecked,outputText,typeof target==='string'?compressKey(target):fingerprint,Date.now()-started,identity,iteration);
         if(verifiedFormats.length)receipts.add(`通过结构检查 ${verifiedFormats.join('、')}`);
         if(call.name==='run_command' && Array.isArray(args.outputs) && args.outputs.length){
           for(const path of args.outputs)if(typeof path==='string'){
             const abs=resolve(opts.ctx.workspace,path);
-            if(!isError && !unchecked && verifiedFormats.length===args.outputs.length)deliveredFiles.add(abs);
+            if(!isError && checkedPaths.includes(path))deliveredFiles.add(abs);
             else {deliveredFiles.delete(abs);evidencePlan.forget(abs);}
           }
-          const targetKey=JSON.stringify([item,...args.outputs.map((p:unknown)=>resolve(opts.ctx.workspace,String(p))).sort()]);
-          if(unchecked || (isError && /\[退出码 /.test(outputText) && !uncertainCommands.has(fingerprint)))outputGaps.set(identity,targetKey);
-          else if(methodAccepted && !state.uncertain.has(identity) && verifiedFormats.length===args.outputs.length){
-            for(const [key,previous] of outputGaps)if(previous===targetKey){
-              outputGaps.delete(key);failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key,call.name);
-              if(item){gaps.delete(key);recovered.add(item);}
-            }
+        }
+        const files=call.name==='run_command'&&Array.isArray(args.outputs)?args.outputs.filter((p):p is string=>typeof p==='string'):
+          ['write_file','edit_file','verify_artifact'].includes(call.name)&&typeof args.path==='string'?[args.path]:[];
+        if(builtin && (isError||unchecked) && !uncertainCommands.has(fingerprint)){
+          const known=call.name!=='run_command'||unchecked||/\[退出码 /.test(outputText);
+          online.fail(identity,call.name,outputText,known?files.filter(f=>!checkedPaths.includes(f)):[],item);
+          if(searchTool && call.name==='run_command' && executed && isError)research.failure(String(args.command),outputText);
+        }else if(builtin && methodAccepted && !state.uncertain.has(identity) && files.length===verifiedFormats.length &&
+          (call.name==='run_command'||(!evidencePlan.requiresDriver&&['write_file','edit_file'].includes(call.name)))){
+          for(const key of online.prove(files,call.name,item)){
+            failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key,call.name);
+            if(item){gaps.delete(key);recovered.add(item);}
           }
         }
         const fault=(isError||unchecked) && faultKey(call.name,outputText,args.command);
@@ -927,10 +957,17 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           outputText=`[同类故障 ${occurrences} 次] 暂停当前做法。核对实际接口和依赖，改用不同方法，保留已验证部分。\n${outputText}`;
         }
         const saved=call.name==='write_file'||call.name==='edit_file';
-        if(saved && typeof args.path==='string')evidencePlan.forget(args.path);
+        if(saved && typeof args.path==='string'){
+          evidencePlan.forget(args.path);
+          if(!isError)online.edited(args.path);
+        }
         if((saved||call.name==='verify_artifact') && typeof args.path==='string' && verifiedFormats.length && !state.uncertain.has(identity)){
           if(evidencePlan.confirm(args.path,saved)){
             batchProof=true;deliveredFiles.add(resolve(opts.ctx.workspace,args.path));
+            if(!saved)for(const key of online.prove([args.path],call.name,item)){
+              failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key,call.name);
+              if(item){gaps.delete(key);recovered.add(item);}
+            }
           }
         }
         if(methodAccepted && !state.uncertain.has(identity) && (verifiedFormats.length || saved) &&
@@ -989,6 +1026,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         if (feedback) outputText += `\n[技能反馈] ${feedback}`;
         const tip = lessons?.record(call.name, outputText, isError, typeof target === 'string' ? compressKey(target) : undefined);
         if (isError) {
+          if(attempt)online.reject(attempt);
           const advice=!steered && !quick && policy?.adaptive.advice(call.name,outputText);
           if(advice)outputText=`[个人恢复经验] ${advice}\n${outputText}`;
           repeated.set(fingerprint,(repeated.get(fingerprint) || 0)+1);
@@ -1017,10 +1055,28 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       messages.push(...await Promise.all(outcome.toolCalls.slice(i, end).map(execute)));
       i = end;
     }
+    if(batchProof && !opts.maxIterations){
+      const proofs=[...verified.keys()].map(i=>'item/'+i);
+      for(const p of requiredFiles.keys())if(deliveredFiles.has(p))proofs.push('file/'+p);
+      if(planCount>evidencePlan.pending().length)proofs.push('plan/'+(planCount-evidencePlan.pending().length));
+      for(const proof of proofs)if(!milestones.has(proof)){milestones.add(proof);lastMilestone=iteration;}
+    }
+    const plan=research.take();
+    if(plan && searchTool && batchError && !batchProof && !quick && !steered && !live?.pending && !opts.signal?.aborted && iteration+1<maxIterations){
+      const id=`docs_${iteration}`,args={query:plan.query,numResults:4};
+      opts.onToolStart(id,searchTool.name,args);
+      const signal=AbortSignal.any([AbortSignal.timeout(6000),...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
+      const docs=await consult(plan,searchTool.exec,opts.ctx,signal);
+      opts.onToolEnd(id,searchTool.name,docs.text,docs.isError);
+      messages.push({role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:searchTool.name,arguments:JSON.stringify(args)}}]},
+        {role:'tool',tool_call_id:id,content:docs.text});
+      if(!docs.isError)progress=true;
+    }
     stalled=progress?0:stalled+1;
-    if(!steered && !quick && !readTarget && !live?.pending && policy){
-      const hint=policy.planner.batch(!!pendingItems().length,progress||batchProof,batchProof) || (progress?policy.adaptive.continuation():'');
-      messages[0].content=systemParts.join('\n\n')+(hint?'\n[个人轨迹建议] '+hint:'');
+    if(!steered && !quick && !readTarget && !live?.pending){
+      const hint=policy?.planner.batch(!!pendingItems().length,progress||batchProof,batchProof) || (progress?policy?.adaptive.continuation():'');
+      if(policy)policy.adaptive.trace.online=online.metrics();
+      messages[0].content=[...systemParts,hint?'[个人轨迹建议] '+hint:'',online.prompt()].filter(Boolean).join('\n\n');
     }
     if(receipt && !batchError && !live?.pending && !opts.signal?.aborted){
       live?.close();opts.onTextDelta(receipt);return {...result,text:receipt};

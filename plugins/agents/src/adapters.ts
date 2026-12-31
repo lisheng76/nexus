@@ -936,7 +936,7 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
       prompt: input.prompt,
       images: Array.isArray((input as any).images) ? (input as any).images : [],
       ctx,
-      maxIterations: Number((cfg as any).maxIterations) || 40,
+      maxIterations: Number((cfg as any).maxIterations) || undefined,
       compressChars: Number((cfg as any).compressChars) || 60000,
       timeoutMs: agentTimeoutMs(cfg) || 0,
       signal: input.signal,

@@ -9,8 +9,9 @@ import { getMcpPool } from "./mcp-client.js";
 import { webSearch } from "./web-search.js";
 import type { skillLearning } from './skill-learning.js';
 import { findSkill } from './skill-catalog.js';
-import { inspectArtifact } from './artifacts.js';
+import { formatOf,inspectArtifact } from './artifacts.js';
 import {hostSnapshot} from './result-checks.js';
+import {isolatedLauncher} from './command-plan.js';
 
 export interface AgenticContext {
   alternateSearch?:boolean;
@@ -64,7 +65,7 @@ const DANGEROUS_PATTERNS: Array<[RegExp, string]> = [
 function err(text: string): ToolExecResult { return { text, isError: true }; }
 function ok(text: string): ToolExecResult { return { text, isError: false } }
 
-export interface ToolExecResult { text: string; isError: boolean; partial?: boolean; verified?:string[]; unchecked?:boolean }
+export interface ToolExecResult { text: string; isError: boolean; partial?: boolean; verified?:string[]; unchecked?:boolean; checkedPaths?:string[]; deferred?:string[] }
 
 function artifactPath(ctx:AgenticContext,path:unknown){
   const abs=resolveSafePath({...ctx,unrestricted:false},path);
@@ -149,7 +150,7 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
   env.PYTHONIOENCODING='utf-8';
   if(!localImports)env.PYTHONSAFEPATH='1';
   // cmd /s strips one outer quote pair. Let cmd handle inner quotes verbatim.
-  const args = isWin ? ["/d", "/s", "/c", `"${trimmed}"`] : ["-c", trimmed];
+  const args = isWin ? ["/d", "/s", "/c", `"${localImports?trimmed:isolatedLauncher(trimmed)}"`] : ["-c", trimmed];
   const cwd = ctx.unrestricted ? ctx.workspace : resolve(ctx.workspace);
   // Windows console programs often emit GBK/cp936 instead of UTF-8; decode heuristically.
   const decodeBuf = (buf: unknown): string => {
@@ -430,7 +431,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     name: "run_command",
     description: "在工作区目录执行 shell 命令（Windows 用 cmd /c，其他用 sh -c）。默认超时 60 秒（可调，最大 300）。输出限 32000 字符。危险命令（删除、格式化、注册表、下载执行等）会被安全策略拒绝。",
     inputSchema: { type: "object", properties: { command: str("command", "要执行的 shell 命令"), timeoutSeconds: { type: "number", description: "超时秒数，默认 60，最大 300" },
-      outputs:{type:'array',items:{type:'string'},description:'生成文件时列出本次预期更新的工作区产物，最多 6 个，自动进行 verify_artifact 校验。'},
+      outputs:{type:'array',items:{type:'string'},description:'只列本次命令新建或更新的最终交付文件，最多 6 个。不要登记输入、源脚本或中间文件。自动执行结构检查。'},
       localImports:{type:'boolean',description:'仅受信任项目明确依赖本地模块时允许 Python 自动加入脚本目录，默认关闭。'} }, required: ["command"] },
     exec: async (ctx, args) => {
       try {
@@ -440,15 +441,19 @@ export const BUILTIN_TOOLS: ToolDef[] = [
         const before=paths.map(p=>revision(artifactPath(ctx,p)));
         const out = await runShellCommand(ctx, String(args?.command ?? ""), Number(args?.timeoutSeconds) || 60,args.localImports===true);
         if(!paths.length || out.isError)return out;
-        const verified:string[]=[];let unchecked=false;
+        const verified:string[]=[],checkedPaths:string[]=[],deferred:string[]=[];let unchecked=false;
         for(const [i,p] of paths.entries()){
           try{
             const file=artifactPath(ctx,p);
-            if(revision(file)===before[i])throw Error('未检测到新产物或更新');
-            const check=await inspectArtifact(file);verified.push(check.format);out.text+=`\n[结构校验通过] ${p} ${check.detail}`;
+            const current=revision(file);
+            if(current && formatOf(file)==='other' && lstatSync(file).size>0){
+              deferred.push(String(p));out.text+=`\n[未做结构检查] ${p} ${current===before[i]?'未更新':'已更新'}。仅在用户要求交付此项时改用专用只读检查，勿重放命令。`;continue;
+            }
+            if(current===before[i])throw Error('未检测到新产物或更新');
+            const check=await inspectArtifact(file);verified.push(check.format);checkedPaths.push(String(p));out.text+=`\n[结构校验通过] ${p} ${check.detail}`;
           }catch(e){unchecked=true;out.text+=`\n[产物校验失败] ${p} ${(e as Error).message}。命令已执行，不得盲目重放。`;}
         }
-        return {...out,verified,unchecked,partial:unchecked||out.partial};
+        return {...out,verified,checkedPaths,deferred,unchecked:unchecked||!!deferred.length,partial:unchecked||out.partial};
       } catch (e) { return err(String((e as Error)?.message || e)); }
     },
   },

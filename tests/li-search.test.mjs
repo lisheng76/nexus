@@ -16,6 +16,22 @@ test('metadata, navigation and repeated questions cannot settle either search pa
   for(const target of ['',goal])assert.match(await search('航天',3,'u',false,target),/飞船成功返回/);
 });
 
+test('fresh lookups require dated facts and reject unrelated or stale pages even in review',async()=>{
+  const {freshQuery}=await import('../plugins/agents/src/agentic/lookup.ts');
+  const quote=freshQuery('当前上证指数');
+  assert.ok(quote.supported('指数 3123.45 点','行情 3,123.45'));
+  assert.ok(!quote.supported('指数 9123.45 点','行情 3,123.45'));
+  const now=Date.parse('2026-12-31T05:00:00Z');
+  for(const [request,title,body] of [['当前上证指数','上证指数行情','收盘 3123.45 点'],['GitHub近期热点','GitHub 热门项目','项目报告新增星标 350 个']]){
+    const page=`搜索来源：test\nTitle: ${title}\nURL: https://example.org/a\nPublished: 2026-12-31\n${body}`;
+    assert.ok(quickLookup(request));assert.ok(rankResults(request,page,now));
+    assert.equal(rankResults(request,page+' 数据日期 2025-01-01',now),'');
+    assert.equal(rankResults(request,page.replace('2026-12','2025-12'),now,true),'');
+    assert.equal(rankResults(request,page.replace(title,'无关标题'),now),'');
+  }
+  assert.equal(quickLookup('帮我从接口抓取上证指数实时数据'),false);
+});
+
 test('parse real destinations, deduplicate and reject non-web links', () => {
   const text = parseResults(bing.repeat(2) + bing.replace('https://','javascript:'), 5, true);
   assert.equal(text, 'Title: 中文示例\nURL: https://example.org/a?a=1&b=2\n结果·摘要');

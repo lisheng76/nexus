@@ -25,6 +25,7 @@ const advice = {
   调用: '核对该工具的适用条件和前置步骤，失败后换方法并验证结果。',
 };
 type Kind = keyof typeof advice;
+export function recoveryHint(kind:Kind){return advice[kind];}
 type Row = { tool: string; kind: Kind; failures: number; streak: number; date: string; via?: string };
 const known = new Set('read_file write_file edit_file list_dir grep run_command verify_artifact host_info web_search memory_search memory_save memory_update skill_load skill_save delegate MCP 未知工具'.split(' '));
 const start = '<!-- li-tool-memory:v1 -->';

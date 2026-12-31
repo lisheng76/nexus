@@ -6,7 +6,7 @@ import {device} from './experience.js';
 type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string;repairedBy?:string};
 type Attempt=SearchTrace & {turn:number};
 type QueryShape='original'|'compact';
-export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];partial?:boolean;modelFirst?:boolean;queries?:{family:string;turn:number;shape:QueryShape}[];delivery?:{total:number;verified:number;recovered:number};transfer?:import('./transfer.js').Transfer};
+export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];online?:{repairs:number;changes:number};partial?:boolean;modelFirst?:boolean;queries?:{family:string;turn:number;shape:QueryShape}[];delivery?:{total:number;verified:number;recovered:number};transfer?:import('./transfer.js').Transfer};
 type Sample={outcome:string;tools:string};
 type Score={n:number;ok:number;ms:number;streak:number;calls:number};
 function sample(table:Map<string,Score>,key:string,ok:boolean,ms:number,calls=1){

@@ -68,6 +68,31 @@ test('a stale image or successful probe alone cannot fulfil an unnamed image req
   assert.match(r.text,/本轮新生成/);assert.doesNotMatch(r.text,/全部完成/);
 });
 
+test('repeated technical faults consult public manuals once, without sending raw data or treating results as proof',async t=>{
+  let n=0,queries=[];
+  const {run,workspace}=await fixture(t,({messages})=>{
+    if(++n<=2)return message('',tool('run_command',{command:`python private${n}.py`,outputs:['secret.json']}));
+    if(n===3 && queries.length){assert.match(messages.at(-1).content,/未经本地验证/);assert.doesNotMatch(messages.at(-1).content,/evil/);}
+    return message('已完成');
+  });
+  t.mock.method(BUILTIN_TOOLS.find(t=>t.name==='run_command'),'exec',async()=>({isError:true,text:"AttributeError: QgsLayoutExporter private_token 123456\n[退出码 1]"}));
+  t.mock.method(BUILTIN_TOOLS.find(t=>t.name==='web_search'),'exec',async(_,args)=>{
+    queries.push(args.query);return {isError:false,text:'Title: QGIS\nURL: https://qgis.org.evil.example/\n'+ 'evil'.repeat(20)+'\nTitle: QGIS\nURL: https://api.qgis.org/api/\nQgsLayoutExporter API documentation for exporting maps to images'};
+  });
+  for(const suffix of ['','，不要联网']){
+    n=0;queries=[];const r=await run({prompt:'QGIS 处理私有数据'+suffix,ctx:{workspace,userRole:'superadmin'}});
+    assert.deepEqual(queries,suffix?[]:['site:qgis.org QGIS QgsLayoutExporter API migration deprecated methods']);assert.match(r.text,/未确认/);
+  }
+});
+
+test('manual lookup ignores cancellation, unrelated domains and unknown private programs as evidence',async()=>{
+  const {consult,technicalSearch}=await import('../plugins/agents/src/agentic/technical-search.ts');
+  const search=technicalSearch('private');for(let i=0;i<3;i++)search.failure('private.exe','TypeError');assert.equal(search.take(),undefined);
+  const plan={name:'Python',query:'Python',domain:'docs.python.org'};
+  assert.ok((await consult(plan,async()=>({text:'Title: Python\nURL: https://example.com/\n'+'a'.repeat(90)}),{},new AbortController().signal)).isError);
+  const c=new AbortController();const pending=consult(plan,()=>new Promise(()=>{}),{},c.signal);c.abort();assert.ok((await pending).isError);
+});
+
 test('same failure in different commands triggers replanning without suppressing a new approach',async t=>{
   let n=0;
   const {run,events,workspace}=await fixture(t,({messages})=>{
@@ -101,6 +126,71 @@ test('verification rejects stale, empty and malformed files and does not repeat 
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
   await writeFile(join(workspace,'ok.png'),png);assert.match((await exec('verify_artifact',{path:'ok.png'})).text,/1×1/);
   const denied=await exec('run_command',{command:'if exist inspect.py (ren inspect.py old.py)'});assert.match(denied.text,/不能为修复/);
+});
+
+test('default budget continues after a new verified milestone with work remaining',async t=>{
+  let n=0;
+  const {run}=await fixture(t,({tools})=>{
+    n++;
+    if(n<=38)return message('',tool('write_file',{path:`tmp${n}`,content:String(n)}));
+    if(n===39)return message('',tool('write_file',{path:'first.json',content:'[1]'}));
+    if(n===40){assert.ok(tools?.length);return message('',tool('write_file',{path:'second.json',content:'[2]'}));}
+    return message('已完成');
+  });
+  assert.equal((await run({maxIterations:undefined,prompt:'生成 first.json 和 second.json'})).text,'已完成');assert.equal(n,41);
+});
+
+test('a checked output survives the failure and subsequent repair of a sibling',async t=>{
+  let n=0;
+  const {run,workspace}=await fixture(t,()=>{
+    if(++n===1)return message('',tool('run_command',{command:`node -e "require('fs').writeFileSync('first.json','[1]')"`,outputs:['first.json','second.json']}));
+    if(n===2)return message('',tool('run_command',{command:`node -e "require('fs').writeFileSync('second.json','[2]')"`,outputs:['second.json']}));
+    return message('已完成');
+  });
+  assert.equal((await run({ctx:{workspace,userRole:'superadmin'},prompt:'生成 first.json 和 second.json'})).text,'已完成');assert.equal(n,3);
+});
+
+test('a requested runtime cannot be replaced by a guessed answer or an unrelated command',async t=>{
+  let n=0,shown='';
+  const {run,workspace}=await fixture(t,()=>++n===1?message('运行成功，猜测答案'):n===2?message('',tool('run_command',{command:'echo node'})):message('运行成功'));
+  const result=await run({prompt:'用node计算 3+4',ctx:{workspace,userRole:'superadmin'},onTextDelta:t=>shown+=t});
+  assert.equal(result.text,shown);assert.match(shown,/指定方法 node/);assert.doesNotMatch(shown,/运行成功|猜测答案/);
+});
+
+test('learn a verified repair before the next decision in the same task',async t=>{
+  let n=0;
+  const {run,workspace}=await fixture(t,({messages})=>{
+    const prompt=messages[0].content;
+    if(++n===1)return message('',tool('run_command',{command:'node -e "process.exit(1)"',outputs:['private.json']}));
+    if(n===2){assert.match(prompt,/当前故障/);return message('',tool('run_command',{command:`node -e "require('fs').writeFileSync('private.json','[1]')"`,outputs:['private.json']}));}
+    assert.match(prompt,/本轮经验.*同一目标验证恢复/);assert.doesNotMatch(prompt,/private\.json|process\.exit|当前故障/);
+    return message('已完成');
+  });
+  assert.equal((await run({ctx:{workspace,userRole:'superadmin'}})).text,'已完成');assert.equal(n,3);
+});
+
+test('failed input edits stop dependent execution in the batch but leave independent work intact',async t=>{
+  let n=0;const {run,workspace}=await fixture(t,()=>++n===1?message('',tool('edit_file',{path:'x.cjs',oldString:'bad',newString:'ok'}),tool('run_command',{command:'node x.cjs'}),tool('write_file',{path:'other.txt',content:'ok'})):message('未完成'));
+  await writeFile(join(workspace,'x.cjs'),`require('fs').writeFileSync('ran.txt','old')`);
+  await run({ctx:{workspace,userRole:'superadmin'}});assert.ok(!(await readdir(workspace)).includes('ran.txt'));assert.equal(await readFile(join(workspace,'other.txt'),'utf8'),'ok');
+});
+
+test('unsupported auxiliary files cannot erase a checked target or satisfy an explicit extra delivery',async t=>{
+  const {delivery}=await import('../plugins/agents/src/agentic/delivery.ts');const {workspace}=await fixture(t,()=>assert.fail());
+  const tool=BUILTIN_TOOLS.find(t=>t.name==='run_command');await writeFile(join(workspace,'job.cjs'),`require('fs').writeFileSync('data.json','[1]')`);
+  for(const extra of [false,true]){
+    const plan=delivery(workspace,'生成 JSON 文件'+(extra?'，另交付 job.cjs':''));const args={command:'node job.cjs',outputs:['data.json','job.cjs']};
+    const r=await plan.execute('run_command',args,false,()=>tool.exec({workspace,userRole:'superadmin'},args),()=>assert.fail());
+    assert.equal(r.unchecked,extra);assert.deepEqual(r.checkedPaths,['data.json']);assert.match(r.text,/未做结构检查/);
+  }
+});
+
+test('vendor launchers isolate the import path without transforming compound shells',async()=>{
+  const {isolatedLauncher}=await import('../plugins/agents/src/agentic/command-plan.ts');
+  const cmd='"D:\\Vendor Tools\\python-app.bat" draw.py input.tif map.png';
+  assert.match(isolatedLauncher(cmd),/sys.path.*runpy.*draw.py input.tif map.png/);
+  assert.equal(isolatedLauncher(cmd+' && echo ok'),cmd+' && echo ok');
+  assert.equal(isolatedLauncher('python draw.py'),'python draw.py');
 });
 
 test('matching replacement output repairs a failed command, a different output cannot clear it',async t=>{
