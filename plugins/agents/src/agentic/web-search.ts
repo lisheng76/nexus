@@ -70,7 +70,7 @@ const exa:Source = { name: "Exa", async run(query, numResults) {
   } };
 
 export type SearchTrace={source:string;status:'hit'|'weak'|'limited'|'offline'|'skipped';ms:number};
-export type SearchFeedback={order:string[];record:(event:SearchTrace)=>void};
+export type SearchFeedback={order:string[];weak?:string[];record:(event:SearchTrace)=>void};
 export function createSearch(sources: Source[], now = Date.now) {
   const cooldown = new Map<string, { until: number; reason: string }>();
   const cache = new Map<string, { expires: number; text: string }>();
@@ -80,8 +80,8 @@ export function createSearch(sources: Source[], now = Date.now) {
     const leads=new Map<string,string>();
     // Keep the preferred provider first, rotate only the fallbacks on a refined query.
     const preferred=feedback?.order||[];
-    const order=preferred.length ? [...sources].sort((a,b)=>{
-      const rank=(name:string)=>name==='Exa'?-1:preferred.includes(name)?preferred.indexOf(name):preferred.length;
+    const order=preferred.length || feedback?.weak?.length ? [...sources].sort((a,b)=>{
+      const rank=(name:string)=>name==='Exa'?-1:feedback?.weak?.includes(name)?preferred.length+1:preferred.includes(name)?preferred.indexOf(name):preferred.length;
       return rank(a.name)-rank(b.name);
     }) : alternate && sources[0]?.name==='Exa' ? [sources[0],...sources.slice(1).reverse()] :
       alternate ? [...sources.slice(1),...sources.slice(0,1)] : sources;

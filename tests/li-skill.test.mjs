@@ -23,6 +23,45 @@ function fixture(t) {
   return {ctx,db,row,start,mirror:join(root,'skills/user/skl_test/SKILL.md'),report:join(root,'li-skill-feedback.md')};
 }
 
+test('partial delivery teaches local verified recovery without promoting the whole task',t=>{
+  const {ctx}=fixture(t);
+  const p=personalPolicy(ctx,'修改文档');p.round();p.observe('edit_file',true,'未找到','private',1,'item1');
+  p.round();p.observe('write_file',false,'ok','private',1,'item2');p.resolveStep('item1','write_file');
+  p.adaptive.trace.partial=true;p.finish(true,'未确认');
+  const open=()=>personalPolicy(ctx,'修改文档');
+  assert.match(open().prompt,/候选.*write_file/);assert.doesNotMatch(open().prompt,/private/);
+  assert.equal(personalPolicy({...ctx,userId:'other'},'修改文档').prompt,'');
+  personalPolicy(ctx,'回退个人策略 编辑');assert.equal(open().prompt,'');
+});
+
+test('verified command method survives partial delivery, learns across tasks and withdraws on regression',async t=>{
+  const {ctx,db}=fixture(t);
+  let calls=[];
+  t.mock.method(globalThis,'fetch',async()=>{const next=calls.shift();return Response.json({choices:[{message:next?{tool_calls:[{function:{name:next[0],arguments:JSON.stringify(next[1])}}]}:{content:'已完成'}}]});});
+  const prompt='生成 JSON 数据';
+  async function attempt(good){
+    calls=[['write_file',{path:'secret.cjs',content:`require('fs').writeFileSync('private.json','${good?'[1]':'[]'}')`}],['run_command',{command:'node secret.cjs',taskItems:['数据','解释'],taskItem:1}]];
+    await runAgenticLoop({ctx,history:[],prompt,baseUrl:'https://example.invalid',model:'mock',apiKey:'',systemPrompt:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+  }
+  const hint=()=>personalPolicy(ctx,prompt).prompt;
+  await attempt(true);assert.match(hint(),/候选 node/);
+  assert.doesNotMatch(personalPolicy({...ctx,userRole:'user'},prompt).prompt,/候选 node/);
+  assert.doesNotMatch(personalPolicy({...ctx,userId:'other'},prompt).prompt,/候选 node/);
+  await attempt(true);await attempt(true);assert.match(hint(),/稳定 node/);
+  assert.equal(db.get('SELECT sum(reused) n FROM li_daily').n,2);
+  assert.doesNotMatch(JSON.stringify(db.all('SELECT * FROM li_methods')),/secret|private/);
+  await attempt(false);await attempt(false);assert.doesNotMatch(hint(),/稳定 node|候选 node/);
+  assert.equal(db.get('SELECT sum(done) n FROM li_daily').n,0);
+  personalPolicy(ctx,'回退个人策略 编辑');assert.equal(db.all('SELECT * FROM li_methods').length,0);
+});
+
+test('explicitly named private skill is loaded before the first model request',async t=>{
+  const {ctx}=fixture(t);let n=0;
+  t.mock.method(globalThis,'fetch',async(_,init)=>{n++;assert.match(JSON.parse(init.body).messages.at(-1).content,/Run check.js first/);return Response.json({choices:[{message:{content:'ok'}}]});});
+  await runAgenticLoop({ctx,history:[],prompt:'使用 sample 技能检查环境',baseUrl:'https://example.invalid',model:'mock',apiKey:'',systemPrompt:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+  assert.equal(n,1);
+});
+
 test('RSI responds to recurring delivery gaps and withdraws the extra review after consistent coverage',t=>{
   const {ctx}=fixture(t);
   const open=()=>personalPolicy(ctx,'修改文档');

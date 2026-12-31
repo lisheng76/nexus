@@ -1,6 +1,7 @@
 // Route only self-contained lookups. Research, local data and deliverables keep the full tool set.
 export function quickLookup(text:string) {
   const q=text.trim().replace(/比较好/g,'好');
+  if(/绘制|绘图|画图|画.{0,10}(?:图|曲线)|制图|可视化|plot\b|chart\b/i.test(q))return false;
   if (/不联网|离线|不搜索|不查网|凭记忆|密码|密钥|账号|邮箱|手机号|令牌|身份证|token|api[_ -]?key|@|https?:\/\//i.test(q)) return false;
   if (q.length>100 || /[\n;；]|文件|写入|保存|生成|制作|编写|开发|转发|发给|做成|下载|导出|上传|发送|报告|整理成|代码|脚本|执行|命令|运行|调试|部署|工作区|记忆|技能|笔记|本地|我的|之前|上面|附件|数据库|日志|工具|插件|配置|监控|持续|等待|轮询|多源|多个来源|多家|对比|比较|分析|深入|核实|核查|验证|交叉|逐条|不要|禁止|无需|别搜|朗读|改进|修复|排查|调用|订阅|翻译|表格|分别|然后|并且|MCP|report|file|script|compare|research|monitor|verify|pdf|excel|ppt|word/i.test(q)) return false;
   return /^(?:请|麻烦)?(?:帮我)?(?:搜索一下|搜一下|搜搜|搜索|联网查|网上查|上网搜|联网搜|搜一搜|web search|search the web)/i.test(q)

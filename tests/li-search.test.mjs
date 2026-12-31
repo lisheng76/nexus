@@ -91,6 +91,14 @@ test('Exa stays first, unrelated hits trigger another source and weak results ne
   assert.deepEqual(calls,['Exa','A','Exa','B']);
   assert.match(await search('test',5,'a'),/购票指南/);
 });
+test('consistently weak fallback moves last and remains available when needed',async()=>{
+  const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');
+  const rows=Array.from({length:3},()=>({outcome:'未确认',tools:JSON.stringify({_trace:{steps:[],sources:[{source:'必应',status:'weak',turn:0,ms:5}]}})}));
+  const trace=adaptation(rows,new Set(['web_search']));const attempts=[];
+  const search=createSearch(['Exa','必应','360 搜索'].map(name=>({name,async run(){attempts.push(name);return name==='必应'?'hit':'';}})));
+  assert.match(await search('query',3,'u',false,'',trace.search(0)),/hit/);assert.deepEqual(attempts,['Exa','360 搜索','必应']);
+});
+
 test('nearby listings match separate city and landmark fields without accepting hotels or other neighborhoods',()=>{
   const goal='丹东和谐家园附近的餐馆推荐';
   assert.equal(placeLookup(goal).query,goal);

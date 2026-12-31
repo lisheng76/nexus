@@ -159,6 +159,18 @@ export function suggestSkills(db:DB, query:string, visible:(row:Entry)=>boolean,
   });
 }
 
+// Load at most one directly requested private skill. Grants and current revision
+// are checked again by skill_load. Never turn fuzzy matches into instructions.
+export function requestedSkill(ctx:AgenticContext,request:string){
+  if(ctx.shared || ctx.childMode || !ctx.memoryRoot || !ctx.userId || !ctx.db || /不用|不要|禁止|别用|删除|撤销|移除|停用|不使用/.test(request))return;
+  const match=request.match(/^(?:请|帮我|请帮我)?(?:使用|用|调用|加载)\s*[「“《]?([^」”》\n，。]{1,80}?)[」”》]?\s*技能/);
+  if(!match)return;
+  try{
+    const rows=ctx.db.all<{id:string}>(`SELECT id FROM skills WHERE owner_user_id=? AND scope='user' AND enabled=1 AND (id=? OR name=? COLLATE NOCASE) LIMIT 2`,ctx.userId,match[1].trim(),match[1].trim());
+    return rows.length===1?rows[0].id:undefined;
+  }catch{return;}
+}
+
 export function findSkill(ctx:AgenticContext, name:string) {
   const {db,userId}=ctx;
   if (!db || !userId) throw new Error('skill store unavailable');

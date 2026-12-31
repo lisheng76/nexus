@@ -9,6 +9,8 @@ import { getMcpPool } from "./mcp-client.js";
 import { webSearch } from "./web-search.js";
 import type { skillLearning } from './skill-learning.js';
 import { findSkill } from './skill-catalog.js';
+import { inspectArtifact } from './artifacts.js';
+import {hostSnapshot} from './result-checks.js';
 
 export interface AgenticContext {
   alternateSearch?:boolean;
@@ -62,7 +64,16 @@ const DANGEROUS_PATTERNS: Array<[RegExp, string]> = [
 function err(text: string): ToolExecResult { return { text, isError: true }; }
 function ok(text: string): ToolExecResult { return { text, isError: false } }
 
-export interface ToolExecResult { text: string; isError: boolean; partial?: boolean }
+export interface ToolExecResult { text: string; isError: boolean; partial?: boolean; verified?:string[]; unchecked?:boolean }
+
+function artifactPath(ctx:AgenticContext,path:unknown){
+  const abs=resolveSafePath({...ctx,unrestricted:false},path);
+  if(typeof abs!=='string')throw Error(abs.error);
+  try{const st=lstatSync(abs);if(!st.isFile() || st.nlink!==1)throw Error('只校验普通文件');}
+  catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
+  return abs;
+}
+function revision(path:string){const s=lstatSync(path,{throwIfNoEntry:false});return s?`${s.ino}/${s.mtimeMs}/${s.ctimeMs}/${s.size}`:'';}
 
 async function saveVerified(path:string, content:string) {
   const bytes=Buffer.from(content,'utf8');
@@ -123,11 +134,11 @@ function newId(prefix: string): string {
 
 function nowIso(): string { return new Date().toISOString(); }
 
-async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec: number): Promise<ToolExecResult> {
+async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec: number,localImports=false): Promise<ToolExecResult> {
   if (ctx.shared || (ctx.childMode ? ctx.childMode!=='run' : ctx.userRole!=='superadmin')) return err('当前任务未授权执行宿主命令');
   const trimmed = String(command || "").trim();
   if (!trimmed) throw new Error("command is required");
-  if (/(?:^|[;&|\n])\s*(?:del|erase|rm|move|mv|ren|rename|Remove-Item|Move-Item)\b[^;&|\n]*\.py\b/i.test(trimmed) && !/删除|移动|重命名|移除|delete|remove|rename|move/i.test(ctx.originalRequest||''))
+  if (/(?:^|[;&|\n(]|\s)(?:del|erase|rm|move|mv|ren|rename|Remove-Item|Move-Item|Rename-Item)\b[^;&|\n]*\.py\b|(?:os|shutil|pathlib)\.(?:rename|move|remove|replace)\([^\n]*\.py\b/i.test(trimmed) && !/删除|移动|重命名|移除|\b(?:delete|remove|rename|move)\b/i.test(ctx.originalRequest||''))
     return err('不能为修复导入冲突删除或移走已有模块，请隔离运行环境');
   for (const [re, label] of DANGEROUS_PATTERNS) {
     if (re.test(trimmed)) throw new Error(`危险命令被安全策略拒绝（${label}）`);
@@ -136,6 +147,7 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
   const shell = isWin ? "cmd.exe" : process.env.PREFIX?.startsWith('/data/data/com.termux/') ? join(process.env.PREFIX, 'bin/sh') : "/bin/sh";
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(path|pathext|systemroot|comspec|temp|tmp|tmpdir|lang|prefix|ld_library_path)$/i.test(k)));
   env.PYTHONIOENCODING='utf-8';
+  if(!localImports)env.PYTHONSAFEPATH='1';
   // cmd /s strips one outer quote pair. Let cmd handle inner quotes verbatim.
   const args = isWin ? ["/d", "/s", "/c", `"${trimmed}"`] : ["-c", trimmed];
   const cwd = ctx.unrestricted ? ctx.workspace : resolve(ctx.workspace);
@@ -159,6 +171,10 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
       let out = "";
       if (outText) out += outText;
       if (errText) out += `${out ? "\n" : ""}[stderr]\n${errText}`;
+      const module=error && out.match(/(?:module ['"]|cannot import name .+? from ['"])([a-zA-Z_]\w*)['"]/i)?.[1];
+      try{
+        if(module && lstatSync(join(cwd,module+'.py'),{throwIfNoEntry:false})?.isFile())out='[疑似模块遮蔽] 工作目录有同名模块，请检查实际导入来源并隔离执行，不要改名原文件。\n'+out;
+      }catch{ /* Optional diagnostic, preserve the original error. */ }
       const { text, truncated } = truncate(out, CMD_MAX_OUTPUT);
       let final = text;
       if (truncated) final += "\n\n[输出已截断，可用重定向写入文件后分段读取]";
@@ -395,13 +411,44 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     },
   },
   {
+    name:'host_info',description:'一次只读返回网关本机操作系统、CPU 型号和逻辑核数、内存及运行时长，不含温度或瞬时 CPU 利用率。',
+    inputSchema:{type:'object',properties:{}},
+    exec:async ctx=>{
+      if(ctx.shared || ctx.childMode || ctx.userRole!=='superadmin')return err('当前任务未授权读取宿主信息');
+      return ok(hostSnapshot());
+    },
+  },
+  {
+    name:'verify_artifact',description:'只读检查工作区产物的结构与非空性，支持 PNG/JPEG/PDF/SHP/JSON/GeoJSON/CSV/MD/TXT。内容是否符合要求另行核对。',
+    inputSchema:{type:'object',properties:{path:str('path','产物路径')},required:['path']},
+    exec:async(ctx,args)=>{
+      try{const result=await inspectArtifact(artifactPath(ctx,args.path));return {...ok(result.detail),verified:[result.format]};}
+      catch(e){return err(`产物校验失败：${(e as Error).message}`);}
+    },
+  },
+  {
     name: "run_command",
     description: "在工作区目录执行 shell 命令（Windows 用 cmd /c，其他用 sh -c）。默认超时 60 秒（可调，最大 300）。输出限 32000 字符。危险命令（删除、格式化、注册表、下载执行等）会被安全策略拒绝。",
-    inputSchema: { type: "object", properties: { command: str("command", "要执行的 shell 命令"), timeoutSeconds: { type: "number", description: "超时秒数，默认 60，最大 300" } }, required: ["command"] },
+    inputSchema: { type: "object", properties: { command: str("command", "要执行的 shell 命令"), timeoutSeconds: { type: "number", description: "超时秒数，默认 60，最大 300" },
+      outputs:{type:'array',items:{type:'string'},description:'生成文件时列出本次预期更新的工作区产物，最多 6 个，自动进行 verify_artifact 校验。'},
+      localImports:{type:'boolean',description:'仅受信任项目明确依赖本地模块时允许 Python 自动加入脚本目录，默认关闭。'} }, required: ["command"] },
     exec: async (ctx, args) => {
       try {
-        const out = await runShellCommand(ctx, String(args?.command ?? ""), Number(args?.timeoutSeconds) || 60);
-        return out;
+        if(ctx.shared || (ctx.childMode?ctx.childMode!=='run':ctx.userRole!=='superadmin'))return err('当前任务未授权执行宿主命令');
+        const paths:unknown[]=args.outputs??[];
+        if(!Array.isArray(paths)||paths.length>6||paths.some(p=>typeof p!=='string'))return err('参数 outputs 必须是最多 6 个路径');
+        const before=paths.map(p=>revision(artifactPath(ctx,p)));
+        const out = await runShellCommand(ctx, String(args?.command ?? ""), Number(args?.timeoutSeconds) || 60,args.localImports===true);
+        if(!paths.length || out.isError)return out;
+        const verified:string[]=[];let unchecked=false;
+        for(const [i,p] of paths.entries()){
+          try{
+            const file=artifactPath(ctx,p);
+            if(revision(file)===before[i])throw Error('未检测到新产物或更新');
+            const check=await inspectArtifact(file);verified.push(check.format);out.text+=`\n[结构校验通过] ${p} ${check.detail}`;
+          }catch(e){unchecked=true;out.text+=`\n[产物校验失败] ${p} ${(e as Error).message}。命令已执行，不得盲目重放。`;}
+        }
+        return {...out,verified,unchecked,partial:unchecked||out.partial};
       } catch (e) { return err(String((e as Error)?.message || e)); }
     },
   },

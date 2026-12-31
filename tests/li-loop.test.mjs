@@ -23,6 +23,74 @@ async function fixture(t, reply) {
   return {workspace,events,run};
 }
 
+test('host snapshots avoid model calls, remain private and leave complex requests to planning',async t=>{
+  const {run,events,workspace}=await fixture(t,({tools})=>{assert.ok(!tools.some(t=>t.function.name==='host_info'));return message('no host access');});
+  const prompt='当前系统内存使用情况。';
+  const r=await run({prompt,ctx:{workspace,userRole:'superadmin'}});assert.match(r.text,/GiB/);assert.equal(events.length,1);
+  assert.equal((await run({prompt,ctx:{workspace,userRole:'superadmin',shared:true}})).text,'no host access');
+  const {simpleHostRequest,beijingDay}=await import('../plugins/agents/src/agentic/result-checks.ts');
+  assert.equal(simpleHostRequest('本机硬件信息并且检查硬盘'),false);
+  assert.equal(beijingDay(Date.parse('2026-12-30T16:00:01Z')),'2026-12-31');
+});
+
+test('same failure in different commands triggers replanning without suppressing a new approach',async t=>{
+  let n=0;
+  const {run,events,workspace}=await fixture(t,({messages})=>{
+    if(n===2)assert.match(messages.at(-1).content,/同类故障 2 次/);
+    return ++n<=2?message('',tool('run_command',{command:'variant '+n})):message('无法确认');
+  });
+  t.mock.method(BUILTIN_TOOLS.find(t=>t.name==='run_command'),'exec',async()=>({isError:true,text:`line ${n}\nAttributeError: module 'lib' has no attribute 'api'`}));
+  await run({ctx:{workspace,userRole:'superadmin'}});assert.equal(events.length,2);
+});
+
+test('hourly table catches contradictory numbers before they stream and does not retry the search',async t=>{
+  let n=0,shown='';
+  const {run,events}=await fixture(t,({tools})=>{
+    if(tools && n===0){n++;return message('',tool('web_search',{query:'hourly'}));}
+    return message(n++===1?'最高温 -1.1℃':'最高温 -10℃');
+  });
+  t.mock.method(BUILTIN_TOOLS.find(t=>t.name==='web_search'),'exec',async()=>({isError:false,text:Array.from({length:24},(_,i)=>`| ${i}:00 | 14°F |`).join('\n')}));
+  const r=await run({prompt:'分析温度记录',onTextDelta:d=>shown+=d});assert.equal(r.text,shown);assert.equal(shown,'最高温 -10℃');assert.equal(events.length,1);
+});
+
+test('verification rejects stale, empty and malformed files and does not repeat the command',async t=>{
+  const {workspace}=await fixture(t,()=>message('ok'));
+  const ctx={workspace,userRole:'superadmin'};
+  const exec=(name,args)=>BUILTIN_TOOLS.find(t=>t.name===name).exec(ctx,args);
+  for(const [path,data] of [['a.shp',Buffer.alloc(100)],['bad.png','not png'],['empty.geojson','{"type":"FeatureCollection","features":[]}'],['a.csv','header\n']]){
+    await writeFile(join(workspace,path),data);assert.ok((await exec('verify_artifact',{path})).isError);
+  }
+  await writeFile(join(workspace,'result.json'),'[12]');
+  assert.equal((await exec('run_command',{command:'node -v',outputs:['result.json']})).unchecked,true);
+  assert.equal((await exec('verify_artifact',{path:'../other.json'})).isError,true);
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  await writeFile(join(workspace,'ok.png'),png);assert.match((await exec('verify_artifact',{path:'ok.png'})).text,/1×1/);
+  const denied=await exec('run_command',{command:'if exist inspect.py (ren inspect.py old.py)'});assert.match(denied.text,/不能为修复/);
+});
+
+test('matching replacement output repairs a failed command, a different output cannot clear it',async t=>{
+  let index=0,same=true;
+  const {run,workspace}=await fixture(t,()=>{
+    if(++index===1)return message('',tool('run_command',{command:'node -e "process.exit(1)"',outputs:['a.json']}));
+    if(index===2)return message('',tool('run_command',{command:`node -e "require('fs').writeFileSync('${same?'a':'b'}.json','[1]')"`}));
+    return message('已完成');
+  });
+  const ctx={workspace,userRole:'superadmin'};
+  assert.equal((await run({ctx})).text,'已完成');index=0;same=false;
+  assert.match((await run({ctx})).text,/未确认/);
+});
+
+test('explicit file requests are checked even without a model checklist',async t=>{
+  let n=0,shown='';
+  const {run,workspace}=await fixture(t,()=>{
+    n++;if(n===1)return message('已保存');
+    if(n===2)return message('',tool('write_file',{path:'data.json',content:'[1,2]'}));
+    return message('完成');
+  });
+  const r=await run({prompt:'将数据保存为 data.json',onTextDelta:d=>shown+=d});
+  assert.equal(r.text,shown);assert.equal(shown,'完成');assert.equal(await readFile(join(workspace,'data.json'),'utf8'),'[1,2]');
+});
+
 test('CCTV daily bulletin uses one dated authoritative request, no model or shell',async t=>{
   const midnight=Date.parse('2026-12-31T16:01:00Z');
   assert.equal(bulletinDate('今天新闻联播的内容',midnight),'20270101');

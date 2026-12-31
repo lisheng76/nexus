@@ -2,7 +2,7 @@ import type {SearchTrace} from './web-search.js';
 import {classify} from './tool-memory.js';
 
 // Records contain only tool identifiers normalized by personalPolicy and numeric outcomes.
-type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string};
+type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string;repairedBy?:string};
 type Attempt=SearchTrace & {turn:number};
 export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];partial?:boolean;modelFirst?:boolean;delivery?:{total:number;verified:number;recovered:number}};
 type Sample={outcome:string;tools:string};
@@ -23,6 +23,7 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
   const modes=new Map<string,Score>();
   const paths=new Map<string,Map<string,Score>>();
   const pitfalls=new Map<string,number>();
+  const repairs=new Map<string,Map<string,Score>>();
   const coverage:boolean[]=[];
   for(const row of rows.slice().reverse()){
     if(!['完成','未确认','停滞','上限'].includes(row.outcome))continue;
@@ -46,7 +47,7 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
     }
     const bySource=new Map<string,Attempt[]>();
     for(const e of trace.sources){
-      if(e.status==='skipped')continue;
+      if(e.status==='skipped'||e.status==='limited'||e.status==='offline')continue;
       if(!bySource.has(e.source))bySource.set(e.source,[]);
       bySource.get(e.source)!.push(e);
     }
@@ -65,6 +66,12 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
       if(!step.failed || !step.cause || !allowed.has(step.tool) || voted.has(key))continue;
       voted.add(key);
       pitfalls.set(key,(pitfalls.get(key)||0)+1);
+      if(step.repairedBy && allowed.has(step.repairedBy)){
+        if(!repairs.has(key))repairs.set(key,new Map());
+        sample(repairs.get(key)!,step.repairedBy,true,step.ms);
+      }else if(repairs.has(key)){
+        for(const option of repairs.get(key)!.keys())sample(repairs.get(key)!,option,false,step.ms);
+      }
       const next=trace.steps.find(e=>e.round>step.round);
       if(!next || batches.get(step.round)?.length!==1 || batches.get(next.round)?.length!==1 || !allowed.has(next.tool))continue;
       if(!recovery.has(key))recovery.set(key,new Map());
@@ -73,11 +80,20 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
   }
   const trace:Trace={steps:[],sources:[],recommendations:[]};
   const order=best(sources).filter(name=>name!=='Exa');
+  const weak=[...sources].filter(([name,s])=>name!=='Exa' && s.streak>=3).map(([name])=>name);
   const first=modes.get('first'),trial=modes.get('model');
   const comparable=new Map([...modes].filter(([k])=>k!=='first'));
   const preferModel=trial && (trial.n>=3 || trial.streak>=2) ? best(comparable)[0]==='model' :
     !!trial || !!(first && first.n>=3 && first.ok*2<first.n);
-  const lessons=[...pitfalls].filter(([,n])=>n>=2).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([key,n])=>{
+  const repair=(key:string)=>{
+    const options=repairs.get(key);if(!options)return '';
+    const next=best(options)[0]||[...options].find(([,s])=>s.n<3 && !s.streak)?.[0];
+    if(!next)return '';
+    const s=options.get(next)!;
+    return `${s.n<3?'候选':'已多次验证'}：${key} 后由 ${next} 在同一目标通过局部校验 ${s.ok}/${s.n}。仅限相同目标，先核对权限和当前状态。`;
+  };
+  const lessons=[...pitfalls].filter(([key,n])=>n>=2||repair(key)).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([key,n])=>{
+    if(repair(key))return repair(key);
     const options=recovery.get(key);
     const next=options && best(options)[0];
     return `${key} 在 ${n} 个任务出现`+(next?`，之后使用 ${next} 的任务有 ${options!.get(next)!.ok}/${options!.get(next)!.n} 完成`:'，暂无稳定恢复方法');
@@ -99,13 +115,15 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
       return `同类轨迹 ${suggestion} 后有 ${s.ok}/${s.n} 次任务完成。仅在仍有未满足要求且用户已授权时参考，不要为了沿用路径增加步骤。`;
     },
     advice(tool:string,output:string){
-      const choices=recovery.get(tool+'/'+classify(tool,output));if(!choices)return '';
+      const key=tool+'/'+classify(tool,output),local=repair(key);
+      if(local){trace.recommendations.push(local);return local;}
+      const choices=recovery.get(key);if(!choices)return '';
       const next=best(choices)[0];if(!next)return '';
       const s=choices.get(next)!;
       trace.recommendations.push(`${tool} → ${next}`);
       return `同类任务在 ${tool} 失败后，${s.ok}/${s.n} 次改用${next===tool?'修正参数后的同一工具':next}并完成。仅供参考，先确认适用性与权限，勿重放有副作用的操作。`;
     },
-    search(turn:number){return {order,record(event:SearchTrace){
+    search(turn:number){return {order,weak,record(event:SearchTrace){
       if(trace.sources.length<60)trace.sources.push({...event,turn});
     }};},
     observe(tool:string,failed:boolean,ms:number,round:number,output:string){

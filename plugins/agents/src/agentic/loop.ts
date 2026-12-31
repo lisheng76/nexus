@@ -8,8 +8,12 @@ import { copyFile, lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { toolMemory } from './tool-memory.js';
 import { skillLearning } from './skill-learning.js';
+import { requestedSkill } from './skill-catalog.js';
 import type { LiveInput } from '../adapters.js';
 import { personalPolicy } from './personal-policy.js';
+import {faultKey} from './experience.js';
+import {formatOf,inferredOutputs} from './artifacts.js';
+import {beijingDay,checkSeries,hourlySeries,simpleHostRequest,requestedOutputs} from './result-checks.js';
 import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup, SearchReview } from './lookup.js';
 import {
   BUILTIN_TOOLS,
@@ -252,7 +256,7 @@ export function buildAgentSystemPrompt(workspace: string, unrestricted: boolean)
   return [
     `你是 Nexus 平台的通用智能体，可以通过工具完成真实任务，而不仅是聊天。`,
     `工作环境：${osLabel()}；工作目录（会话工作区）：${workspace}${unrestricted ? "（管理员已放宽：可访问工作区外路径）" : "（文件与命令默认限制在该目录内）"}。`,
-    `今天是 ${new Date().toISOString().slice(0, 10)}。`,
+    `今天是 ${beijingDay()}（北京时间，UTC+8）。`,
     ``,
     `行为准则：`,
     `1. 优先用行动而非空谈：需要读写文件、执行命令、联网搜索时直接调用工具，不要描述你"可以"怎么做。`,
@@ -292,7 +296,7 @@ export async function runAgenticLoop(opts: AgenticLoopOptions): Promise<AgenticL
   } finally {opts.live?.close();}
 }
 
-const readOnly = new Set(['read_file', 'list_dir', 'grep', 'web_search', 'memory_search', 'skill_load']);
+const readOnly = new Set(['host_info','verify_artifact','read_file', 'list_dir', 'grep', 'web_search', 'memory_search', 'skill_load']);
 
 async function taskDirectory(root: string, files: string[]) {
   if (!Array.isArray(files) || files.length > 20) throw new Error('子任务最多复制 20 个文件');
@@ -327,7 +331,16 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   if (opts.signal?.aborted) return interrupted();
   const request=(opts.ctx.originalRequest ?? opts.prompt).trim();
   const live=opts.live;
-  let quick=!opts.ctx.childMode && !opts.images?.length && quickLookup(request);
+  if(!opts.ctx.childMode && !opts.ctx.shared && opts.ctx.userRole==='superadmin' && !opts.images?.length && !live?.pending && simpleHostRequest(request)){
+    const tool=BUILTIN_TOOLS.find(t=>t.name==='host_info')!,started=Date.now();
+    opts.onToolStart('host_snapshot',tool.name,{});
+    const data=await tool.exec(opts.ctx,{});
+    opts.onToolEnd('host_snapshot',tool.name,data.text,data.isError);
+    policy?.observe(tool.name,data.isError,data.text,'',Date.now()-started);
+    if(opts.signal?.aborted)return interrupted();
+    if(!data.isError && !live?.pending){live?.close();opts.onTextDelta(data.text);return {...result,text:data.text};}
+  }
+  let quick=!opts.ctx.childMode && !opts.images?.length && !requestedOutputs(request).length && quickLookup(request);
   const place=quick ? placeLookup(request) : undefined;
   let readTarget=!opts.ctx.childMode && !opts.images?.length ? simpleRead(request) : undefined;
   const day=quick && bulletinDate(request);
@@ -373,6 +386,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   systemParts.push('优先用能直接完成要求的工具。区分实测、预报和建议，禁止用估算值冒充原始数据。不要为解决工具故障移动或删除用户文件。可以基于已查实的材料自行规划，说明哪些是建议。');
   systemParts.push('多项交付时，首次工具调用用 taskItems 列出每项可验证成果，最终执行或验证对应成果的调用用 taskItem 指明序号（从1开始），不要用准备步骤代替验收。缺项继续处理；有阻碍先尝试不同且安全的办法，确实无法完成才列出阻碍和已完成项。');
   systemParts.push('逐项区分工具执行与实际效果。仅有退出码、预览或部分搜索结果时说明范围，不能据此断言验证通过或全部查完。外部操作状态未知时先只读核对，不重新提交。');
+  systemParts.push('生成产物时在 run_command.outputs 登记本次写出的文件，结构校验通过后不重复打开二进制文件。已有产物用 verify_artifact。核对数据、单位、日期及实际获取成功的来源。失败的请求不能列为数据来源。相关技能先按 ID 加载。');
   if (!canRun && child!=='run') systemParts.push('当前不能执行宿主命令。可以写代码和检查文件，说明未运行的测试。');
   if (opts.ctx.shared) systemParts.push('共享场景只可使用本次明确分享的材料，不读取或保存任何人的个人记忆、技能、MCP 和私有配置。');
   if (lessons?.prompt) systemParts.push(lessons.prompt);
@@ -382,7 +396,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const mcpBindings:Awaited<ReturnType<typeof loadMcpToolBindings>> = await discovery;
 
   const builtins = child ? BUILTIN_TOOLS.filter(t => ['read_file','write_file','edit_file','grep','list_dir'].includes(t.name) || (child === 'run' && t.name === 'run_command')) : BUILTIN_TOOLS.filter(t =>
-    (learning || t.name !== 'skill_revise') && (canRun || t.name!=='run_command') && (!opts.ctx.shared || !/^(skill|memory)_/.test(t.name)));
+    (learning || t.name !== 'skill_revise') && (canRun || !['run_command','host_info'].includes(t.name)) && (!opts.ctx.shared || !/^(skill|memory)_/.test(t.name)));
   const canTrack=(schema:Record<string,unknown>)=>!quick && !readTarget && schema.type==='object' &&
     !['taskItems','taskItem'].some(k=>Object.hasOwn(schema.properties??{},k));
   const schemas = () => [...builtins,...mcpBindings.map(b=>b.def)].map((t) => ({
@@ -445,6 +459,17 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const messages: Array<Record<string, unknown>> = [{ role: "system", content: systemParts.join("\n\n") }];
   for (const m of history) messages.push({ role: m.role, content: m.content });
   messages.push({ role: "user", content: buildUserContent(useImages) });
+  const namedSkill=!quick && !readTarget && requestedSkill(opts.ctx,request);
+  if(namedSkill && !live?.pending && !opts.signal?.aborted){
+    const id='requested_'+createHash('sha256').update(namedSkill).digest('hex').slice(0,12);
+    const tool=builtins.find(t=>t.name==='skill_load')!,args={name:namedSkill},started=Date.now();
+    opts.onToolStart(id,tool.name,args);
+    const loaded=await tool.exec(opts.ctx,args);
+    opts.onToolEnd(id,tool.name,loaded.text,loaded.isError);
+    policy?.observe(tool.name,loaded.isError,loaded.text,'',Date.now()-started);
+    messages.push({role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:tool.name,arguments:JSON.stringify(args)}}]},
+      {role:'tool',tool_call_id:id,content:loaded.text});
+  }
 
   // -- Iteration loop -------------------------------------------------------------
   let iteration = 0;
@@ -452,18 +477,28 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const repeated = new Map<string, number>();
   const unknownMcp=new Set<string>();
   const failedSteps=new Set<string>();
+  const faults=new Map<string,number>();
+  const outputGaps=new Map<string,string>();
+  const uncertainCommands=new Set<string>();
+  const scripts=new Map<string,string[]>();
+  const series:number[][]=[];
+  let revised=false;
   const checklist:string[]=[];
   const verified=new Map<number,string>();
   const recovered=new Set<number>();
   const gaps=new Map<string,{item:number;tool:string;path:unknown;round:number}>();
   const receipts=new Set<string>();
+  const requiredFiles=new Map(requestedOutputs(request).map(path=>[resolve(opts.ctx.workspace,path),path]));
+  const deliveredFiles=new Set<string>();
+  const missingFiles=()=>[...requiredFiles].filter(([path])=>!deliveredFiles.has(path)).map(([,path])=>path);
   const recordDelivery=()=>{
     if(!policy)return;
     const trace=policy.adaptive.trace;
     if(checklist.length)trace.delivery={total:checklist.length,verified:verified.size,recovered:recovered.size};
-    trace.partial=!!(verified.size || receipts.size) && (verified.size<checklist.length || state.uncertain.size>0);
+    else if(requiredFiles.size)trace.delivery={total:requiredFiles.size,verified:requiredFiles.size-missingFiles().length,recovered:0};
+    trace.partial=!!(verified.size || receipts.size) && (pendingItems().length>0 || state.uncertain.size>0);
   };
-  const pendingItems=()=>checklist.map((s,i)=>verified.has(i+1)?'':`${i+1}. ${s}`).filter(Boolean);
+  const pendingItems=()=>[...checklist.map((s,i)=>verified.has(i+1)?'':`${i+1}. ${s}`).filter(Boolean),...missingFiles()];
   const reviewed=new Set<string>();
   const retryGap=()=>{
     const missing=pendingItems();
@@ -489,7 +524,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   if (quick) messages[0].content+=`\n${lookupHint}${day?' 目标北京时间日期 '+day:''}`;
   let stalled=0, finishOnly=false, steered=false;
   const remember = (name:string,args:Record<string,unknown>)=>{
-    if (['read_file','list_dir','grep','write_file','edit_file'].includes(name)) {
+    if (['verify_artifact','read_file','list_dir','grep','write_file','edit_file'].includes(name)) {
       try {
         const path=resolve(opts.ctx.workspace,String(args.path||'.'));
         if (!path.startsWith(resolve(opts.ctx.workspace)+sep) && path!==resolve(opts.ctx.workspace)) return '';
@@ -503,6 +538,8 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if (opts.signal?.aborted) return interrupted();
     if (live?.pending) {
       state.steered=true;
+      faults.clear();outputGaps.clear();scripts.clear();series.length=0;revised=false;
+      requiredFiles.clear();deliveredFiles.clear();
       review.clear();
       checklist.length=0;verified.clear();reviewed.clear();gaps.clear();receipts.clear();recovered.clear();
       messages[0].content=systemParts.join('\n\n');
@@ -560,7 +597,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     const planned=quick && place && !finishOnly && !policy?.adaptive.preferModel && (searches===0 || (searches===1 && !weakEvidence));
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
     const directRead=readTarget && !finishOnly;
-    const guarded=quick || state.uncertain.size>0 || pendingItems().length>0;
+    const guarded=quick || state.uncertain.size>0 || pendingItems().length>0 || series.length===1;
     if (!planned && !directRead) policy?.round();
     const outcome:CompletionOutcome = directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:'direct_read',name:readTarget!,argsText:JSON.stringify({path:readTarget==='list_dir'?'.':request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]})
@@ -606,13 +643,25 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
     if(quick && !satisfied && !supporting.length && searches>=2 && !outcome.toolCalls.length && review.size && !finishOnly){finishOnly=true;continue;}
     if (!outcome.toolCalls.length && !finishOnly && !quick && useTools && retryGap())continue;
+    if(!outcome.toolCalls.length && series.length===1){
+      const issue=checkSeries(outcome.content,series[0]);
+      if(issue){
+        if(!revised && iteration<maxIterations){
+          revised=true;finishOnly=true;
+          messages[0].content+=`\n数据复核：${issue} 依据原表修正结论，区分预报与实测。`;
+          continue;
+        }
+        state.uncertain.set('numbers','数值复核');
+        outcome.content=issue+'\n'+outcome.content.split('\n').filter(s=>!/(℃|°C)/i.test(s)).join('\n');
+      }
+    }
     if (!outcome.toolCalls.length && quick && !satisfied && !finishOnly && searches<2 && !supporting.length) {
       // A model may answer from memory despite a request for a fresh lookup.
       outcome.toolCalls.push({id:`required_${iteration}`,name:'web_search',argsText:JSON.stringify({query:searches && place?place.retry:request,numResults:5})});
       outcome.content='';
     }
     if (!outcome.toolCalls.length) {
-      if(pendingItems().length)state.uncertain.set('checklist','交付清单');
+      if(pendingItems().length){state.uncertain.set('checklist','交付清单');recordDelivery();}
       result.text=outcome.content;
       if (quick && !satisfied && !supporting.length) {
         state.uncertain.set('web_search','web_search');result.text='这次搜索未能核实所需信息。';
@@ -635,7 +684,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       } else if (state.uncertain.size) {
         const names=[...new Set(state.uncertain.values())].join('、');
         const warning=`${names} 有${failedSteps.size || pendingItems().length?'失败或未确认的步骤':'未完整显示的结果'}，详情见工具记录。`;
-        const claims=/已(?:经)?(?:全部|成功)?(?:完成|写入|保存|修改|执行|提交|发送|删除|通过)|全部通过|\b(?:done|successfully|completed)\b/i;
+        const claims=/已(?:经)?(?:全部|成功)?(?:完成|写入|保存|生成|绘制|修改|执行|提交|发送|删除|通过)|(?:生成|绘制|保存|导出|执行)成功|全部通过|\b(?:done|successfully|completed)\b/i;
         const kept=result.text.split('\n').filter(line=>(!failedSteps.size && !pendingItems().length) || !claims.test(line) || /失败|未能|无法|未完成|未确认|未通过|部分|跳过|未执行|failed|could not/i.test(line));
         result.text=[kept.join('\n').trim(),warning].filter(Boolean).join('\n\n');
         const confirmed=[...verified].map(([i,name])=>`${i}. ${checklist[i-1]}（${name}）`);
@@ -696,6 +745,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       let outputText = "";
       let isError = false;
       let partial=false;
+      let unchecked=false,verifiedFormats:string[]=[];
       let executed = false;
       const builtin = builtins.find((t) => t.name === call.name);
       const binding = mcpBindings.find((b) => b.def.name === call.name);
@@ -706,8 +756,14 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         if(typeof args.taskItem==='number' && Number.isSafeInteger(args.taskItem) && args.taskItem>0 && args.taskItem<=checklist.length)item=args.taskItem;
         delete args.taskItems;delete args.taskItem;
       }
+      if(call.name==='run_command' && typeof args.command==='string' && args.outputs===undefined){
+        const cmd=args.command;
+        const script=cmd.match(/^\s*(?:python(?:3(?:\.\d+)?)?|node)\s+['"]?([\w.\/-]+\.(?:py|[cm]?js))['"]?\s*$/i)?.[1];
+        const outputs=script?scripts.get(script):inferredOutputs(cmd);
+        if(outputs?.length)args.outputs=outputs;
+      }
       opts.onToolStart(callId, call.name, args);
-      const fingerprint = compressKey(JSON.stringify([call.name, invalid ? call.argsText : Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]));
+      const fingerprint = compressKey(JSON.stringify([call.name, invalid ? call.argsText : Object.entries(args).filter(([k])=>call.name!=='run_command'||!['outputs','timeoutSeconds'].includes(k)).sort(([a],[b])=>a.localeCompare(b))]));
       const version=call.name==='run_command'?'command':call.name==='grep'?'grep':remember(call.name,args);
       const latestRequest=messages.findLast(m=>m.role==='user')?.content;
       const intent=steered ? (Array.isArray(latestRequest)?latestRequest[0]?.text:latestRequest) : opts.ctx.originalRequest||opts.prompt;
@@ -715,7 +771,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       const duplicate=!exception && successful.get(fingerprint)===version && !['skill_load','memory_search'].includes(call.name);
       const blocked = !exception && (repeated.get(fingerprint) || 0) >= 2;
       try {
-        if (unknownMcp.has(fingerprint)) throw new Error('前次 MCP 调用效果未确认，已禁止重复提交，请先只读核对');
+        if (unknownMcp.has(fingerprint)||uncertainCommands.has(fingerprint)) throw new Error('前次调用效果未确认，已禁止重复提交，请先只读核对');
         if (duplicate) {
           policy?.duplicate();
           const text='相同操作已成功，已跳过。请使用前次结果，已满足要求就立即答复。';
@@ -749,7 +805,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
               [...request.matchAll(/(?=([\u4e00-\u9fff]{2}|[a-z0-9]{3,}))/gi)].some(m=>proposed.includes(m[1])&&query.includes(m[1])))goal=proposed;
           }
           const learned=call.name==='web_search' && !steered?policy?.adaptive.search(sourceTurn++):undefined;
-          const feedback={order:learned?.order||[],record(e:import('./web-search.js').SearchTrace){
+          const feedback={order:learned?.order||[],weak:learned?.weak,record(e:import('./web-search.js').SearchTrace){
             learned?.record(e);
             if(e.status!=='hit')sourceIssues.add(e.source+({weak:'证据不足',limited:'限流',offline:'暂不可用',skipped:'冷却中'}[e.status]));
           }};
@@ -757,6 +813,20 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           outputText = r.text;
           isError = r.isError;
           partial=!!r.partial;
+          unchecked=!!r.unchecked;verifiedFormats=r.verified||[];
+          if(!isError && (call.name==='write_file'||call.name==='edit_file') && typeof args.path==='string' &&
+              (item || requiredFiles.has(resolve(opts.ctx.workspace,args.path))) && formatOf(args.path)!=='other'){
+            const audit=await BUILTIN_TOOLS.find(t=>t.name==='verify_artifact')!.exec(opts.ctx,{path:args.path});
+            outputText+='\n'+audit.text;unchecked=audit.isError;partial ||= unchecked;verifiedFormats=audit.verified||[];
+          }
+          if(call.name==='run_command'){
+            if(isError && /命令超时被终止|AbortError/.test(outputText))uncertainCommands.add(fingerprint);
+            else if(!steered && !opts.signal?.aborted && !/超时|timeout|ECONN/i.test(outputText) && (!isError || /\[退出码 /.test(outputText)))policy?.methods.observe(args,verifiedFormats,Date.now()-started);
+          }
+          if(!isError && call.name==='web_search' && series.length<2){
+            const samples=hourlySeries(outputText);
+            if(samples && !series.some(s=>s.every((n,i)=>n===samples[i])))series.push(samples);
+          }
           if (quick && !isError) {
             const ranked=rankResults(goal,outputText);
             subgoal=goal!==request && !!ranked;
@@ -796,13 +866,43 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       }
       if (!blocked) {
         const target = call.name === 'run_command' ? args.command : args.path ?? args.id;
-        const identity=(item?`item${item}/`:'')+(call.name==='web_search'?'web_search':call.name+':'+(binding?fingerprint:typeof target==='string'?compressKey(target):fingerprint));
-        if (isError || unknownMcp.has(fingerprint)) failedSteps.add(identity); else failedSteps.delete(identity);
+        const identity=(item?`item${item}/`:'')+(call.name==='web_search'?'web_search':call.name+':'+(binding?fingerprint:typeof target==='string'?compressKey(target):fingerprint))+
+          (call.name==='run_command' && Array.isArray(args.outputs)?'/'+compressKey(JSON.stringify(args.outputs)): '');
+        if (isError || unchecked || unknownMcp.has(fingerprint)) failedSteps.add(identity); else failedSteps.delete(identity);
         if (isError || partial || (!readTarget && outputText.length>32000)) state.uncertain.set(identity,call.name);
         else state.uncertain.delete(identity);
-        policy?.observe(call.name,isError,outputText,typeof target==='string'?compressKey(target):fingerprint,Date.now()-started,identity);
+        policy?.observe(call.name,isError||unchecked,outputText,typeof target==='string'?compressKey(target):fingerprint,Date.now()-started,identity,iteration);
+        if(verifiedFormats.length)receipts.add(`通过结构检查 ${verifiedFormats.join('、')}`);
+        if(call.name==='run_command' && Array.isArray(args.outputs) && args.outputs.length){
+          for(const path of args.outputs)if(typeof path==='string'){
+            const abs=resolve(opts.ctx.workspace,path);
+            if(!isError && !unchecked && verifiedFormats.length===args.outputs.length)deliveredFiles.add(abs);
+            else deliveredFiles.delete(abs);
+          }
+          const targetKey=JSON.stringify([item,...args.outputs.map(String).sort()]);
+          if(unchecked || (isError && /\[退出码 /.test(outputText) && !uncertainCommands.has(fingerprint)))outputGaps.set(identity,targetKey);
+          else if(!state.uncertain.has(identity) && verifiedFormats.length===args.outputs.length){
+            for(const [key,previous] of outputGaps)if(previous===targetKey){
+              outputGaps.delete(key);failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key,call.name);
+              if(item){gaps.delete(key);recovered.add(item);}
+            }
+          }
+        }
+        const fault=(isError||unchecked) && faultKey(call.name,outputText,args.command);
+        const occurrences=fault?(faults.get(fault)||0)+1:0;
+        if(fault)faults.set(fault,occurrences);
+        if(occurrences>=2 && !exception){
+          policy?.duplicate();
+          outputText=`[同类故障 ${occurrences} 次] 暂停当前做法。核对实际接口和依赖，改用不同方法，保留已验证部分。\n${outputText}`;
+        }
         const saved=call.name==='write_file'||call.name==='edit_file';
-        if(saved && !state.uncertain.has(identity))receipts.add(`已回读校验 ${args.path}`);
+        if(saved && state.uncertain.has(identity))deliveredFiles.delete(resolve(opts.ctx.workspace,String(args.path)));
+        if(saved && !state.uncertain.has(identity)){
+          deliveredFiles.add(resolve(opts.ctx.workspace,String(args.path)));
+          receipts.add(`已回读校验 ${args.path}`);
+          if(typeof args.content==='string')scripts.set(String(args.path),inferredOutputs(args.content));
+          else scripts.delete(String(args.path));
+        }
         if(item){
           if(!state.uncertain.has(identity) && outputText.trim() && outputText!=='[命令完成，无输出]'){
             verified.set(item,call.name);
@@ -810,7 +910,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
               if(gap.item!==item || gap.round>=iteration)continue;
               // An unrelated success cannot settle an uncertain command or remote mutation.
               if(key!==identity && !(saved && gap.path===args.path && ['edit_file','write_file'].includes(gap.tool)))continue;
-              gaps.delete(key);failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key);recovered.add(item);
+              gaps.delete(key);failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key,saved||verifiedFormats.length?call.name:undefined);recovered.add(item);
             }
           }else{
             gaps.set(identity,{item,tool:call.name,path:args.path,round:iteration});
@@ -818,7 +918,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           }
         }
         recordDelivery();
-        if (!isError) {
+        if (!isError && !unchecked) {
           if (readOnly.has(call.name) || call.name==='run_command') {
             const keys=evidence(call.name,outputText).map(v=>compressKey(JSON.stringify([call.name,args.path,v])));
             const fresh=keys.some(k=>!seenEvidence.has(k));
@@ -833,7 +933,9 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
             for (const [key,value] of successful) if (value==='command' || value==='grep') successful.delete(key);
           }
           successful.set(fingerprint,call.name==='run_command'?'command':call.name==='grep'?'grep':remember(call.name,args));
-        } else if (!(quick && weakEvidence) && (exception || !repeated.has(fingerprint))) {
+        } else if(unchecked){
+          successful.set(fingerprint,call.name==='run_command'?'command':remember(call.name,args));isError=true;
+        } else if (!(quick && weakEvidence) && (exception || (occurrences<2 && !repeated.has(fingerprint)))) {
           const key=compressKey(JSON.stringify([call.name,outputText]));
           if (exception || !seenEvidence.has(key)) progress=true;
           seenEvidence.add(key);

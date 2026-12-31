@@ -1,5 +1,6 @@
 import type { AgenticContext } from './builtin-tools.js';
 import {adaptation,type Trace} from './adaptation.js';
+import {experience,profile} from './experience.js';
 import { join } from 'node:path';
 import { lstatSync,readFileSync,writeFileSync,renameSync,rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -33,9 +34,9 @@ function better(a:Metrics,b:Metrics) {
   if (a.calls*b.n!==b.calls*a.n) return a.calls*b.n<b.calls*a.n;
   return a.ms*b.n<b.ms*a.n*0.9 && a.cost*b.n<=b.cost*a.n;
 }
-export const category=(q:string)=>bulletinDate(q)?'节目单':quickLookup(q)?'快速查询':/测试|调试|运行|命令|执行|test\b|run\b/i.test(q)?'执行':/编辑|修改|写入|生成|保存|创建|edit\b|write\b/i.test(q)?'编辑':/搜索|联网|查询资料|检索|新闻|search\b/i.test(q)?'检索':simpleRead(q.trim())||/读取|查看|read\b/i.test(q)?'读取':'综合';
+export const category=(q:string)=>profile(q)||(bulletinDate(q)?'节目单':quickLookup(q)?'快速查询':/测试|调试|运行|命令|执行|test\b|run\b/i.test(q)?'执行':/编辑|修改|写入|生成|保存|创建|edit\b|write\b/i.test(q)?'编辑':/搜索|联网|查询资料|检索|新闻|search\b/i.test(q)?'检索':simpleRead(q.trim())||/读取|查看|read\b/i.test(q)?'读取':'综合');
 type End='完成'|'停滞'|'上限'|'未确认'|'异常'|'中止'|'追加'|'超时';
-const knownTools=new Set('cctv_bulletin read_file write_file edit_file list_dir grep run_command web_search memory_search memory_save memory_update skill_load skill_save skill_revise delegate'.split(' '));
+const knownTools=new Set('host_info verify_artifact cctv_bulletin read_file write_file edit_file list_dir grep run_command web_search memory_search memory_save memory_update skill_load skill_save skill_revise delegate'.split(' '));
 const correction=(q:string)=>/^(?:请)?(?:撤销上次优化|回退个人策略|上次改进有误|撤销个人优化|rollback policy)/i.test(q.trim());
 
 // A promoted rule can be reviewed as a source change. Only emit a patch for
@@ -56,6 +57,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
   const started=Date.now(), kind=category(request);
   const file=join(memoryRoot,'li-rsi.md');
   const marker='<!-- li-rsi:v1 -->';
+  let methods:ReturnType<typeof experience>;
   function report(){
     const st=lstatSync(file,{throwIfNoEntry:false});
     if (st && (!st.isFile() || st.nlink!==1 || st.size>64000 || !readFileSync(file,'utf8').startsWith(marker))) return;
@@ -67,7 +69,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         `基线 ${s.baseline.ok}/${s.baseline.n}，近期 ${s.recent.ok}/${s.recent.n}，连续失败 ${s.streak}。`,
         ...s.current.map(k=>`- ${rules[k]}`),`上个稳定版本的规则：${s.backup.join('、')||'默认'}`,'');
     }
-    lines.push('## 近期经验与失误','');
+    lines.push(...methods.report(),'','## 近期经验与失误','');
     for(const {kind:k} of db!.all<{kind:string}>('SELECT DISTINCT kind FROM li_task_metrics WHERE owner=?',userId)){
       const a=historyFor(k,read(k));
       for(const lesson of a.lessons)lines.push(`- ${k} · ${lesson}`);
@@ -91,10 +93,11 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     try {writeFileSync(tmp,lines.join('\n'),{flag:'wx',mode:0o600});renameSync(tmp,file);} finally {rmSync(tmp,{force:true});}
   }
   const allowed=new Set(knownTools);
-  if(ctx.userRole!=='superadmin')allowed.delete('run_command');
+  if(ctx.userRole!=='superadmin'){allowed.delete('run_command');allowed.delete('host_info');}
   const historyFor=(k:string,s:State)=>adaptation(db.all<{tools:string;outcome:string}>('SELECT tools,outcome FROM li_task_metrics WHERE owner=? AND kind=? AND id>? ORDER BY id DESC LIMIT 30',userId,k,s.after||0),allowed);
   const read=(k:string):State=>JSON.parse(db.get<{state:string}>('SELECT state FROM li_personal_policy WHERE owner=? AND kind=?',userId,k)?.state||'null') || fresh();
   try {
+    methods=experience(db,userId,kind,ctx.userRole==='superadmin',request);
     db.run('CREATE TABLE IF NOT EXISTS li_personal_policy(owner TEXT,kind TEXT,state TEXT NOT NULL,PRIMARY KEY(owner,kind))');
     db.run(`CREATE TABLE IF NOT EXISTS li_task_metrics(id INTEGER PRIMARY KEY,owner TEXT,kind TEXT,version INTEGER,at TEXT,
       outcome TEXT,rounds INTEGER,calls INTEGER,errors INTEGER,repeats INTEGER,first_ms INTEGER,ms INTEGER,tools TEXT)`);
@@ -109,7 +112,8 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     function correct(q:string){
       if (!correction(q)) return;
       try {
-        const target=['快速查询','节目单','检索','执行','编辑','读取','综合'].find(k=>q.includes(k)) || kind;
+        const target=['快速查询','节目单','检索','执行','编辑','读取','综合','制图','分析','环境'].find(k=>q.includes(k)) || kind;
+        methods.forget(target);
         const s=read(target);
         rollback(s,'用户明确撤回');
         s.after=db!.get<{id:number}>('SELECT max(id) AS id FROM li_task_metrics WHERE owner=?',userId)?.id||0;
@@ -125,18 +129,25 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     let errors=0,repeats=0,rounds=0,firstMs:number|null=null;
     const tools:Record<string,{n:number;ms:number}>=Object.create(null);
     const unresolved=new Set<string>();
+    const localFailures=new Map<string,Trace['steps'][number]>();
     return {
-      adaptive,
-      prompt:[active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',adaptive.lessons.length?'[个人复盘，仅供参考，不自动重放] '+adaptive.lessons.join('；'):''].filter(Boolean).join('\n'),correct,
+      adaptive,methods,
+      prompt:correction(request)?'':[methods.prompt,active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',adaptive.lessons.length?'[个人复盘，仅供参考，不自动重放] '+adaptive.lessons.join('；'):''].filter(Boolean).join('\n'),correct,
       alternate:kind==='快速查询' && active.includes('web_search'),
       stopEarlier:active.includes('repeat'),
       round(){rounds++;},
       first(){firstMs??=Date.now()-started;},
       duplicate(){repeats++;failed.add('repeat');},
-      resolveStep(identity:string){unresolved.delete(identity);},
-      observe(name:string,error:boolean,output:string,target='',ms=0,stepId?:string) {
+      resolveStep(identity:string,via?:string){
+        unresolved.delete(identity);
+        const step=localFailures.get(identity);
+        if(step && via && allowed.has(via))step.repairedBy=via;
+        localFailures.delete(identity);
+      },
+      observe(name:string,error:boolean,output:string,target='',ms=0,stepId?:string,batch=rounds) {
         const key=knownTools.has(name)?name:name.startsWith('mcp_')?'MCP':'未知';
-        adaptive.observe(key,error,ms,rounds,output);
+        const previous=adaptive.trace.steps.length;
+        adaptive.observe(key,error,ms,batch,output);
         const tool=tools[key]??={n:0,ms:0};tool.n++;tool.ms+=ms;
         calls++;cost+=output.length;
         const identity=stepId??(key==='web_search'?'web_search':name+target);
@@ -146,6 +157,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
           if (/参数|未知工具/.test(output)) failed.add('arguments');
           else if (Object.hasOwn(rules,key)) failed.add(key as Rule);
           unresolved.add(identity);
+          if(stepId && adaptive.trace.steps.length>previous && !localFailures.has(identity))localFailures.set(identity,adaptive.trace.steps[previous]);
         } else unresolved.delete(identity);
       },
       finish(stalled:boolean,reason:End=stalled?'停滞':'完成'){
@@ -161,6 +173,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
             db.run('INSERT INTO li_task_metrics(owner,kind,version,at,outcome,rounds,calls,errors,repeats,first_ms,ms,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
               userId,kind,initial.version,new Date().toISOString(),reason,rounds,calls,errors,repeats,firstMs,elapsed,JSON.stringify({...tools,_trace:adaptive.trace}));
             db.run('DELETE FROM li_task_metrics WHERE owner=? AND id <= (SELECT id FROM li_task_metrics WHERE owner=? ORDER BY id DESC LIMIT 1 OFFSET 100)',userId,userId);
+            methods.commit(reason==='完成',calls,errors,elapsed,!!adaptive.trace.partial,!correction(request) && !['中止','追加','超时','异常'].includes(reason) && initial.after===read(kind).after);
             if (!calls || correction(request) || ['中止','追加','超时','异常'].includes(reason) || (ignore && reason!=='上限' && reason!=='停滞')) return;
             const s=read(kind);
             if (initial.version!==s.version) return;
