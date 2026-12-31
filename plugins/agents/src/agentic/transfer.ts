@@ -1,7 +1,6 @@
 import type {Trace} from './adaptation.js';
 import {device} from './experience.js';
-import {formatOf} from './artifacts.js';
-import {requestedOutputs} from './result-checks.js';
+import {outputGoal} from './delivery.js';
 
 // Learn transitions between observed states, independent of the wording or application.
 // No historical arguments, filenames, source text or commands are used for planning.
@@ -15,8 +14,7 @@ const empty=():Stats=>({n:0,done:0,proof:0,losses:0,calls:0,rounds:0,ms:0});
 export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,request:string,trace:Trace){
   const valid=(action:string)=>action.split('+').every(t=>allowed.has(t)&&!excluded.has(t));
   const scores=new Map<string,Map<string,Stats>>();
-  const formats=[...new Set(requestedOutputs(request).map(formatOf))].sort();
-  const goal=formats.length&&!formats.includes('other')?formats.join('+'):'';
+  const goal=outputGoal(request);
   const events:Event[]=[];
   trace.transfer={device,events};
   let state=goal?'start/'+goal:'',offered='',offset=0;
@@ -57,12 +55,13 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
   }
   return {
     start:suggest,
+    prepared(){offset=trace.steps.length;},
     batch(pending:boolean,progress:boolean,proof:boolean){
       const steps=trace.steps.slice(offset);offset=trace.steps.length;
       const action=steps.map(s=>s.tool).sort().join('+');
       if(!steps.length||steps.length>4||!valid(action)){state='';offered='';return '';}
       const failed=steps.some(s=>s.failed)||!progress;
-      if(state && events.length<24)events.push({state,action,failed,verified:proof&&!failed,offered:offered||undefined});
+      if((state||proof) && events.length<24)events.push({state:state||'local/'+kind,action,failed,verified:proof&&!failed,offered:offered||undefined});
       const failure=steps.find(s=>s.failed);
       const context=goal||'any';
       state=failure ? (steps.length===1 && failure.cause && failure.cause!=='权限'?`fault/${context}/${action}/${failure.cause}`:'')

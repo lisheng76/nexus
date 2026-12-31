@@ -31,7 +31,7 @@ export function placeLookup(q:string) {
   const query=nearby?q.trim():name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
   // Leave qualifiers such as exact dates, budgets, accessibility and multiple goals to the model.
   if (/\d{2,}|周末|下周|未来|小时|预算|以内|以下|以上|无障碍|儿童|老人|免费|营业|开放时间|评分|亲子|自驾|高铁|宠物|停车|适合|酒店.*餐厅|景点.*美食|行程.*酒店|并|以及|同时/.test(q)) return;
-  const retry=topic+({ticket:'景区门票 成人票 票价',hotel:'住宿推荐 位置 交通',food:'美食推荐 特色菜 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:'天气预报 气温'}[name]);
+  const retry=topic+' '+({ticket:'门票 成人票 元',hotel:'酒店 地址 交通',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温'}[name]);
   return {name,query,retry,match(text:string){
     const clean=text.replace(/^URL:.*$/gm,'');
     // City and landmark can occur in separate fields of the same listing, in either order.
@@ -45,6 +45,8 @@ export function placeLookup(q:string) {
     if (duration && !clean.includes(duration) && !clean.includes(duration.replace('日','天'))) return false;
     if (/多少钱|几元|价格|房价|人均/.test(q) && !/\d+\s*元|[¥￥]\s*\d+|免费/.test(clean)) return false;
     const body=clean.replace(/^Title:.*$/m,'').replace(/^(?:Published|Author):.*$/gm,'').trim();
+    if(name==='ticket' && !/优惠|半票|套票|学生/.test(q) && /优惠|优待|半票|套票|学生/.test(body) && !/(?:成人票|全票|普通票|标准票|景区门票)\s*(?:[:：]|价格)?\s*(?:[¥￥]|\d+\s*元|免费)/.test(body))return false;
+    if(nearby && !/(?:地\s*址|位置|步行|距离|附近|周边|[路街巷]口|\d+号|\d+\s*(?:公里|米)|[东西南北]广场)/.test(body))return false;
     if (!body || (name==='food' && /一网打尽|了解当地饭店排名/.test(body) && !/推荐菜[:：]/.test(body))) return false;
     if (nearby && name==='food') {
       if (/酒店|宾馆|民宿|客栈/.test(business) && !subject.test(business)) return false;
@@ -57,6 +59,19 @@ export function placeLookup(q:string) {
 export function simpleRead(text:string) {
   if (/^(?:请)?(?:列出|查看|列一下|显示)(?:当前|根)?(?:工作区|目录)(?:下|中|里|的|所有|全部|文件|列表|目录)*[。？?]?$/.test(text)) return 'list_dir';
   if (/^(?:请)?(?:读取|查看|显示|读一下)\s*(?:文件\s*)?[\w./-]+\.[a-z0-9]+(?:的内容)?[。？?]?$/i.test(text)) return 'read_file';
+}
+
+// Titles, metadata, navigation and repetitions of the question are not independent evidence.
+export function hasFacts(item:string,query=''){
+  const body=item.replace(/^(?:Title|URL|Published|Author|搜索来源)[:：].*$/gim,'').replace(/^Highlights:\s*/gim,'').trim();
+  const normalize=(s:string)=>s.toLowerCase().replace(/https?:\/\/\S+|[\s\p{P}\p{S}]/gu,'');
+  const compact=normalize(body);
+  if(!compact||/^(?:暂无(?:信息|数据|内容|其他数据)?|没有找到相关结果|暂无搜索结果|无匹配结果|请登录|加载中|点击查看详情|查看详情|请稍后再试|accessdenied|noresults|notfound|signinto|enablejavascript|captcha|n\/a$)/i.test(compact))return false;
+  if(query && normalize(query).includes(compact))return false;
+  const title=normalize(item.match(/^Title: (.+)$/m)?.[1]||'');
+  if(compact===title || /^(?:首页|下一页|更多|登录|注册|查看更多|详情|点击进入|返回顶部|导航|菜单|加载更多|readmore|learnmore|nextpage)+$/i.test(compact))return false;
+  if(!normalize(body.replace(/20\d{2}[-年/.]\d{1,2}[-月/.]\d{1,2}日?/g,'')))return false;
+  return compact.length>=4 || /\d\s*(?:元|℃|°|%|米|人|年)|[¥￥]\s*\d|免门票/.test(body);
 }
 
 // A dated query needs dated evidence. Avoid matching a year buried in a URL or page footer.
@@ -80,7 +95,7 @@ export function rankResults(request:string,output:string,now=Date.now(),review=f
     const dated=explicit?.slice(1).map(s=>s.padStart(2,'0')).join('') || relative || (/刚刚|今天|今日/.test(text)?bulletinDate('今天新闻联播',now):/昨天|昨日/.test(text)?bulletinDate('昨天新闻联播',now):undefined);
     const timely=(!episode || title.includes('新闻联播')) && (!day || (day===dated && (!short || day.endsWith(short[1].padStart(2,'0')+short[2].padStart(2,'0')))));
     const score=terms.size?[...terms].filter(t=>text.includes(t)).length/terms.size:1;
-    return {item,score:review?Number(score>0):place?Number(place.match(item)):score,timely};
+    return {item,score:review?Number(score>0):place?Number(place.match(item)):score,timely:timely&&hasFacts(item,request)};
   }).filter(r=>r.timely && r.score>=0.65 && /^URL: https?:\/\//m.test(r.item)).sort((a,b)=>b.score-a.score);
   return ranked.length ? [source,...ranked.slice(0,4).map(r=>r.item.trim())].join('\n') : '';
 }
@@ -111,7 +126,7 @@ export class SearchReview {
     for(const p of picks.slice(0,8)){
       if(!Number.isInteger(p?.id) || typeof p.quote!=='string')continue;
       const row=rows[p.id-1],quote=p.quote.trim();
-      if(!row || quote.length<5 || quote.length>400 || !row[1].body.includes(quote))continue;
+      if(!row || quote.length<5 || quote.length>400 || !row[1].body.includes(quote) || !hasFacts(quote,this.request))continue;
       const literal=(s:string)=>s.replace(/[\r\n]+/g,' ').replace(/[\\`*_\[\]<>!]/g,'\\$&');
       selected.set(row[0],`- [${literal(row[1].title)}](<${row[0]}>)\n  ${literal(quote)}`);
     }

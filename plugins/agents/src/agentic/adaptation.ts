@@ -1,10 +1,12 @@
 import type {SearchTrace} from './web-search.js';
 import {classify} from './tool-memory.js';
+import {device} from './experience.js';
 
 // Records contain only tool identifiers normalized by personalPolicy and numeric outcomes.
 type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string;repairedBy?:string};
 type Attempt=SearchTrace & {turn:number};
-export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];partial?:boolean;modelFirst?:boolean;delivery?:{total:number;verified:number;recovered:number};transfer?:import('./transfer.js').Transfer};
+type QueryShape='original'|'compact';
+export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];partial?:boolean;modelFirst?:boolean;queries?:{family:string;turn:number;shape:QueryShape}[];delivery?:{total:number;verified:number;recovered:number};transfer?:import('./transfer.js').Transfer};
 type Sample={outcome:string;tools:string};
 type Score={n:number;ok:number;ms:number;streak:number;calls:number};
 function sample(table:Map<string,Score>,key:string,ok:boolean,ms:number,calls=1){
@@ -21,6 +23,7 @@ function best(table:Map<string,Score>){
 export function adaptation(rows:Sample[],allowed:Set<string>){
   const sources=new Map<string,Score>(),recovery=new Map<string,Map<string,Score>>();
   const modes=new Map<string,Score>();
+  const queries=new Map<string,Map<string,Score>>();
   const paths=new Map<string,Map<string,Score>>();
   const pitfalls=new Map<string,number>();
   const repairs=new Map<string,Map<string,Score>>();
@@ -55,6 +58,12 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
       sample(sources,source,done && events.some(e=>e.status==='hit'),events.reduce((sum,e)=>sum+e.ms,0));
     }
     const actual=trace.sources.filter(e=>e.status==='hit'||e.status==='weak');
+    if(trace.transfer?.device===device)for(const {family,turn,shape} of trace.queries||[]){
+      const attempts=actual.filter(e=>e.turn===turn);
+      if(!attempts.length)continue;
+      if(!queries.has(family))queries.set(family,new Map());
+      sample(queries.get(family)!,shape,done&&attempts.some(e=>e.status==='hit'),attempts.reduce((sum,e)=>sum+e.ms,0),attempts.length);
+    }
     if(actual.length){
       const hit=actual.find(e=>e.status==='hit');
       sample(modes,trace.modelFirst?'model':'default',done && !!hit,actual.reduce((s,e)=>s+e.ms,0),actual.length);
@@ -103,6 +112,12 @@ export function adaptation(rows:Sample[],allowed:Set<string>){
   if(earlyReview)lessons.unshift(`近期 ${recent.length} 次多项交付中 ${recent.filter(ok=>!ok).length} 次有缺项。优先检查缺项，避免反复处理已有结果。`);
   return {
     trace,order,preferModel,lessons,earlyReview,
+    compactFirst(family:string){
+      const scores=queries.get(family),compact=scores?.get('compact'),original=scores?.get('original');
+      if(!compact||!original||compact.streak>=2||!compact.ok)return false;
+      return compact.n<3 ? !compact.streak&&original.streak>0 : best(scores!)[0]==='compact';
+    },
+    recordQuery(family:string,turn:number,shape:QueryShape){(trace.queries??=[]).push({family,turn,shape});},
     continuation(){
       if(!trace.steps.length || trace.steps.some(s=>s.failed))return '';
       const rounds=[...new Set(trace.steps.map(s=>s.round))];

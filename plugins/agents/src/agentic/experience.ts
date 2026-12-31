@@ -15,7 +15,7 @@ export function profile(q:string){
   return '';
 }
 function launcher(command:string){
-  const first=command.trim().match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/);
+  const first=command.trim().replace(/^cd\s+(?:\/d\s+)?(?:"[^"\r\n]+"|[^&|;\r\n]+)\s*&&\s*/i,'').match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/);
   const exe=(first?.[1]||first?.[2]||first?.[3]||'').split(/[\\/]/).pop()!.replace(/\.(?:exe|cmd|bat)$/i,'').replace(/^python3(?:\.\d+)?$/i,'python');
   return launchers.find(t=>t.toLowerCase()===exe.toLowerCase());
 }
@@ -36,11 +36,12 @@ export function experience(db:DB,owner:string,kind:string,admin:boolean,request:
   if(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"))db.run(`CREATE TRIGGER IF NOT EXISTS li_experience_delete AFTER DELETE ON users BEGIN DELETE FROM li_methods WHERE owner=OLD.id;DELETE FROM li_daily WHERE owner=OLD.id; END`);
   const recent=Date.now()-30*86400000;
   const rows=admin?db.all<Recipe>(`SELECT method,success,attempts,streak,cost FROM li_methods WHERE owner=? AND device=? AND kind=? AND updated>? AND success>0 AND streak<2 ORDER BY success*1.0/attempts DESC,success DESC,cost*1.0/attempts`,owner,device,kind,recent).filter(r=>valid(r.method)):[];
-  const required=launchers.filter(t=>request.toLowerCase().includes(t.toLowerCase()));
+  const words=request.toLowerCase().match(/[a-z][a-z0-9_-]*/g)||[];
+  const required=launchers.filter(t=>words.some(w=>w===t.toLowerCase()));
   const requested=formats.filter(t=>new RegExp(`\\b${t}\\b`,'i').test(request));
   const selected=rows.find(r=>{
     const [runtime,,format]=r.method.split('/');
-    return (kind==='制图'||required.length||requested.length) && (!required.length||required.some(t=>t===runtime)) && (!requested.length||requested.includes(format));
+    return (required.length||requested.length||kind==='制图'&&!words.length) && (!required.length||required.some(t=>t===runtime)) && (!requested.length||requested.includes(format));
   });
   const votes=new Map<string,{ok:boolean;ms:number}>();
   return {

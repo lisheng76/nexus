@@ -168,9 +168,11 @@ export function requestedSkill(ctx:AgenticContext,request:string){
       if(/技能|回退|撤销|不要|不用|别|忽略|不需要|不必|禁止|无需|without|do not|don't/i.test(request))return;
       const text=request.toLowerCase();
       const hits=suggestSkills(ctx.db,request,row=>{
-        if(row.scope!=='user'||row.owner_user_id!==ctx.userId||row.archived||!(row.passed>=3)||row.failed>0||!(row.last_used>=Date.now()-30*86400000))return false;
+        if(row.scope!=='user'||row.owner_user_id!==ctx.userId||row.archived)return false;
         const tags:unknown=JSON.parse(row.tags_json||'[]');
         const matches=(v:string)=>v.length>=3 && (/^[a-z0-9_]+$/.test(v)?tokens(text).has(v):text.includes(v));
+        if(ctx.userRole==='superadmin' && matches(row.name.trim().toLowerCase()) && Array.isArray(tags) && tags.some(t=>typeof t==='string'&&t.startsWith('driver:')))return true;
+        if(!(row.passed>=3)||row.failed>0||!(row.last_used>=Date.now()-30*86400000))return false;
         return matches(row.name.trim().toLowerCase())||(Array.isArray(tags)&&new Set(tags.filter(t=>typeof t==='string').map(t=>t.trim().toLowerCase()).filter(matches)).size>=2);
       },2);
       if(hits.length!==1)return;

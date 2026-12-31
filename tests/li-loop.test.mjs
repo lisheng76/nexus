@@ -33,6 +33,41 @@ test('host snapshots avoid model calls, remain private and leave complex request
   assert.equal(beijingDay(Date.parse('2026-12-30T16:00:01Z')),'2026-12-31');
 });
 
+test('only a verified file-only request can skip the summary round',async t=>{
+  let calls=0;
+  const {run}=await fixture(t,()=>++calls===1?message('',tool('write_file',{path:'data.json',content:'{"a":1}',finalOutput:true})):message('解释结果'));
+  const r=await run({prompt:'生成 JSON 文件'});assert.equal(calls,1);assert.match(r.text,/data.json/);
+  calls=0;assert.equal((await run({prompt:'生成 data.json 并解释结果'})).text,'解释结果');assert.equal(calls,2);
+});
+
+test('independent verification binds only to files changed by this operation',async t=>{
+  const {delivery}=await import('../plugins/agents/src/agentic/delivery.ts');
+  const {workspace}=await fixture(t,()=>assert.fail());const plan=delivery(workspace,'生成 JSON 文件');
+  await writeFile(join(workspace,'old.json'),'{}');
+  await plan.execute('run_command',{command:'build'},false,async()=>{
+    for(const file of ['a.json','b.json'])await writeFile(join(workspace,file),'{}');
+    return {text:'ok',isError:false};
+  },()=>assert.fail());
+  assert.equal(plan.confirm('old.json',false),false);
+  await writeFile(join(workspace,'a.json'),'[1]');assert.equal(plan.confirm('a.json',false),false);
+  assert.equal(plan.pending().length,1);assert.ok(plan.confirm('b.json',false));assert.deepEqual(plan.pending(),[]);
+});
+
+test('different probes and script changes do not reset the budget for verified progress',async()=>{
+  const {reviewBudget}=await import('../plugins/agents/src/agentic/delivery.ts');const b=reviewBudget();
+  for(let n=0;n<2;n++){assert.equal(b(false,true),'');assert.equal(b(false,false),'');}
+  assert.match(b(false,true),/暂停试错/);b(false,true);assert.match(b(false,true),/最小实现/);
+  b(true,false);assert.equal(b(false,true),'');
+});
+
+test('a stale image or successful probe alone cannot fulfil an unnamed image request',async t=>{
+  let n=0;
+  const {run,workspace}=await fixture(t,()=>++n===1?message('',tool('run_command',{command:'node -v'})):message('全部完成'));
+  await writeFile(join(workspace,'old.png'),'old');
+  const r=await run({ctx:{workspace,userRole:'superadmin'},prompt:'绘制形状，保存为图片文件'});
+  assert.match(r.text,/本轮新生成/);assert.doesNotMatch(r.text,/全部完成/);
+});
+
 test('same failure in different commands triggers replanning without suppressing a new approach',async t=>{
   let n=0;
   const {run,events,workspace}=await fixture(t,({messages})=>{
@@ -145,6 +180,13 @@ test('place lookup retries weak evidence with a new query before summarizing, ne
   assert.match((await run({prompt})).text,/成人票30元[\s\S]*example.org\/ticket/);assert.notEqual(queries[0],queries[1]);
   assert.deepEqual(events.map(e=>e[3]),[true,false]);valid=false;
   assert.match((await run({prompt})).text,/未能核实/);assert.equal(answers,1);assert.equal(queries.length,4);
+});
+
+test('a mismatched citation gets one synthesis repair without repeating searches or leaking the draft',async t=>{
+  let n=0,shown='';const {run,events}=await fixture(t,()=>message(++n===1?'链接 https://wrong.example/':'成人票30元'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({text:'搜索来源：测试\nTitle: 某某公园门票\nURL: https://example.org/ticket\n成人票 ¥ 30',isError:false}));
+  const r=await run({prompt:'某某公园门票多少钱',onTextDelta:d=>shown+=d});
+  assert.equal(r.text,shown);assert.match(shown,/成人票30元[\s\S]*example.org/);assert.doesNotMatch(shown,/wrong/);assert.equal(events.length,1);
 });
 
 test('unsubstantiated ticket prices are replaced with retrieved evidence',async t=>{

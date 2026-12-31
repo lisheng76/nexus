@@ -68,6 +68,29 @@ test('actual verified output guides the first model request on a different task 
   await run('新建文件 public.json');assert.ok(count>=3);
 });
 
+test('a type-only request learns from a changed artifact and keeps the required engine independent of the file',async t=>{
+  const {ctx,db}=fixture(t);
+  db.run('ALTER TABLE skills ADD COLUMN description TEXT DEFAULT \'\'');
+  db.run('ALTER TABLE skills ADD COLUMN tags_json TEXT DEFAULT \'[]\'');
+  db.run('UPDATE skills SET tags_json=?,content=?',JSON.stringify(['driver:node build.cjs']),'engine instructions');
+  const bytes='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  let n=0,correct=true,initial='';
+  t.mock.method(globalThis,'fetch',async(_,init)=>{
+    const {messages}=JSON.parse(init.body);n++;
+    if(n===1){initial=messages[0].content;assert.match(messages.at(-1).content,/engine instructions/);}
+    const script=correct?'build.cjs':'alternate.cjs';
+    const action=n===1?['write_file',{path:script,content:`require('fs').writeFileSync('out.png',Buffer.from('${bytes}','base64'))`}]:n===2?['run_command',{command:`node ${script}`,outputs:[]}]:null;
+    return Response.json({choices:[{message:action?{tool_calls:[{function:{name:action[0],arguments:JSON.stringify(action[1])}}]}:{content:'全部完成'}}]});
+  });
+  const run=async()=>{n=0;return runAgenticLoop({ctx,history:[],prompt:'sample 绘制对象，保存为图片文件',baseUrl:'https://example.invalid',model:'mock',apiKey:'',systemPrompt:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});};
+  assert.equal((await run()).text,'全部完成');
+  const first=JSON.parse(db.get('SELECT tools FROM li_task_metrics').tools)._trace;
+  assert.equal(first.delivery.verified,2);assert.ok(first.transfer.events.every(e=>e.verified));
+  correct=false;const next=await run();assert.match(initial,/个人步骤候选.*write_file/);
+  assert.match(next.text,/指定方法 sample/);assert.doesNotMatch(next.text,/全部完成/);
+  assert.equal(db.get('SELECT outcome FROM li_task_metrics ORDER BY id DESC').outcome,'未确认');
+});
+
 test('partial delivery teaches local verified recovery without promoting the whole task',t=>{
   const {ctx}=fixture(t);
   const p=personalPolicy(ctx,'修改文档');p.round();p.observe('edit_file',true,'未找到','private',1,'item1');

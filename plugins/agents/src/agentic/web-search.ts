@@ -1,5 +1,5 @@
 import { getMcpPool, mcpResultText } from "./mcp-client.js";
-import { rankResults } from './lookup.js';
+import { hasFacts,rankResults } from './lookup.js';
 
 type Source = { name: string; run: (query: string, count: number) => Promise<string> };
 class Throttled extends Error {
@@ -97,7 +97,9 @@ export function createSearch(sources: Source[], now = Date.now) {
       try {
         const text = await source.run(query, count);
         if (!text.trim()) { record('weak');failures.push(`${source.name} 未返回有效结果`); continue; }
-        const result=`搜索来源：${source.name}\n${text.slice(0, 24000)}`;
+        const usable=!goal && /^Title:/m.test(text)?text.split(/\n(?=Title: )/).filter(item=>/^URL: https?:\/\//m.test(item)&&hasFacts(item,query)).join('\n'):text;
+        if(!usable){record('weak');failures.push(`${source.name} 没有可用正文`);continue;}
+        const result=`搜索来源：${source.name}\n${usable.slice(0, 24000)}`;
         if (goal) {
           const useful=rankResults(goal,result,now());
           if (!useful) {
@@ -114,7 +116,7 @@ export function createSearch(sources: Source[], now = Date.now) {
         // A result page about only the first word is common for multi-term queries.
         const tokens=query.replace(/site:\S+/gi,'').match(/[\u4e00-\u9fff]{2,}|[a-zA-Z]{3,}/g) || [];
         const terms=tokens.flatMap(t=>/^[\u4e00-\u9fff]{4,}$/.test(t)?[t.slice(0,2),t.slice(-2)]:[t]);
-        const body=text.replace(/^URL:.*$/gm,'').toLowerCase();
+        const body=usable.replace(/^URL:.*$/gm,'').toLowerCase();
         if (terms.length>1 && /^Title:/m.test(text) && terms.filter(t=>body.includes(t.toLowerCase())).length<Math.min(2,terms.length)) {
           record('weak');failures.push(`${source.name} 仅匹配部分关键词`);continue;
         }

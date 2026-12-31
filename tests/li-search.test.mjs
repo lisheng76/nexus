@@ -8,6 +8,14 @@ import { quickLookup,placeLookup,rankResults } from '../plugins/agents/src/agent
 const bing = '<li class="b_algo"><h2><a href="https://example.org/a?a=1&amp;b=2"><strong>中文</strong>示例</a></h2><p>结果&#183;摘要</p></li>';
 const so = '<h3 class="res-title"><a href="https://www.so.com/link" data-mdurl="https://example.org/b">备用</a></h3><div class="res-comm-con"><p></p><span data-result-summary>正确摘要</span></div>';
 
+test('metadata, navigation and repeated questions cannot settle either search path',async()=>{
+  const goal='搜索航天新闻';
+  const page=body=>`Title: 航天新闻\nURL: https://example.org/news\nPublished: 2026-12-30\n${body}`;
+  for(const body of ['','航天新闻','搜索航天新闻','暂无数据','首页 登录 下一页','2026-12-30','点击查看详情'])assert.equal(rankResults(goal,'source\n'+page(body)),'');
+  const search=createSearch([{name:'Exa',run:async()=>page('暂无数据')},{name:'B',run:async()=>page('航天飞船成功返回')}]);
+  for(const target of ['',goal])assert.match(await search('航天',3,'u',false,target),/飞船成功返回/);
+});
+
 test('parse real destinations, deduplicate and reject non-web links', () => {
   const text = parseResults(bing.repeat(2) + bing.replace('https://','javascript:'), 5, true);
   assert.equal(text, 'Title: 中文示例\nURL: https://example.org/a?a=1&b=2\n结果·摘要');
@@ -91,6 +99,16 @@ test('Exa stays first, unrelated hits trigger another source and weak results ne
   assert.deepEqual(calls,['Exa','A','Exa','B']);
   assert.match(await search('test',5,'a'),/购票指南/);
 });
+test('query strategy transfers only within a device and fact family and backs off on regression',async()=>{
+  const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');
+  const {device}=await import('../plugins/agents/src/agentic/experience.ts');
+  const run=(hit,host=device)=>({outcome:hit?'完成':'未确认',tools:JSON.stringify({_trace:{steps:[],transfer:{device:host,events:[]},
+    queries:[{family:'food',turn:0,shape:'original'},{family:'food',turn:1,shape:'compact'}],sources:[{turn:0,status:'weak',source:'Exa',ms:10},{turn:1,status:hit?'hit':'weak',source:'Exa',ms:10}]}})});
+  const prefer=(rows,family='food')=>adaptation(rows,new Set(['web_search'])).compactFirst(family);
+  assert.ok(prefer([run(true)]));assert.ok(!prefer([run(true,'other')]));assert.ok(!prefer([run(true)],'route'));
+  assert.ok(!prefer([run(false),run(false),run(true)]));
+});
+
 test('consistently weak fallback moves last and remains available when needed',async()=>{
   const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');
   const rows=Array.from({length:3},()=>({outcome:'未确认',tools:JSON.stringify({_trace:{steps:[],sources:[{source:'必应',status:'weak',turn:0,ms:5}]}})}));
