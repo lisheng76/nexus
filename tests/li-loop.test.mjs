@@ -419,6 +419,30 @@ test('unsubstantiated ticket prices are replaced with retrieved evidence',async 
   assert.doesNotMatch(r.text,/130元/);assert.match(r.text,/¥ 30/);
 });
 
+test('an unsupported link is stripped while the verified answer remains',async t=>{
+  const {run}=await fixture(t,()=>message('成人票30元，购票请看 https://wrong.example/ticket。\n开放时间：8:00-17:00。'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({text:'搜索来源：测试\nTitle: 鸭绿江断桥门票\nURL: https://example.org/ticket\n成人票 ¥ 30，开放时间 8:00-17:00',isError:false}));
+  const r=await run({prompt:'鸭绿江断桥门票多少钱'});
+  assert.match(r.text,/成人票30元/);assert.match(r.text,/开放时间：8:00-17:00/);assert.match(r.text,/example\.org\/ticket/);
+  assert.doesNotMatch(r.text,/wrong\.example/);assert.match(r.text,/已省略/);
+});
+
+test('normalized source links are accepted without a false citation warning',async t=>{
+  const {run}=await fixture(t,()=>message('成人票30元，详见 https://www.example.org/ticket/?utm_source=share。'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({text:'搜索来源：测试\nTitle: 鸭绿江断桥门票\nURL: https://example.org/ticket\n成人票 ¥ 30',isError:false}));
+  const r=await run({prompt:'鸭绿江断桥门票多少钱'});
+  assert.match(r.text,/www\.example\.org\/ticket\/\?utm_source=share/);
+  assert.doesNotMatch(r.text,/未能与检索记录对应/);assert.doesNotMatch(r.text,/已省略/);
+});
+
+test('only the line with an unsupported amount is removed from the answer',async t=>{
+  const {run}=await fixture(t,()=>message('成人票30元。\n儿童票130元。'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({text:'搜索来源：测试\nTitle: 鸭绿江断桥门票\nURL: https://example.org/ticket\n成人票 ¥ 30',isError:false}));
+  const r=await run({prompt:'鸭绿江断桥门票多少钱'});
+  assert.match(r.text,/成人票30元/);assert.doesNotMatch(r.text,/130元/);assert.match(r.text,/已省略/);
+  assert.match(r.text,/参考资料：https:\/\/example\.org\/ticket/);
+});
+
 test('weak search results reach the model for replanning even when Exa is rate limited',async t=>{
   let n=0;
   const {run,events}=await fixture(t,({tools,messages})=>{

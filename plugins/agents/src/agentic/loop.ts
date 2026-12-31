@@ -280,6 +280,17 @@ function literalText(raw:string) {
   return `${fence}text\n${raw}\n${fence}`;
 }
 
+function urlKey(raw:string){
+  try{
+    const u=new URL(raw.trim().replace(/[.,;:!?。，；：！？]+$/u,''));
+    return (u.hostname.toLowerCase().replace(/^(?:www|m)\./,'')+u.pathname.replace(/\/+$/,'')+(u.search?u.search:'' )).toLowerCase();
+  }catch{return raw.trim().toLowerCase().replace(/[.,;:!?。，；：！？]+$/u,'').replace(/\/+$/,'');}
+}
+function sameSource(link:string,sources:Set<string>){
+  if(sources.has(urlKey(link)))return true;
+  try{const u=new URL(link);const k=urlKey(link);for(const s of sources){if(k.startsWith(s+'?')||s.startsWith(k+'?'))return true;}}catch{}
+  return false;
+}
 function prices(text:string) {
   return [...text.matchAll(/[¥￥]\s*(\d+(?:\.\d+)?)|(?<![\d.])(\d+(?:\.\d+)?)\s*元(?!旦)/g)].map(m=>Number(m[1]??m[2]));
 }
@@ -740,32 +751,56 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         state.uncertain.set('web_search','web_search');result.text='这次搜索未能核实所需信息。';
       } else if (quick && (satisfied || supporting.length)) {
         if(supporting.length){subgoal=!satisfied;fallback=[...supporting,...(satisfied?[fallback]:[])].join('\n');supporting.length=0;}
-        const sources=new Set([...fallback.matchAll(/^URL:\s*(https?:\/\/\S+)/gm)].map(m=>m[1]));
-        const links=result.text.match(/https?:\/\/[^\s<>）。，；】)\]]+/g) || [];
+        const sourceUrls=[...new Set([...fallback.matchAll(/^URL:\s*(https?:\/\/\S+)/gm)].map(m=>m[1]))];
+        const sources=new Set(sourceUrls.map(urlKey));
+        const links=(result.text.match(/https?:\/\/[^\s<>）。，；】)\]]+/g) || []).map(link=>link.replace(/[.,;:!?。，；：！？]+$/u,''));
+        const unsupportedLinks=()=>links.filter(link=>!sameSource(link,sources));
         if(subgoal){
           state.uncertain.set('partial','web_search');
           if(policy)policy.adaptive.trace.partial=true;
           const limitation=place?.quality?'目前没有足够的同口径检测数据来判定哪家水质最好。':place?.bargain?'以下仅是检索到的报价，尚不能确认同票种、同日期的最低价。':'以下根据相关资料整理，原问题的全部细节尚未核实。';
           if(place?.quality||place?.bargain)result.text=result.text.split('\n').filter(line=>!/水质最[好佳]|排名第一|全网最低|最便宜|最低价/.test(line)||/无法|不能|未能|不足|难以|没有/.test(line)).join('\n');
           result.text=limitation+'\n\n'+result.text;
-          if(!links.length)result.text+='\n\n参考资料：'+[...sources].slice(0,3).join(' ');
+          if(!links.length)result.text+='\n\n参考资料：'+sourceUrls.slice(0,3).join(' ');
         }
-        if(!subgoal && (place||fresh) && !links.length && sources.size)result.text+='\n\n参考资料：'+[...sources].slice(0,3).join(' ');
+        if(!subgoal && (place||fresh) && !links.length && sourceUrls.length)result.text+='\n\n参考资料：'+sourceUrls.slice(0,3).join(' ');
         const amounts=prices(fallback);
         const routes=new Set(fallback.replace(/^(?:URL|Title):.*$/gm,'').match(/\d+路/g)??[]);
         const unsupportedRoute=place?.name==='bus'&&(!/\d+路/.test(result.text)||[...result.text.matchAll(/\d+路/g)].some(m=>!routes.has(m[0])));
         const excludedOnly=place?.excluded && !place.match(`Title: ${place.topic}特色小吃\n${result.text.replace(/https?:\/\/\S+/g,'')}`);
+        const badLinks=unsupportedLinks();
+        const badAmounts=place?prices(result.text).filter(n=>!amounts.includes(n)):[];
         if (place?.count && subgoal){
           result.text=`尚未逐条核实 ${place.count} 条名单。以下仅列检索到的原文片段。\n\n`+literalText(fallback.slice(0,2500));
-        }else if (excludedOnly || unsupportedRoute || links.some(link=>!sources.has(link)) || (place && prices(result.text).some(n=>!amounts.includes(n))) || (fresh&&!fresh.supported(result.text,fallback))) {
+        }else if (excludedOnly || unsupportedRoute || badLinks.length || badAmounts.length || (fresh&&!fresh.supported(result.text,fallback))) {
           if(!revised && satisfied && iteration<maxIterations){
             revised=true;finishOnly=true;result.text='';
             messages[0].content+=excludedOnly?'\n用户排除了指定菜品。只列出原文支持的其他菜品。':'\n引用复核不通过。仅根据最后通过核验的检索资料重新回答。给出原文支持的数值，省略无依据的金额及所有链接，系统会附上原始来源。';
             continue;
           }
-          result.text=(excludedOnly?'未确认答复符合排除条件。':fresh?'回复中的数值或链接未能与检索记录对应。':'回复中的链接或金额未能与检索记录对应。')+'以下是实际检索到的资料。\n\n'+literalText(fallback);
-          state.uncertain.set('citation','web_search');
-        }else if(revised&&!place&&!fresh&&!links.length&&sources.size)result.text+='\n\n参考资料：'+[...sources].slice(0,3).join(' ');
+          if(!excludedOnly && !unsupportedRoute && !(fresh&&!fresh.supported(result.text,fallback)) && (badLinks.length || badAmounts.length)){
+            // Keep the useful answer. Remove only unsupported links/amount lines instead of
+            // replacing the whole reply with raw snippets.
+            let cleaned=result.text;
+            for(const link of badLinks){
+              const escaped=link.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+              cleaned=cleaned.replace(new RegExp(`\\[([^\\]]+)\\]\\(<?${escaped}>?\\)`,'g'),'$1').split(link).join('');
+            }
+            if(place && badAmounts.length)cleaned=cleaned.split('\n').filter(line=>!prices(line).some(n=>!amounts.includes(n))).join('\n');
+            cleaned=cleaned.replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+            const substantive=cleaned.replace(/^参考资料：.*$/gm,'').trim();
+            if(substantive){
+              result.text=cleaned+'。\n\n部分链接或金额未能与检索记录对应，已省略。'+(sourceUrls.length?'\n\n参考资料：'+sourceUrls.slice(0,3).join(' '):'');
+              state.uncertain.set('citation','web_search');if(policy)policy.adaptive.trace.partial=true;
+            }else{
+              result.text='回复中的链接或金额未能与检索记录对应。以下是实际检索到的资料。\n\n'+literalText(fallback);
+              state.uncertain.set('citation','web_search');
+            }
+          }else{
+            result.text=(excludedOnly?'未确认答复符合排除条件。':fresh?'回复中的数值或链接未能与检索记录对应。':'回复中的链接或金额未能与检索记录对应。')+'以下是实际检索到的资料。\n\n'+literalText(fallback);
+            state.uncertain.set('citation','web_search');
+          }
+        }else if(revised&&!place&&!fresh&&!links.length&&sourceUrls.length)result.text+='\n\n参考资料：'+sourceUrls.slice(0,3).join(' ');
       } else if (state.uncertain.size) {
         const names=[...new Set(state.uncertain.values())].join('、');
         const warning=`${names} 有${failedSteps.size || pendingItems().length?'失败或未确认的步骤':'未完整显示的结果'}，详情见工具记录。`;
