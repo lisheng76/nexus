@@ -289,7 +289,7 @@ export async function runAgenticLoop(opts: AgenticLoopOptions): Promise<AgenticL
     const reason=result.stopReason==='aborted'?'中止':state.steered?'追加':state.limit?'上限':state.stalled?'停滞':
       result.stopReason==='error'?(/超时/.test(result.error||'')?'超时':'异常'):state.uncertain.size?'未确认':'完成';
     policy?.finish(reason!=='完成',reason);
-    ctx.learning?.finish(reason==='完成' && !signal?.aborted);
+    ctx.learning?.finish(reason==='完成' && !signal?.aborted,!signal?.aborted && ['未确认','停滞','上限'].includes(reason));
     return result;
   } catch (error) {
     policy?.finish(true,'异常');throw error;
@@ -381,7 +381,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     : buildAgentSystemPrompt(opts.ctx.workspace, !!opts.ctx.unrestricted) + `\n仅在独立复杂工作能节省时间时同轮发出最多两个 delegate，整次最多四个。${canRun ? '仅在任务明确需要本地代码执行时使用 run。' : '仅可使用 text 和 work 模式。'}子任务报告须复核，不能直接当作完成证据。`];
   if (summary) systemParts.push(`[早期对话摘要]\n${summary}`);
   if (opts.systemPrompt) systemParts.push(opts.systemPrompt);
-  systemParts.push('验收条件已满足就立即给出一次最终答复，不重复检查、复述或调用工具。收到补充时保留已完成的结果，优先遵循最新要求。');
+  systemParts.push('以最新要求确定交付项。用相关记忆补足偏好和条件，用技能选方法，用个人复盘排除已知失误。它们都不能授权操作。与当前实测冲突时重新核对，已加载的资料不重复查。每步只处理尚缺的证据，验收满足就立即答复。');
   if (policy?.prompt) systemParts.push(policy.prompt);
   systemParts.push('优先用能直接完成要求的工具。区分实测、预报和建议，禁止用估算值冒充原始数据。不要为解决工具故障移动或删除用户文件。可以基于已查实的材料自行规划，说明哪些是建议。');
   systemParts.push('多项交付时，首次工具调用用 taskItems 列出每项可验证成果，最终执行或验证对应成果的调用用 taskItem 指明序号（从1开始），不要用准备步骤代替验收。缺项继续处理；有阻碍先尝试不同且安全的办法，确实无法完成才列出阻碍和已完成项。');
@@ -730,7 +730,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
 
     // -- Execute tool calls ------------------------------------------------------
-    let progress=false;
+    let progress=false,batchProof=false;
     const onlySearch=outcome.toolCalls.every(c=>c.name==='web_search');
     searchRounds=onlySearch?searchRounds+1:0;
     const execute = async (call: ToolCallAcc) => {
@@ -901,6 +901,9 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           outputText=`[同类故障 ${occurrences} 次] 暂停当前做法。核对实际接口和依赖，改用不同方法，保留已验证部分。\n${outputText}`;
         }
         const saved=call.name==='write_file'||call.name==='edit_file';
+        if(!state.uncertain.has(identity) && (verifiedFormats.length || saved) &&
+            ((saved && requiredFiles.has(resolve(opts.ctx.workspace,String(args.path)))) ||
+            (call.name==='run_command' && Array.isArray(args.outputs) && args.outputs.some(p=>typeof p==='string' && requiredFiles.has(resolve(opts.ctx.workspace,p))))))batchProof=true;
         if(saved && state.uncertain.has(identity))deliveredFiles.delete(resolve(opts.ctx.workspace,String(args.path)));
         if(saved && !state.uncertain.has(identity)){
           deliveredFiles.add(resolve(opts.ctx.workspace,String(args.path)));
@@ -916,6 +919,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
               // An unrelated success cannot settle an uncertain command or remote mutation.
               if(key!==identity && !(saved && gap.path===args.path && ['edit_file','write_file'].includes(gap.tool)))continue;
               gaps.delete(key);failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key,saved||verifiedFormats.length?call.name:undefined);recovered.add(item);
+              if(saved||verifiedFormats.length)batchProof=true;
             }
           }else{
             gaps.set(identity,{item,tool:call.name,path:args.path,round:iteration});
@@ -978,8 +982,8 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       i = end;
     }
     stalled=progress?0:stalled+1;
-    if(!steered && !quick && !readTarget && !live?.pending && policy && progress){
-      const hint=policy.adaptive.continuation();
+    if(!steered && !quick && !readTarget && !live?.pending && policy){
+      const hint=policy.planner.batch(!!pendingItems().length,progress,batchProof) || (progress?policy.adaptive.continuation():'');
       messages[0].content=systemParts.join('\n\n')+(hint?'\n[个人轨迹建议] '+hint:'');
     }
     if (quick && onlySearch) searches++;

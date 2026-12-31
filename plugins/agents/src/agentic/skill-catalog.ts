@@ -24,7 +24,7 @@ function initialize(db:DB) {
   initialized.add(db);
 }
 
-function tokens(text:string) {
+export function tokens(text:string) {
   const result = new Set<string>();
   for (const word of text.toLowerCase().match(/[\p{Script=Han}]+|[a-z0-9]+/gu) || []) {
     if (/^[a-z0-9]/.test(word)) {
@@ -159,13 +159,26 @@ export function suggestSkills(db:DB, query:string, visible:(row:Entry)=>boolean,
   });
 }
 
-// Load at most one directly requested private skill. Grants and current revision
-// are checked again by skill_load. Never turn fuzzy matches into instructions.
+// Only prefetch a unique private skill. No fuzzy match can trigger a load on its own.
 export function requestedSkill(ctx:AgenticContext,request:string){
   if(ctx.shared || ctx.childMode || !ctx.memoryRoot || !ctx.userId || !ctx.db || /不用|不要|禁止|别用|删除|撤销|移除|停用|不使用/.test(request))return;
   const match=request.match(/^(?:请|帮我|请帮我)?(?:使用|用|调用|加载)\s*[「“《]?([^」”》\n，。]{1,80}?)[」”》]?\s*技能/);
-  if(!match)return;
   try{
+    if(!match){
+      if(/技能|回退|撤销|不要|不用|别|忽略|不需要|不必|禁止|无需|without|do not|don't/i.test(request))return;
+      const text=request.toLowerCase();
+      const hits=suggestSkills(ctx.db,request,row=>{
+        if(row.scope!=='user'||row.owner_user_id!==ctx.userId||row.archived||!(row.passed>=3)||row.failed>0||!(row.last_used>=Date.now()-30*86400000))return false;
+        const tags:unknown=JSON.parse(row.tags_json||'[]');
+        const matches=(v:string)=>v.length>=3 && (/^[a-z0-9_]+$/.test(v)?tokens(text).has(v):text.includes(v));
+        return matches(row.name.trim().toLowerCase())||(Array.isArray(tags)&&new Set(tags.filter(t=>typeof t==='string').map(t=>t.trim().toLowerCase()).filter(matches)).size>=2);
+      },2);
+      if(hits.length!==1)return;
+      const hit=hits[0];
+      const fresh=ctx.db.get<{id:string}>(`SELECT id FROM skills WHERE id=? AND updated_at=? AND enabled=1 AND scope='user' AND owner_user_id=?
+        AND NOT EXISTS(SELECT 1 FROM resource_grants WHERE resource_type='skill' AND resource_id=? AND granted=1 AND user_id<>?)`,hit.id,hit.updated_at,ctx.userId,hit.id,ctx.userId);
+      return fresh?.id;
+    }
     const rows=ctx.db.all<{id:string}>(`SELECT id FROM skills WHERE owner_user_id=? AND scope='user' AND enabled=1 AND (id=? OR name=? COLLATE NOCASE) LIMIT 2`,ctx.userId,match[1].trim(),match[1].trim());
     return rows.length===1?rows[0].id:undefined;
   }catch{return;}

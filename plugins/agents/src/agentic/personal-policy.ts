@@ -1,6 +1,7 @@
 import type { AgenticContext } from './builtin-tools.js';
 import {adaptation,type Trace} from './adaptation.js';
 import {experience,profile} from './experience.js';
+import {transfer} from './transfer.js';
 import { join } from 'node:path';
 import { lstatSync,readFileSync,writeFileSync,renameSync,rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -86,7 +87,8 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         (trace?.sources.length?' · '+trace.sources.map(e=>`${e.source} ${{hit:'命中',weak:'不足',limited:'限流',offline:'异常',skipped:'冷却'}[e.status]} ${e.ms}ms`).join(' → '):'')+
         (trace?.recommendations?.length?' · 建议 '+trace.recommendations.join('，'):'')+
         (trace?.delivery?` · 验收 ${trace.delivery.verified}/${trace.delivery.total}，恢复 ${trace.delivery.recovered} 项`:'')+
-        (trace?.partial?' · 部分成果':'');
+        (trace?.partial?' · 部分成果':'')+
+        (trace?.transfer?.events.filter(e=>e.offered).map(e=>e.offered===e.action?e.verified?' · 建议路径一致且校验通过':' · 建议路径一致，未验证':' · 改用其他路径').join('')||'');
       lines.push(`| ${r.at} | ${r.kind} | ${r.version} | ${r.outcome} | ${r.rounds} | ${r.calls} | ${r.errors} | ${r.repeats} | ${r.first_ms??'-'} | ${r.ms} | ${detail} |`);
     }
     const tmp=file+'.'+randomUUID();
@@ -123,6 +125,10 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     correct(request);
     const initial=read(kind);
     const adaptive=historyFor(kind,initial);
+    const planner=transfer(()=>db.all(`SELECT m.kind,m.outcome,m.rounds,m.calls,m.ms,m.tools FROM li_task_metrics m
+      LEFT JOIN li_personal_policy p ON p.owner=m.owner AND p.kind=m.kind
+      WHERE m.owner=? AND m.id>max(?,coalesce(json_extract(p.state,'$.after'),0)) AND m.calls>0 AND m.at>?
+      AND m.tools LIKE '%"transfer":%' ORDER BY m.id DESC LIMIT 60`,userId,initial.after||0,new Date(Date.now()-30*86400000).toISOString()),allowed,kind,request,adaptive.trace);
     const active=initial.current.filter(k=>Object.hasOwn(rules,k) && (k!=='run_command'||ctx.userRole==='superadmin'));
     const failed=new Set<Rule>();
     let calls=0,cost=0,ignore=correction(request),finished=false;
@@ -131,8 +137,8 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     const unresolved=new Set<string>();
     const localFailures=new Map<string,Trace['steps'][number]>();
     return {
-      adaptive,methods,
-      prompt:correction(request)?'':[methods.prompt,active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',adaptive.lessons.length?'[个人复盘，仅供参考，不自动重放] '+adaptive.lessons.join('；'):''].filter(Boolean).join('\n'),correct,
+      adaptive,methods,planner,
+      prompt:correction(request)?'':[planner.start(),methods.prompt,active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',adaptive.lessons.length?'[个人复盘，仅供参考，不自动重放] '+adaptive.lessons.join('；'):''].filter(Boolean).join('\n'),correct,
       alternate:kind==='快速查询' && active.includes('web_search'),
       stopEarlier:active.includes('repeat'),
       round(){rounds++;},
@@ -170,6 +176,8 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         try {
           let candidate:Rule|undefined;
           db.transaction!(()=>{
+            if(ignore || initial.after!==read(kind).after)delete adaptive.trace.transfer;
+            else planner.finish(reason==='完成');
             db.run('INSERT INTO li_task_metrics(owner,kind,version,at,outcome,rounds,calls,errors,repeats,first_ms,ms,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
               userId,kind,initial.version,new Date().toISOString(),reason,rounds,calls,errors,repeats,firstMs,elapsed,JSON.stringify({...tools,_trace:adaptive.trace}));
             db.run('DELETE FROM li_task_metrics WHERE owner=? AND id <= (SELECT id FROM li_task_metrics WHERE owner=? ORDER BY id DESC LIMIT 1 OFFSET 100)',userId,userId);

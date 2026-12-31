@@ -1,0 +1,77 @@
+import type {Trace} from './adaptation.js';
+import {device} from './experience.js';
+import {formatOf} from './artifacts.js';
+import {requestedOutputs} from './result-checks.js';
+
+// Learn transitions between observed states, independent of the wording or application.
+// No historical arguments, filenames, source text or commands are used for planning.
+type Event={state:string;action:string;verified:boolean;failed:boolean;offered?:string};
+export type Transfer={device:string;events:Event[]};
+type Row={kind:string;outcome:string;tools:string;rounds:number;calls:number;ms:number};
+type Stats={n:number;done:number;proof:number;losses:number;calls:number;rounds:number;ms:number};
+const excluded=new Set(['skill_save','skill_revise','memory_save','memory_update','delegate']);
+const empty=():Stats=>({n:0,done:0,proof:0,losses:0,calls:0,rounds:0,ms:0});
+
+export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,request:string,trace:Trace){
+  const valid=(action:string)=>action.split('+').every(t=>allowed.has(t)&&!excluded.has(t));
+  const scores=new Map<string,Map<string,Stats>>();
+  const formats=[...new Set(requestedOutputs(request).map(formatOf))].sort();
+  const goal=formats.length&&!formats.includes('other')?formats.join('+'):'';
+  const events:Event[]=[];
+  trace.transfer={device,events};
+  let state=goal?'start/'+goal:'',offered='',offset=0;
+  const seen=new Set<string>();
+  function load(){
+    for(const row of history().slice().reverse()){
+      const past:Trace|undefined=JSON.parse(row.tools)._trace;
+      if(past?.transfer?.device!==device || !['完成','未确认','上限','停滞'].includes(row.outcome))continue;
+      const complete=row.outcome==='完成' && !past.partial && (!past.delivery||past.delivery.total===past.delivery.verified);
+      const voted=new Set<string>();
+      for(const e of past.transfer.events){
+        if(!valid(e.action)||voted.has(e.state))continue;
+        if(row.kind!==kind && e.state.startsWith('gap/any/'))continue;
+        voted.add(e.state);
+        if(!scores.has(e.state))scores.set(e.state,new Map());
+        const options=scores.get(e.state)!;
+        const s=options.get(e.action)??empty();options.set(e.action,s);
+        s.n++;s.done+=Number(complete&&!e.failed);s.proof+=Number(e.verified&&!e.failed);
+        s.losses=e.failed||!complete?s.losses+1:0;
+        s.calls+=row.calls;s.rounds+=row.rounds;s.ms+=row.ms;
+      }
+    }
+  }
+  let loaded=false;
+  function suggest(){
+    offered='';
+    if(!state||seen.has(state)||seen.size>=8)return '';
+    seen.add(state);
+    if(!loaded){loaded=true;try{load();}catch{scores.clear();return '';}}
+    const options=scores.get(state);if(!options)return '';
+    const ranked=[...options].filter(([,s])=>s.losses<2 && s.proof>0 && (s.n<3||s.done*2>s.n))
+      .sort(([,a],[,b])=>(b.done+1)/(b.n+2)-(a.done+1)/(a.n+2)||b.proof/b.n-a.proof/a.n||a.rounds/a.n-b.rounds/b.n||a.calls/a.n-b.calls/b.n||a.ms/a.n-b.ms/b.n);
+    if(!ranked.length)return '';
+    const [next,s]=ranked[0];offered=next;
+    const label=s.proof>=3 && s.done>=3?'多次验证':'候选';
+    trace.recommendations.push(`${label} ${next}（有验证 ${s.proof}/${s.n}，完成 ${s.done}/${s.n}）`);
+    return `[个人步骤${label}] 相似执行条件下，下一步 ${next}，${s.done}/${s.n} 次完成。仅在仍有缺口且已授权时参考，重新确定参数，独立验证，勿重放操作。`;
+  }
+  return {
+    start:suggest,
+    batch(pending:boolean,progress:boolean,proof:boolean){
+      const steps=trace.steps.slice(offset);offset=trace.steps.length;
+      const action=steps.map(s=>s.tool).sort().join('+');
+      if(!steps.length||steps.length>4||!valid(action)){state='';offered='';return '';}
+      const failed=steps.some(s=>s.failed)||!progress;
+      if(state && events.length<24)events.push({state,action,failed,verified:proof&&!failed,offered:offered||undefined});
+      const failure=steps.find(s=>s.failed);
+      const context=goal||'any';
+      state=failure ? (steps.length===1 && failure.cause && failure.cause!=='权限'?`fault/${context}/${action}/${failure.cause}`:'')
+        :pending && progress?`gap/${context}/${action}`:'';
+      return suggest();
+    },
+    // A starting step is not a reusable route until the requested files were delivered.
+    finish(done:boolean){
+      if(goal && events[0]?.state==='start/'+goal)events[0].verified=!!(done && !events[0].failed && trace.delivery && trace.delivery.total===trace.delivery.verified && !trace.partial && events.some(e=>e.verified));
+    }
+  };
+}

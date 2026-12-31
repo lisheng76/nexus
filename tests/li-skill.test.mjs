@@ -23,6 +23,51 @@ function fixture(t) {
   return {ctx,db,row,start,mirror:join(root,'skills/user/skl_test/SKILL.md'),report:join(root,'li-skill-feedback.md')};
 }
 
+test('verified steps transfer across categories and names, retire after losses and respect permissions',t=>{
+  const {ctx,db}=fixture(t);
+  const start=(q='计算后保存为 private.json')=>personalPolicy(ctx,q);
+  function sample(tool,ok=true,ms=4){
+    const p=start();p.round();p.observe(tool,!ok,'output','path',ms,'target');
+    p.planner.batch(!ok,ok,ok);p.adaptive.trace.delivery={total:1,verified:+ok,recovered:0};p.finish(!ok);
+  }
+  sample('run_command');
+  const other='新建文件 inventory.json';
+  assert.match(start(other).prompt,/步骤候选.*run_command/);
+  assert.doesNotMatch(start('新建文件 inventory.csv').prompt,/个人步骤/);
+  assert.doesNotMatch(personalPolicy({...ctx,userRole:'user'},other).prompt,/run_command/);
+  assert.doesNotMatch(personalPolicy({...ctx,userId:'other'},other).prompt,/个人步骤/);
+  sample('run_command');sample('run_command');assert.match(start(other).prompt,/步骤多次验证/);
+  sample('run_command',false);sample('run_command',false);assert.doesNotMatch(start(other).prompt,/个人步骤/);
+  sample('write_file');assert.match(start(other).prompt,/步骤候选.*write_file/);
+  assert.doesNotMatch(JSON.stringify(db.all('SELECT tools FROM li_task_metrics')),/private|inventory|output/);
+  start('回退个人策略 分析');assert.doesNotMatch(start(other).prompt,/个人步骤/);
+});
+
+test('cross-category fault recovery needs proven repair and no matching operation is replayed',t=>{
+  const {ctx}=fixture(t);
+  function fault(q){
+    const p=personalPolicy(ctx,q);p.observe('edit_file',true,'未找到','',1,'id');
+    const hint=p.planner.batch(true,false,false);return {p,hint};
+  }
+  const {p}=fault('修改记录');p.observe('write_file',false,'ok','',1,'id');p.planner.batch(false,true,true);p.finish(false);
+  const next=fault('分析报告');assert.match(next.hint,/候选.*write_file/);
+  assert.equal(next.p.adaptive.trace.steps.length,1);
+  next.p.finish(true,'中止');assert.match(fault('分析报告').hint,/候选.*write_file/);
+});
+
+test('actual verified output guides the first model request on a different task without exposing prior content',async t=>{
+  const {ctx}=fixture(t);let count=0;
+  t.mock.method(globalThis,'fetch',async(_,init)=>{
+    const body=JSON.parse(init.body);count++;
+    if(count===1)return Response.json({choices:[{message:{tool_calls:[{function:{name:'write_file',arguments:JSON.stringify({path:'private.json',content:'[12345]'})}}]}}]});
+    if(count===3){assert.match(body.messages[0].content,/个人步骤候选.*write_file/);assert.doesNotMatch(JSON.stringify(body),/private.json|12345/);}
+    return Response.json({choices:[{message:{content:'ok'}}]});
+  });
+  const run=prompt=>runAgenticLoop({ctx,history:[],prompt,baseUrl:'https://example.invalid',model:'mock',apiKey:'',systemPrompt:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+  await run('计算后保存为 private.json');assert.equal(count,2);
+  await run('新建文件 public.json');assert.ok(count>=3);
+});
+
 test('partial delivery teaches local verified recovery without promoting the whole task',t=>{
   const {ctx}=fixture(t);
   const p=personalPolicy(ctx,'修改文档');p.round();p.observe('edit_file',true,'未找到','private',1,'item1');
@@ -155,7 +200,7 @@ test('manual changes retire stale advice, retain only five backups and cascade d
 test('trial skill improves after three observations then rolls back on two failures',t=>{
   const {db,row,start,mirror}=fixture(t);
   const l=start();l.observe('read_file','p',true,'not found');l.observe('read_file','p',false,'ok');l.revise('skl_test','first','last');
-  const sample=error=>{const x=start();x.observe('read_file','p',error,'result');x.finish(true);};
+  const sample=error=>{const x=start();x.observe('read_file','p',error,'result');x.finish(!error,error);};
   sample(false);sample(false);assert.equal(db.get('SELECT kept FROM li_skill_trials').kept,0);
   sample(false);assert.equal(db.get('SELECT kept FROM li_skill_trials').kept,1);
   sample(true);sample(true);assert.match(row().content,/first/);assert.equal(readFileSync(mirror,'utf8'),row().content);

@@ -6,7 +6,7 @@ import type {AgenticContext} from './builtin-tools.js';
 
 // Closed vocabulary. No paths, command strings, prompt fragments or model-authored instructions.
 const launchers=['python','node','matlab','powershell','pwsh','Rscript','julia','bash','sh','java','dotnet'] as const;
-const device=createHash('sha256').update([hostname(),process.arch,process.platform,release(),process.versions.node].join('/')).digest('hex').slice(0,20);
+export const device=createHash('sha256').update([hostname(),process.arch,process.platform,release(),process.versions.node].join('/')).digest('hex').slice(0,20);
 const formats=['png','jpg','shp','json','pdf','csv','text'];
 export function profile(q:string){
   if(/画图|绘制|绘图|画.{0,10}(?:图|曲线)|制图|可视化|plot\b|chart\b/i.test(q))return '制图';

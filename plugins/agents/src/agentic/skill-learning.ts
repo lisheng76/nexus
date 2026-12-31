@@ -139,8 +139,8 @@ export function skillLearning(ctx:AgenticContext, request = '') {
         if (!error) return `同一目标的 ${tool} 重试已通过。若确认技能 ${loaded.id} 的步骤有误，可用 skill_revise 局部修正。`;
       } catch { /* feedback must not interrupt the task */ }
     },
-    finish(completed:boolean) {
-      if (finished || !completed || !observed || !loaded || seen.size!==1 || changed) return;
+    finish(completed:boolean,settledFailure=false) {
+      if (finished || (!completed && !(settledFailure && outstanding.size)) || !observed || !loaded || seen.size!==1 || changed) return;
       finished=true;
       try {
         if (current(loaded.id)?.updated_at===loaded.updated_at) {

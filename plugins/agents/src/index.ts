@@ -20,6 +20,7 @@ import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
 import { adapterFor, runAgentAdapter, resolveBin, type AgentRunInput, type AgentRunResult } from "./adapters";
 import { suggestSkills } from './agentic/skill-catalog.js';
+import { relatedMemories } from './agentic/context-selection.js';
 import { scheduleMaintenance } from './agentic/skill-maintenance.js';
 
 interface AuthLike {
@@ -870,7 +871,7 @@ export class AgentsService extends Service {
     delete cfg._agentic;
     delete cfg._mcpServers;
     // Inject visible skills / memories / MCP catalog for the acting user into the prompt.
-    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? input.prompt : undefined);
+    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? (input.triggerText || input.prompt) : undefined);
     const runtimeInput: AgentRunInput = runtimeCtx.text ? { ...input, prompt: `${input.prompt}\n\n${runtimeCtx.text}` } : input;
     if (runtimeCtx.mcp.length) cfg._mcpServers = runtimeCtx.mcp;
     const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";
@@ -965,6 +966,7 @@ export class AgentsService extends Service {
       return grants.get(type)?.get(String(row.id)) !== 0;
     };
     const parts: string[] = [];
+    const personalSkills:{name:string;tags_json?:string}[]=[];
     try {
       const skills = query === undefined
         ? db.all<any>(`SELECT s.id,s.name,s.description,s.scope FROM skills s LEFT JOIN resource_grants g
@@ -973,6 +975,7 @@ export class AgentsService extends Service {
           ORDER BY s.scope,s.updated_at DESC LIMIT 30`,userId,userId)
         : suggestSkills(db, query, r => visible('skill', r));
       if (skills.length) {
+        if(query!==undefined)personalSkills.push(...skills.filter(s=>s.scope==='user'&&s.owner_user_id===userId));
         const lines = skills.map((r) => `- ${r.name}${r.description ? `: ${String(r.description).slice(0, 160)}` : ""} (${r.scope}, ${query !== undefined ? r.id : join(db.dataDir, "skills", String(r.scope), String(r.id), "SKILL.md")})`);
         parts.push(`[可用技能]\n${lines.join("\n")}`);
       }
@@ -990,17 +993,8 @@ export class AgentsService extends Service {
       if (mems.length) {
         const lines: string[] = [];
         let budget = query === undefined ? 8000 : 4000;
-        if (query !== undefined) {
-          // Rank only visible records. Stable ties preserve recency within a scope.
-          const terms = [...new Set(query.slice(0, 4096).toLowerCase().match(/[a-z0-9_]{2,}|[\u4e00-\u9fff]{2}/g))].slice(0, 64);
-          const scores = new Map(mems.map(m => {
-            const label = `${m.title} ${m.tags_json}`.toLowerCase();
-            const body = String(m.content).slice(0, 2000).toLowerCase();
-            return [m, terms.reduce((n, t) => n + (label.includes(t) ? 4 : body.includes(t) ? 1 : 0), 0)];
-          }));
-          mems.sort((a, b) => scores.get(b)! - scores.get(a)!);
-        }
-        for (const m of mems) {
+        const selected=query===undefined?mems:relatedMemories(query,mems,personalSkills,userId);
+        for (const m of selected) {
           if (budget < 100) break;
           const prefix = query === undefined ? '' : `[${m.id}] `;
           const text = `${prefix}${m.title}: ${String(m.content || "").trim()}`;
