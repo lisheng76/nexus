@@ -15,6 +15,7 @@ type View={mode:Mode|'off';recent:number;threshold:number;minutes:number;pending
 const names:Record<string,string>={edit:'连续修改',artifact:'文件交付',search:'信息核查',other:'任务纠错',candidate:'候选',trial:'试用',active:'生效',withdrawn:'已撤回',verified:'已验收',unknown:'缺少验收',gap:'未通过',failed:'复盘异常',geometry:'几何形状',runtime:'运行环境',labels:'图形标注',outputs:'交付清单',code:'编程与测试',writing:'写作与翻译',analysis:'数据分析',answer:'问答'};
 
 names.imagePdf='图片转 PDF';names.contourEdit='修改等高距';
+Object.assign(names,{curveEdit:'曲线参数修改',solidEdit:'圆柱尺寸修改',polygonEdit:'多边形数量修改',textEdit:'文本内容修改'});
 function Scorecard({data,recent}:{data:Comparison;recent:number}){
   const paired=data.before.n>0;
   const a=paired?data.before:data.baseline,b=paired?data.after:data.used;

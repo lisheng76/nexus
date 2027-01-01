@@ -1,3 +1,36 @@
+// Only replace a single, explicit identifier in an unambiguous text file.
+export function identifierEdit(request,history){
+  const parse=s=>s.trim().match(/^(?:请)?(?:将|把)(?:刚才|上轮|之前)的文件内容(?:改为|改成|替换为)\s*([a-zA-Z0-9_-]{1,64})[，,]\s*只保留这个编号[。!！]?$/);
+  const value=parse(request)?.[1];if(!value)return;
+  const last=history.at(-1),prior=history.at(-2);
+  if(last?.role!=='assistant'||prior?.role!=='user')return;
+  const files=last.turnFiles?.files;
+  if(files?.length!==1||!/^\w[\w-]{0,79}\.txt$/i.test(files[0])||!last.content.includes(files[0]))return;
+  const initial=prior.content.trim().match(/^(?:请)?(?:将|把)\s*([a-zA-Z0-9_-]{1,64})\s*保存为\s*([\w-]+\.txt)\s*文件[，,]\s*只保留这个编号[。!！]?$/);
+  const old=parse(prior.content)?.[1]||(initial&&initial[2]===files[0]&&initial[1]);
+  if(old&&old!==value)return {path:files[0],oldString:old,newString:value};
+}
+// Resolve only an adjacent chain of edits, never a command or an authorization.
+export function parameterEdit(request,history){
+  const compact=s=>s.trim().replace(/\s/g,'');
+  const number='[+-]?\\d{1,6}(?:\\.\\d{1,6})?';
+  const match=s=>compact(s).match(new RegExp('^(?:请|再|继续)?(?:把|将)?(二次项系数|圆柱的?高度|多边形的?数量)(?:改成|调整为|改为|设为)('+number+')(?:个)?(?:[，,]?(?:其余不变|半径不变))?(?:[，,]?(?:重新)?(?:出图|绘制|保存为PNG|导出STL))?[。！!]?$','i'));
+  const current=match(request);if(!current)return;
+  const field=current[1].replace('的','');
+  const app=field==='二次项系数'?'MATLAB':field==='圆柱高度'?'Blender':'AutoCAD';
+  if(app==='Blender'?+current[2]<=0||/出图|PNG/i.test(request):/STL|半径不变/i.test(request))return;
+  for(let i=history.length-2;i>=Math.max(0,history.length-16);i-=2){
+    const u=history[i],a=history[i+1];if(u?.role!=='user'||a?.role!=='assistant'||!a.content.trim())return;
+    const q=compact(u.content);if(q.length>130||/取消|别用|禁用|不要|不用|无需|改用|新任务|忽略|不使用|上传|删除|[;|&？?]/.test(q))return;
+    const prev=match(q);if(prev){if(prev[1].replace('的','')!==field)return;continue;}
+    if(!q.toLowerCase().startsWith(app.toLowerCase())||!/(绘制|画出|生成|创建|建模)/.test(q))return;
+    if(app!=='Blender'&&!/(?:PNG|保存为图片|导出为图片)/i.test(q))return;
+    if(app==='MATLAB'&&!/(抛物线|二次函数|x(?:²|\^2))/i.test(q))return;
+    if(app==='Blender'&&(!/圆柱/.test(q)||!/STL/i.test(q)))return;
+    if(app==='AutoCAD'&&!/多边形/.test(q))return;
+    return {app,base:u.content,field,value:current[2],goal:app==='Blender'?'stl':'png'};
+  }
+}
 // One instance per user turn. No disk, network, model, command generation or long-term state.
 export function liveReview(request){
   const q=request.trim();

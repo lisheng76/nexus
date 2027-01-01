@@ -6,6 +6,27 @@ import {crc32,inflateSync} from 'node:zlib';
 type Check=(b:Buffer)=>string;
 function requireValid(ok:unknown,message:string):asserts ok {if(!ok)throw Error(message);}
 const checks:Record<string,Check>={
+  stl(b){
+    // Binary STL has a fixed-size record per facet. Skip the attribute bytes.
+    const count=b.length>=84?b.readUInt32LE(80):0;
+    if(count&&84+count*50===b.length){
+      for(let p=84;p<b.length;p+=50)for(let k=0;k<48;k+=4)
+        requireValid(Number.isFinite(b.readFloatLE(p+k)),'STL 含无效坐标或法线');
+      return `二进制 STL，${count} 个三角面`;
+    }
+    requireValid(b.length<4*1024*1024&&/^solid\b/i.test(b.toString('ascii',0,10)),'STL 面数与长度不符或文本超出检查范围');
+    const lines=b.toString('utf8').split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+    requireValid(/^endsolid\b/i.test(lines.at(-1)??'')&&lines.length>=9&&(lines.length-2)%7===0,'STL 面记录不完整');
+    for(let i=1;i<lines.length-1;i++){
+      const label=['facet normal','outer loop','vertex','vertex','vertex','endloop','endfacet'][(i-1)%7];
+      const line=lines[i].toLowerCase().replace(/\s+/g,' ');
+      if(label==='vertex'||label==='facet normal'){
+        const values=line.slice(label.length+1).split(' ');
+        requireValid(line.startsWith(label+' ')&&values.length===3&&values.every(v=>v&&Number.isFinite(Number(v))),'STL 坐标或法线无效');
+      }else requireValid(line===label,'STL 三角面结构错误');
+    }
+    return `文本 STL，${(lines.length-2)/7} 个三角面`;
+  },
   png(b){
     requireValid(b.subarray(0,8).toString('hex')==='89504e470d0a1a0a','PNG 文件头错误');
     const data:Buffer[]=[];let w=0,h=0,ended=false;

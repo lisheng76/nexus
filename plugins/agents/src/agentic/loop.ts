@@ -5,7 +5,7 @@ import {factChecklist} from './fact-checklist.js';
 import {freshDestination,renderPlan,renderReceipt} from './render-plan.js';
 import {cadTask} from '../../../../skills/autocad-render/plan.js';
 import {intervalChange,contourEdit} from '../../../../skills/qgis-render/plan.js';
-import {liveReview} from '../../../../skills/agent-self-improvement/scripts/live.mjs';
+import {liveReview,parameterEdit,identifierEdit} from '../../../../skills/agent-self-improvement/scripts/live.mjs';
 // Agentic loop for the built-in general-purpose LLM agent: streaming chat completions
 // with tool calls, in-process tool execution, history compression, image input with
 // graceful degradation, and recursive delegation (RLM-style sub-tasks).
@@ -417,16 +417,20 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   messages.push({ role: "user", content: buildUserContent(useImages) });
   const raster=opts.history.at(-1)?.role==='assistant'?opts.history.at(-1)?.turnFiles:undefined;
   const contourFollow=!!(intervalChange(request)&&raster?.raster)||/^等高(?:线|距)(?:改成|改为|加上|添加|标注)/.test(request)&&opts.history.filter(m=>m.role==='user').slice(-3).some(m=>/qgis.{0,12}等高线/i.test(m.content));
-  const skillRequest=edit?.method?edit.method+' '+request:contourFollow?'QGIS '+request:request;
+  const parameter=!live?.pending&&!opts.images?.length&&!opts.ctx.shared&&!opts.ctx.childMode?parameterEdit(original,opts.history):undefined;
+  const replacement=!live?.pending&&!opts.images?.length&&!opts.ctx.shared&&!opts.ctx.childMode&&opts.ctx.userId&&opts.ctx.agentId&&/文件内容/.test(original)&&opts.ctx.reviews?.method(opts.ctx.userId,opts.ctx.agentId,'textEdit')==='identifier-v1'?identifierEdit(original,opts.history):undefined;
+  const skillRequest=parameter?parameter.app+' '+original:edit?.method?edit.method+' '+request:contourFollow?'QGIS '+request:request;
   const cad=!live?.pending&&!opts.images?.length&&!quick&&!readTarget?cadTask(opts.ctx,original,opts.history):undefined;
   if(cad?.question){live?.close();opts.onTextDelta(cad.question);return {...result,text:cad.question};}
   const namedSkill=cad?.id||(!quick && !readTarget && follow?.kind!=='transform' && requestedSkill(opts.ctx,skillRequest));
   const driver=cad?.driver??(namedSkill?skillDriver(opts.ctx,namedSkill,skillRequest):undefined)??(!quick&&!readTarget?runtimeRequest(edit?.method?edit.base:request):undefined);
   if(edit?.method&&driver&&policy?.adaptive.trace.follow)policy.adaptive.trace.follow.method=true;
   let render:ReturnType<typeof renderPlan>=cad?.reuse?cad.plan:undefined;
-  const inheritedFormat=edit?.goal==='image'?'，保存为图片文件':edit?.goal&&/^(png|jpg|pdf|csv|json|shp)$/.test(edit.goal)?'，导出为'+edit.goal:'';
+  const inheritedFormat=parameter?'，导出为'+parameter.goal:edit?.goal==='image'?'，保存为图片文件':edit?.goal&&/^(png|jpg|pdf|csv|json|shp)$/.test(edit.goal)?'，导出为'+edit.goal:'';
+  if(parameter)systemParts.push(`本次沿用 ${parameter.app}，仅将${parameter.field}改为 ${parameter.value}。保留其余参数。必须有本轮新文件和执行证据，不能复制上轮成功信息。`);
   let prepared=false;
   let evidencePlan=delivery(opts.ctx.workspace,request+inheritedFormat,driver),budget=reviewBudget();
+  if(parameter)messages[0].content=systemParts.join('\n\n');
   if(evidencePlan.requiresDriver){
     systemParts.push('用户指定了实际执行方法。需要本轮调用和结果证据。无执行权限时明确说明，不能把推测、代码示例或版本查询当成已执行。');
     messages[0].content=systemParts.join('\n\n');
@@ -635,9 +639,16 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
       if(!prepared)return {text:'准备的源文件已变化或无法核对，未执行本次绘图。',thinking:'',stopReason:'error',error:'Source verification failed'};
     }
     const renderArgs=!steered&&!finishOnly&&useTools&&((iteration===1&&(preparing||render?.args))||(iteration===2&&prepared&&skillPlan?.args));
-    const modelTurn=!planned&&!directRead&&!renderArgs,modelStart=Date.now();
+    let replaceArgs;
+    if(replacement&&iteration===1&&!steered&&!finishOnly&&useTools&&!planned&&!directRead&&!renderArgs&&!live?.pending){
+      try{
+        const file=join(opts.ctx.workspace,replacement.path),st=lstatSync(file);
+        if(st.isFile()&&st.nlink===1&&st.size===replacement.oldString.length&&readFileSync(file,'utf8')===replacement.oldString)replaceArgs=replacement;
+      }catch{/* Let the normal model path clarify missing input. */}
+    }
+    const modelTurn=!planned&&!directRead&&!renderArgs&&!replaceArgs,modelStart=Date.now();
     if (modelTurn){session.round();resources.modelCalls++;}
-    const outcome:CompletionOutcome = renderArgs?{ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{id:'render_'+iteration,name:preparing?'write_file':'run_command',argsText:JSON.stringify(renderArgs)}]}:directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
+    const outcome:CompletionOutcome = replaceArgs?{ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{id:'replace_identifier',name:'edit_file',argsText:JSON.stringify(replaceArgs)}]}:renderArgs?{ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{id:'render_'+iteration,name:preparing?'write_file':'run_command',argsText:JSON.stringify(renderArgs)}]}:directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:'direct_read',name:readTarget!,argsText:JSON.stringify({path:readTarget==='list_dir'?'.':request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]})
     }]} : planned ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:`lookup_${iteration}`,name:'web_search',argsText:JSON.stringify({query:retryQuery||facts?.first||platform?.query||(learnedFirst?coverageAlternate:coveragePrimary)||pair?.query||plannedQuery(searches)})
@@ -1262,6 +1273,12 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
           if(confirmation){semanticPending=false;recordDelivery();}
         }
         const clearToDeliver=!state.uncertain.size&&!failedSteps.size&&!unknownMcp.size&&!uncertainCommands.size&&!pendingItems().length&&!series.length&&!citations.pending&&!steered&&!opts.images?.length&&outcome.toolCalls.at(-1)===call;
+        if(replaceArgs&&call.name==='edit_file'&&clearToDeliver&&!isError&&!partial&&!unchecked){
+          const file=join(opts.ctx.workspace,replaceArgs.path),st=lstatSync(file,{throwIfNoEntry:false});
+          if(st?.isFile()&&st.nlink===1&&st.size===replaceArgs.newString.length&&readFileSync(file,'utf8')===replaceArgs.newString){
+            receipt=`已修改并核验 [${replaceArgs.path}](${replaceArgs.path})`;session.verify();
+          }
+        }
         if(render&&call.name==='run_command'&&methodAccepted&&!isError&&!partial&&!unchecked&&checkedPaths.length===1&&clearToDeliver){
           if(confirmation){receipt=confirmation;session.verify();}
           else if(!edit||renderArgs||contourFollow)receipt=renderReceipt(request,driver?.name,String(args.command),checkedPaths,outputText);

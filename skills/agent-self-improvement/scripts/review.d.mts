@@ -1,4 +1,4 @@
-export type Topic='contourEdit'|'imagePdf'|'edit'|'artifact'|'search'|'other'|'geometry'|'labels'|'runtime'|'outputs'|'code'|'writing'|'analysis'|'answer';
+export type Topic='curveEdit'|'solidEdit'|'polygonEdit'|'textEdit'|'contourEdit'|'imagePdf'|'edit'|'artifact'|'search'|'other'|'geometry'|'labels'|'runtime'|'outputs'|'code'|'writing'|'analysis'|'answer';
 export function intervalChange(q:string):string|undefined;
 export function imagePdf(q:string):boolean;
 export function researchTerm(topic:Topic):string;

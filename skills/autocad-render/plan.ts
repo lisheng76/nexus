@@ -3,6 +3,7 @@ import {lstatSync,readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {imagePdf} from '../agent-self-improvement/scripts/review.mjs';
+import {parameterEdit} from '../agent-self-improvement/scripts/live.mjs';
 import type {AgenticContext} from '../../plugins/agents/src/agentic/builtin-tools.js';
 import type {TurnFiles} from '../../plugins/agents/src/agentic/follow-up.js';
 const script=fileURLToPath(new URL('./render.py',import.meta.url));
@@ -11,7 +12,12 @@ const draw=/^(?:请|帮我)?(?:用|使用)?AutoCAD(?:绘制|画出|画)(多段�
 type Turn={role:string;content:string;turnFiles?:TurnFiles};
 export function cadTask(ctx:AgenticContext,q:string,history:Turn[]){
   if(process.platform!=='win32'||ctx.userRole!=='superadmin'||ctx.shared||ctx.childMode||!ctx.userId||!ctx.db||/[&|%!^]/.test(script))return;
-  const clean=q.replace(/\s/g,''),match=clean.match(draw);
+  const clean=q.replace(/\s/g,'');
+  let match=clean.match(draw);
+  const edit=!match&&parameterEdit(q,history);
+  if(edit&&edit.app==='AutoCAD'&&/^(?:[1-9]|1[0-2])$/.test(edit.value)&&/个多边形/.test(edit.base.replace(/\s/g,''))&&draw.test(edit.base.replace(/\s/g,''))&&history.at(-1)?.turnFiles?.checked.some(p=>/^cad_[a-f0-9]{16}\.png$/.test(p))){
+    match=`AutoCAD绘制${edit.value}个多边形保存为PNG`.match(draw);
+  }
   const last=history.at(-1),prior=history.at(-2);
   const base=last?.role==='assistant'&&prior?.role==='user'?prior.content.replace(/\s/g,'').match(draw)?.[1]:undefined;
   if(match?.[1]==='等高线图'&&history.length)return;

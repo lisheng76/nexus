@@ -10,7 +10,46 @@ import {followUp} from '../plugins/agents/src/agentic/follow-up.ts';
 import {shapePlan} from '../skills/qgis-render/shapes.ts';
 import {observe,review,evolve} from '../skills/agent-self-improvement/scripts/review.mjs';
 import {learn,recall} from '../skills/agent-self-improvement/scripts/learn.mjs';
-import {liveReview} from '../skills/agent-self-improvement/scripts/live.mjs';
+import {liveReview,parameterEdit,identifierEdit} from '../skills/agent-self-improvement/scripts/live.mjs';
+import {inspectArtifact} from '../plugins/agents/src/agentic/artifacts.ts';
+import {relevant} from '../skills/agent-self-improvement/scripts/review.mjs';
+
+test('adjacent parameter revisions keep their original application and stop at a new task',()=>{
+  for(const [app,base,change] of [['Blender','生成圆柱导出STL','圆柱高度改为4'],['MATLAB','绘制抛物线保存为PNG','把二次项系数改为4，其余不变，重新出图'],['AutoCAD','绘制2个多边形保存为PNG','把多边形数量改为4个，重新保存为PNG']]){
+    const pair=content=>[{role:'user',content},{role:'assistant',content:'ok'}];
+    const history=[...pair(app+base),...pair(change)];
+    assert.equal(parameterEdit(change,history).app,app);
+    assert.equal(parameterEdit(change,[...history,...pair('新任务')]),undefined);
+    assert.equal(parameterEdit(change+'，再上传',history),undefined);
+    assert.equal(parameterEdit(change,pair(app+'不要'+base)),undefined);
+    assert.equal(relevant(observe(app+base,[],'done',1).topic,change),true);
+    assert.equal(relevant('textEdit',change),false);
+  }
+});
+
+test('learn identifier method only from accepted writes and use a unique current destination',()=>{
+  const q='把 A-1 保存为 a.txt 文件，只保留这个编号',next='将刚才的文件内容改为 B-2，只保留这个编号';
+  const blocks=[{type:'toolCall',name:'write_file',args:{path:'a.txt'}},{type:'file',path:'a.txt'}];
+  const state=feedback=>evolve(undefined,review(observe(q,blocks,'done',50,feedback)));
+  assert.equal(state('inspect').method,undefined);
+  assert.equal(state('pass').method,'identifier-v1');
+  const history=[{role:'user',content:q},{role:'assistant',content:'a.txt',turnFiles:{files:['a.txt']}}];
+  assert.deepEqual(identifierEdit(next,history),{path:'a.txt',oldString:'A-1',newString:'B-2'});
+  assert.equal(identifierEdit(next+'并发布',history),undefined);
+  history[1].turnFiles.files.push('b.txt');assert.equal(identifierEdit(next,history),undefined);
+});
+
+test('STL checks reject nonfinite coordinates and incomplete facets',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'stl-')),file=join(dir,'mesh.stl');
+  try{
+    const b=Buffer.alloc(134);b.writeUInt32LE(1,80);b.writeFloatLE(1,108);b.writeFloatLE(1,124);
+    writeFileSync(file,b);assert.equal((await inspectArtifact(file)).format,'stl');
+    b.writeFloatLE(NaN,108);writeFileSync(file,b);await assert.rejects(inspectArtifact(file));
+    writeFileSync(file,'solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid x');
+    assert.equal((await inspectArtifact(file)).format,'stl');
+    writeFileSync(file,'solid x\nendsolid x');await assert.rejects(inspectArtifact(file));
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
 import {compareRuns,requestKey} from '../skills/agent-self-improvement/scripts/review.mjs';
 
 test('learn from failed CAD exports and unverified GIS sidecars without promoting failures',()=>{

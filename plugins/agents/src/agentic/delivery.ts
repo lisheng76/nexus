@@ -8,6 +8,8 @@ import type {AgenticContext,ToolExecResult} from './builtin-tools.js';
 export function outputKind(q:string){
   if(/不要|无需|禁止|不必|如何|怎么|示例|讲解|是否|能否|解释|教程|do not|how to/i.test(q))return '';
   if(!/保存|生成|制作|输出|导出|绘制|画图|画一下|画出|另存|export|render|save|create/i.test(q))return '';
+  if(/(?:导出|另存|保存|输出)(?:为|成)?\s*STL(?:文件|模型)?[。！!\s]*$/i.test(q))return 'stl';
+  if(/(?:导出|另存|保存|输出)(?:为|成)?\s*PNG(?:图片|图像|文件)[。！!\s]*$/i.test(q))return 'png';
   if(/图片文件|图像文件|为图片|成图片|为图像|as (?:an? )?image/i.test(q))return 'image';
   const ext=q.match(/(?:保存为|输出为|导出为|生成|另存为|save as|export to)\s*(png|jpeg|jpg|pdf|csv|json|shp)\b/i)?.[1];
   if(ext)return formatOf('.out.'+ext);

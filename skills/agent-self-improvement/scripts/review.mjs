@@ -66,7 +66,18 @@ export function mcpAdvice(failures,verified){
 }
 
 // User corrections and verified tool names may supplement these local defaults.
+const revisions={
+  curveEdit:/二次项系数(?:调整为|改成|改为|设为)|MATLAB\s*(?:绘制|画出).*(?:抛物线|x²|x\^2)/i,
+  solidEdit:/圆柱的?高度(?:调整为|改成|改为|设为)|Blender\s*(?:生成|创建|绘制).*圆柱/i,
+  polygonEdit:/多边形的?数量(?:调整为|改成|改为|设为)|AutoCAD\s*(?:绘制|画出).*个多边形/i,
+  textEdit:/(?:刚才|上轮|之前)的文件内容(?:改为|改成|替换为)|保存为\s*[\w-]+\.txt\s*文件/i,
+};
+function revisionTopic(q){return Object.keys(revisions).find(key=>revisions[key].test(q));}
 export const advice={
+  curveEdit:'已加载技能有适用的绘图入口时直接调用一次，勿另写同名函数或重复加载。仅替换指定系数，保留范围，outputs 填本次图片。核对本轮曲线数据。',
+  solidEdit:'已加载技能有适用的圆柱建模入口时直接调用一次，勿重新加载或读取工作区外的驱动。保留指定半径，使用本轮高度。核对本次尺寸与导出回执，结构检查已通过就不重复验同一文件。',
+  polygonEdit:'修改数量时保留上轮的绘图方式，逐个检查新轮廓是否闭合，使用本轮的成果。',
+  textEdit:'从当前会话核对目标文件名，只修改指定内容。写入工具已自动回读时直接交付文件名，不重复读取。',
   contourEdit:'调整等高距时沿用上轮已验收图对应的 DEM、颜色及标注选项。重新检查源文件和单位，只替换指定参数，另存并核验实际间距与要素数。',
   imagePdf:'先核对本轮指定或紧邻上轮唯一已验收的原图与摘要。普通图片转 PDF 可按原比例嵌入单页并回读像素，无需重启绘图程序。透明 PNG 按白底合成后比较可见像素，核对图片边界与比例。原图不明时询问，矢量和打印比例要求另行处理。',
   code:'先复现失败条件，定位第一个错误。只修改相关实现，运行针对性检查并报告未覆盖分支。',
@@ -84,12 +95,14 @@ export const advice={
 };
 export const titles={contourEdit:'等高距调整',imagePdf:'图片转 PDF',geometry:'圆形几何验收',labels:'图形标注与范围',runtime:'运行环境与导入',outputs:'输出文件验收',edit:'连续修改',artifact:'文件交付',search:'信息核查',other:'任务纠错'};
 Object.assign(titles,{code:'编程与测试',writing:'写作与翻译',analysis:'数据分析',answer:'问答'});
+Object.assign(titles,{curveEdit:'曲线参数修改',solidEdit:'圆柱尺寸修改',polygonEdit:'多边形数量修改',textEdit:'文本内容修改'});
 const domains={code:/代码|编程|测试|调试|脚本|修复|\b(?:code|debug|test|fix|script)\b/i,writing:/写作|写一|撰写|翻译|润色|摘要|邮件|总结|\b(?:write|translate|summarize|draft)\b/i,analysis:/分析|数据|计算|比较|统计|\b(?:analy[sz]e|calculate|compare|data)\b/i,answer:/什么|为什么|如何|怎么|解释|介绍|[?？]|\b(?:what|how|why|explain)\b/i};
 export function researchTerm(topic){
   const terms={geometry:'circle validation',labels:'map label extent validation',runtime:'import isolation',outputs:'output validation',edit:'incremental editing context',artifact:'artifact validation',search:'source verification',code:'regression testing',writing:'editing checklist',analysis:'data quality checks',answer:'answer evaluation'};
   return Object.hasOwn(terms,topic)?terms[topic]:'tool error recovery';
 }
 export function relevant(topic,q){
+  if(revisionTopic(q)||Object.hasOwn(revisions,topic))return revisionTopic(q)===topic;
   if(topic==='contourEdit'||intervalChange(q))return topic==='contourEdit'&&!!intervalChange(q);
   if(topic==='imagePdf'||imagePdf(q))return topic==='imagePdf'&&imagePdf(q);
   if(topic==='labels'&&/中文|汉字|字体|英文/.test(q))return false;
@@ -99,7 +112,7 @@ export function relevant(topic,q){
 }
 export function guidance(topic,state){
   if(state.custom)return state.custom;
-  const sequence=state.sequence?.filter(n=>['skill_load','write_file','read_file','edit_file','run_command','web_search','verify_artifact'].includes(n));
+  const sequence=['curveEdit','solidEdit','textEdit'].includes(topic)?undefined:state.sequence?.filter(n=>['skill_load','write_file','read_file','edit_file','run_command','web_search','verify_artifact'].includes(n));
   const checks=[];
   if(topic==='imagePdf'&&state.cadExportFailed)checks.push('历史转换多次超时或出现 CAD ErrorStatus=76。先检查图像，避免重新启动 COM 和打印进程。');
   if(topic==='contourEdit'&&state.sidecarFailed)checks.push('先前已生成有效 PNG，附带的 GeoPackage 不支持通用文件校验。用 GIS 图层接口核对要素，勿重复运行出图程序。');
@@ -137,12 +150,13 @@ export function observe(question,blocks,status,ms,feedback='inspect'){
   const interval=intervalChange(q);
   const cadExportFailed=imagePdf(q)&&tools.filter(t=>t.name==='run_command'&&t.isError&&/ErrorStatus=76|命令超时被终止/.test(String(t.output).replace(/\0/g,''))).length>=2&&tools.some(t=>/accoreconsole|AutoCAD\.Application|ErrorStatus=76/i.test(String(t.output).replace(/\0/g,'')));
   const sidecarFailed=!!interval&&tools.some(t=>t.name==='run_command'&&/\[结构校验通过\] .*\.png /.test(t.output)&&/\[未做结构检查\] .*\.gpkg /.test(t.output));
-  const topic=interval?'contourEdit':imagePdf(q)?'imagePdf':/标注|\b(?:label|labels|annotate)\b/i.test(question)?'labels':square||/绘制\d+个圆/.test(q)?'geometry':deferred?'outputs':imports?'runtime':changed?'edit':files?'artifact':tools.some(t=>t.name==='web_search')?'search':domain||'other';
+  const topic=revisionTopic(q)||(interval?'contourEdit':imagePdf(q)?'imagePdf':/标注|\b(?:label|labels|annotate)\b/i.test(question)?'labels':square||/绘制\d+个圆/.test(q)?'geometry':deferred?'outputs':imports?'runtime':changed?'edit':files?'artifact':tools.some(t=>t.name==='web_search')?'search':domain||'other');
   const verified=feedback==='pass'&&status==='done'&&!square;
   const outcome=status==='error'||feedback==='fail'||square?'failed':!verified&&(errors||deferred)?'unconfirmed':'ok';
   const sequence=tools.map(t=>t.name).filter(n=>['skill_load','write_file','read_file','edit_file','run_command','web_search','verify_artifact'].includes(n)).slice(0,12);
   const receipts=verified&&files?tools.filter(t=>t.name==='run_command'&&!t.isError).map(t=>String(t.output)):[];
-  const method=topic==='imagePdf'&&receipts.some(s=>/^PDF_PIXELS_OK [a-f0-9]{64}\s*$/m.test(s))?'png-page-v1':
+  const method=topic==='textEdit'&&verified&&files===1&&!errors&&tools.some(t=>['write_file','edit_file'].includes(t.name)&&/\.txt$/i.test(t.args?.path))?'identifier-v1':
+    topic==='imagePdf'&&receipts.some(s=>/^PDF_PIXELS_OK [a-f0-9]{64}\s*$/m.test(s))?'png-page-v1':
     interval&&receipts.some(s=>Number(s.match(/^DEM range .* interval ([\d.]+) contours [1-9]\d*/m)?.[1])===Number(interval)&&/^RASTER_SHA256 [a-f0-9]{64}$/m.test(s))?'dem-interval-v1':undefined;
   return {topic,verified,outcome,errors,ms,tools:tools.length,files,sequence,changed,imports,deferred,square,feedback,elevationMismatch,repeated,...(method?{method}:{}),...(cadExportFailed?{cadExportFailed}:{}),...(sidecarFailed?{sidecarFailed}:{})};
 }
@@ -159,7 +173,7 @@ export function evolve(prev,r){
   if(r.lesson)return {...s,custom:undefined,phase:'trial',version:s.version+1,lesson:r.lesson,sequence:r.sequence,sequenceMs:r.ms,wins:0,misses:0};
   if(r.signal==='unknown'||s.phase==='disabled')return s;
   if(r.passed){
-    if((r.topic==='imagePdf'&&r.method==='png-page-v1')||(r.topic==='contourEdit'&&r.method==='dem-interval-v1')){
+    if((r.topic==='textEdit'&&r.method==='identifier-v1')||(r.topic==='imagePdf'&&r.method==='png-page-v1')||(r.topic==='contourEdit'&&r.method==='dem-interval-v1')){
       if(s.method!==r.method&&s.phase!=='candidate'&&!s.custom&&!s.lesson){s.version++;s.phase='trial';s.wins=0;}
       s.method=r.method;
     }
