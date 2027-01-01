@@ -2,6 +2,16 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.10.5] - 2027-01-01
+
+### Changed
+- Li tracks verified goals, reviews repeated observations and combines identical reads within a batch. Personal reports now distinguish model time and tool batch time.
+- Workspace preparation processes independent files with bounded concurrency.
+
+### Fixed
+- Preserve constraints in follow-up searches and check missing facts before accepting a response.
+- Diagnose failing scripts and verify repairs against their original targets before reusing them in similar tasks.
+
 ## [1.10.4] - 2026-12-31
 
 ### Added
@@ -1010,6 +1020,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.10.5]: https://github.com/lisheng76/nexus/releases/tag/v1.10.5
 [1.10.4]: https://github.com/lisheng76/nexus/releases/tag/v1.10.4
 [1.10.3]: https://github.com/lisheng76/nexus/releases/tag/v1.10.3
 [1.10.2]: https://github.com/lisheng76/nexus/releases/tag/v1.10.2

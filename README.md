@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.10.4-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -332,6 +332,12 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.10.5 — 2027-01-01
+
+- Li 分开跟踪新增验收成果与重复证据，合并同批重复读取，减少无效重试。
+- 搜索追问保留地点和日期等条件，多项查询按缺项补查。个人复盘分别记录模型与工具批次耗时。
+- 工作区并发同步独立文件，减少任务准备时间。详见 [Li 使用手册](docs/li-agent.md)。
 
 ### v1.10.4 — 2026-12-31
 
