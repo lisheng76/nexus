@@ -331,8 +331,70 @@ test('vendor launchers isolate the import path without transforming compound she
   const {isolatedLauncher}=await import('../plugins/agents/src/agentic/command-plan.ts');
   const cmd='"D:\\Vendor Tools\\python-app.bat" draw.py input.tif map.png';
   assert.match(isolatedLauncher(cmd),/sys.path.*runpy.*draw.py input.tif map.png/);
+  assert.match(isolatedLauncher(cmd+' 2>&1'),/sys.path.*runpy.*map.png 2>&1$/);
   assert.equal(isolatedLauncher(cmd+' && echo ok'),cmd+' && echo ok');
   assert.equal(isolatedLauncher('python draw.py'),'python draw.py');
+});
+
+test('a checked image in a child directory counts only when changed, stderr merge preserves the real driver',async t=>{
+  const {workspace}=await fixture(t,()=>assert.fail());
+  const {mkdir}=await import('node:fs/promises');await mkdir(join(workspace,'maps'));
+  const {delivery}=await import('../plugins/agents/src/agentic/delivery.ts');
+  const driver=delivery(workspace,'QGIS绘制地图',{name:'QGIS',prefix:'python gis.py'});
+  assert.equal(driver.matches('python gis.py x map.png 2>&1'),true);
+  assert.equal(driver.matches('python gis.py x map.png && echo done 2>&1'),false);
+  const plan=delivery(workspace,'绘制辽宁温度分布图，标注主要城市');
+  const run=write=>plan.execute('run_command',{command:'cd maps && python draw.py'},false,async()=>{
+    if(write)await writeFile(join(workspace,'maps','气温.png'),'test');return {text:'ok',isError:false};
+  },async path=>({text:path,isError:false,verified:['png']}));
+  assert.deepEqual((await run(true)).checkedPaths,['maps/气温.png']);assert.equal((await run(false)).checkedPaths,undefined);
+});
+
+test('read-only network preflight preserves explicit waits and avoids repeated warnings',async()=>{
+  const {boundedLookup,retrievalBudget}=await import('../plugins/agents/src/agentic/command-plan.ts');
+  const get='curl -s "https://example.org/q?a=1&b=2"';
+  assert.match(boundedLookup(get,'绘制温度曲线'),/--max-time 10/);
+  for(const q of [get+' -o file',get+' && echo ok','curl -X POST "https://example.org"'])assert.equal(boundedLookup(q,''),q);
+  const plan=retrievalBudget('绘制地图');plan.save('map/fetch.py','urlopen(url,timeout=90)');
+  assert.equal(plan.review('python render.py',300),'');assert.ok(plan.review('cd map && python fetch.py',300));assert.equal(plan.review('cd map && python fetch.py',300),'');
+});
+
+test('weather and admission follow-ups preserve the place, not assistant prose',async()=>{
+  const {contextualLookup}=await import('../plugins/agents/src/agentic/lookup.ts');
+  const {forecastPlan,searchCoverage}=await import('../plugins/agents/src/agentic/search-coverage.ts');
+  assert.equal(forecastPlan('辽宁今天丹东的天气').topic,'丹东');
+  const history=[{role:'user',content:'辽宁阜新瑞应寺'},{role:'assistant',content:'可加宝地温泉'}];
+  assert.equal(contextualLookup('宝地温泉现在门票多少钱？',history),'宝地温泉现在门票多少钱？');
+  assert.match(contextualLookup('门票现在到底多少钱？',history),/瑞应寺/);
+  assert.match(searchCoverage(contextualLookup('那30元是现在的票价吗？',history)).first,/瑞应寺.*30元/);
+});
+
+test('rendering skips extra rounds only with matching input, feature count and labels',async t=>{
+  const {renderPlan,renderReceipt}=await import('../plugins/agents/src/agentic/render-plan.ts');
+  const {workspace}=await fixture(t,()=>assert.fail());
+  const driver={name:'QGIS',prefix:'invalid gis_job.py'};
+  const request='QGIS绘制5米等高线并标注高程，保存为图片文件';
+  await writeFile(join(workspace,'dem.tif'),'data');assert.equal(renderPlan(workspace,request,driver).args,undefined);
+  await writeFile(join(workspace,'dem2.tif'),'other');
+  driver.prefix=String.raw`"D:\Program Files\QGIS 4.4.0\bin\python-qgis.bat" "D:\lisheng\software\nexus\data\li-drivers\gis_job.py"`;
+  assert.equal(renderPlan(workspace,request,driver).args,undefined);
+  const output='DEM range 1 100 interval 5.0 contours 19\nQGIS 4.4.0 features 19 type 1 size 1133 850 nonuniform';
+  const receipt=(q,s)=>renderReceipt(q,'QGIS','gis_job.py dem.tif map.png #2266aa 5 --labels',['map.png'],s);
+  assert.equal(receipt(request,output),'');assert.match(receipt(request,output+'\nverified elevation labels'),/map.png/);
+  assert.equal(receipt('QGIS绘制辽宁地图，保存为图片文件',output),'');assert.equal(receipt('QGIS绘制5条多段线，保存为图片文件',output),'');
+});
+
+test('workspace refresh mirrors updates, prunes stale files and preserves session isolation',async t=>{
+  const {FilesService}=await import('../plugins/files/src/index.ts');const {mkdir}=await import('node:fs/promises');
+  const {workspace}=await fixture(t,()=>assert.fail());const service=Object.create(FilesService.prototype);
+  Object.defineProperty(service,'db',{value:{dataDir:workspace,workspaceDir:u=>join(workspace,u)}});
+  const owner=join(workspace,'owner');await mkdir(owner);
+  for(let i=0;i<23;i++)await writeFile(join(owner,i+'.txt'),'orig');
+  const {root}=await service.ensureSessionWorkspace('owner','s');
+  await writeFile(join(root,'3.txt'),'local only');assert.equal(await readFile(join(owner,'3.txt'),'utf8'),'orig');
+  await rm(join(owner,'2.txt'));await writeFile(join(owner,'4.txt'),'owner change');
+  await service.ensureSessionWorkspace('owner','s');const files=await service.scanWorkspaceStateByRoot(root);
+  assert.equal(files.size,22);assert.ok(!files.has('2.txt'));assert.equal(await readFile(join(root,'4.txt'),'utf8'),'owner change');
 });
 
 test('matching replacement output repairs a failed command, a different output cannot clear it',async t=>{

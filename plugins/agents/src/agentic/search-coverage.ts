@@ -7,7 +7,8 @@ const pages=(text:string)=>text.split(/(?=^Title: )/m).filter(s=>s.startsWith('T
 // Each forecast row owns its values only until the next date. Never combine
 // a publication date, another day's temperatures and a relative headline.
 export function forecastPlan(request:string,now=Date.now()){
-  const q=request.trim().replace(/^(?:请问|麻烦|请|帮我|查一下|查询|看看|搜索)+/,'').replace(/[，,、\s]/g,'');
+  const q=request.trim().replace(/^(?:请问|麻烦|请|帮我|查一下|查询|看看|搜索)+/,'').replace(/[，,、\s]/g,'')
+    .replace(/^((?:辽宁|吉林|黑龙江|河北|山西|山东|江苏|浙江|安徽|福建|江西|河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|台湾|内蒙古|广西|西藏|宁夏|新疆)省?)(今天|今日|明天|后天)(?=[\u4e00-\u9fff]{2,5}的?天气)/,'$2$1');
   const m=q.match(/^(今天|今日|明天|后天|昨天|(?:下|这|本)?个?周末)?([\u4e00-\u9fff]{2,10}?)(?:的)?(今天|今日|明天|后天|昨天|(?:下|这|本)?个?周末)?(?:的)?(天气(?:预报)?|气温|有雪|下雪|有雨|下雨)(?:怎么样|情况|如何|多少度|是多少|吗)?[？?。！]*$/);
   if(!m||m[1]&&m[3]||/这周|本周|下周|未来|历史|附近|这里|当地|查|天气|气温|穿衣|比较|和|与|哪个|预报|周末|今天|明天|昨天|后天|现在|目前|实时|最近|会|是否|可能|告诉|想知道|周[一二三四五六日天]/.test(m[2]))return;
   const topic=m[2].replace(/^(?:辽宁|吉林|广东|浙江|江苏|四川|河南|河北|山东|湖南|湖北)省?(?=.{2})/,'').replace(/^(.{2,})市$/,'$1');
@@ -88,7 +89,7 @@ export function searchCoverage(request:string,now=Date.now()){
   const channel=/联票|套票/.test(request)&&/哪里买|在哪买|怎么买|购买渠道|哪儿买|哪里购/.test(request);
   const locality=request.replace(/^(?:帮我|请|查一下|查询|搜索)+/,'').split(/滑雪|温泉|教练|私教|联票|套票/)[0];
   const offer=request.match(/(携程|去哪儿|美团|同程)\s*(\d{1,4})元.*票.*(?:今天|今日).*(?:买|订|在售)/);
-  const venue=request.match(/([\u4e00-\u9fff]{2,8}?(?:温泉|景区|公园|滑雪场|乐园|博物馆))/)?.[1].replace(/^(?:帮我|请|查一下|查询|搜索)+/,'');
+  const venue=request.match(/([\u4e00-\u9fff]{2,10}?(?:温泉|景区|公园|滑雪场|乐园|博物馆|寺))/)?.[1].replace(/^(?:帮我|请|查一下|查询|搜索)+/,'');
   if(!forecast&&!onsite&&!ticket&&!room&&!coach&&!channel&&!offer)return;
   if(!forecast&&/推荐|行程|攻略|路线|预算|估算|合计|总计|加起来|开放时间|营业时间|以及|并且|还要|酒店.*门票|门票.*酒店/.test(request))return;
   const family=forecast?'forecast':offer?'offer':onsite?'onsite':room?'datedRoom':coach?'lesson':channel?'bundle':'liveTicket';
@@ -125,7 +126,8 @@ export function searchCoverage(request:string,now=Date.now()){
     return hit?'':focus;
   }
   const subject=request.replace(/^(?:请问|帮我|请|查一下|查询|搜索)+/,'').split(/需要|教练|私教|联票|套票|[，,？?。]/)[0];
-  const first=forecast?.query||(offer&&venue?`${venue} ${offer[1]} ${offer[2]}元 门票 今日可订 预订须知`:subject.length>=2&&coach?`${subject} 教练收费 一对一 元/小时`:subject.length>=2&&channel?`${subject}联票 官方 购票入口 ${iso(now).slice(0,4)}`:'');
+  const quote=request.match(/现在的票价是(\d+)元吗/)?.[1];
+  const first=forecast?.query||(offer&&venue?`${venue} ${offer[1]} ${offer[2]}元 门票 今日可订 预订须知`:ticket&&quote&&venue?`${venue} 门票 ${quote}元 现行票价 官方公告 ${iso(now)}`:subject.length>=2&&coach?`${subject} 教练收费 一对一 元/小时`:subject.length>=2&&channel?`${subject}联票 官方 购票入口 ${iso(now).slice(0,4)}`:'');
   function referenceLinks(text:string,topic:string){
     const target=venue||topic||locality;
     if(target.length<2)return '';
@@ -166,7 +168,7 @@ export function searchCoverage(request:string,now=Date.now()){
     },
     retry(text:string,topic:string){
     if(forecast)return `${forecast.topic} ${gap(text)} 气象台 七天天气预报`;
-    const base=topic||request.replace(/[，,？?。]/g,' ');
+    const base=topic||venue||request.replace(/[，,？?。]/g,' ');
     if(offer)return `${venue||''} ${focus} 使用日期 预订限制 ${iso(now)}`;
     if(coach&&subject)return `${subject} 私教 教学价目表 单次 每小时`;
     if(channel&&subject)return `${subject}套票 在售 购买方式 小程序 售票处`;

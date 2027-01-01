@@ -93,6 +93,15 @@ function cityBefore(topic:string,text:string){
 // Carry a city only across a direct follow-up on a place named in the last
 // answer. The only additional query token comes from the user's own question.
 export function contextualLookup(q:string,history:{role:string;content:string}[]){
+  const ticket=q.match(/^(?:那|这个|这里的|它的)?(?:(\d{1,4})元是)?(?:现在的?|当前的?|今天的?)?(门票|票价)(?:现在|当前|今天)?(?:到底)?(?:多少钱|多少|吗|是多少)[？?。]?$/);
+  if(ticket){
+    const turns=history.filter(m=>m.role==='user').slice(-2).reverse();
+    for(const turn of turns){
+      const name=turn.content.trim().match(/^([\u4e00-\u9fff]{2,14}?(?:寺|公园|温泉|景区|博物馆|滑雪场|乐园|古镇))(?:的|现在|今天|门票|票价|多少钱|介绍|[？?。])*$/)?.[1];
+      if(name&&!/不要|不能|不查|我的|离线|和|以及|附近|哪儿|哪里/.test(name))return name+'现在的票价'+(ticket[1]?'是'+ticket[1]+'元吗':'多少钱');
+      if(!/^(?:门票|票价|现在|那)/.test(turn.content))break;
+    }
+  }
   if(forecastPlan(q))return q;
   if(/^(携程|美团|同程|去哪儿)\d{1,4}元票今天还能[买订]吗[？?]?$/.test(q)){
     const prior=history.filter(m=>m.role==='user').at(-1)?.content;
@@ -128,7 +137,7 @@ export function contextualLookup(q:string,history:{role:string;content:string}[]
   if(place&&!cityBefore(place.topic,q)){
     const recent=history.slice(-10).reverse();
     const city=recent.filter(m=>m.role==='user').map(m=>cityBefore(place.topic,m.content)).find(Boolean)
-      ||recent.map(m=>cityBefore(place.topic,m.content)).find(Boolean);
+      ||recent.map(m=>cityBefore(place.topic,m.content)).find(c=>c&&recent.some(m=>m.role==='user'&&m.content.includes(c)));
     if(city&&!q.includes(city))q=q.replace(place.topic,city+place.topic);
   }
   return q;

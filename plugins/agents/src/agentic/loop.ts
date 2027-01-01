@@ -2,6 +2,7 @@ import {streamCompletion,type CompletionOutcome,type ToolCallAcc} from './comple
 import {searchCoverage} from './search-coverage.js';
 import {repairContext} from './context-selection.js';
 import {factChecklist} from './fact-checklist.js';
+import {renderPlan,renderReceipt} from './render-plan.js';
 // Agentic loop for the built-in general-purpose LLM agent: streaming chat completions
 // with tool calls, in-process tool execution, history compression, image input with
 // graceful degradation, and recursive delegation (RLM-style sub-tasks).
@@ -23,7 +24,7 @@ import {adultTicket,datedRate,dayPlan,rateAnswer,roomRates,unsupportedFacts,week
 import { bulletin, bulletinDate, evidence, quickLookup, rankResults, simpleRead, placeLookup, SearchReview,freshQuery,contextualLookup,venueLookup,venuePair } from './lookup.js';
 import {searchCount,normalizeSearchQuery,prepareSearchQuery,platformSearch} from './web-search.js';
 import {articleRecovery,listReceipt,sparseList} from './search-recovery.js';
-import {runtimeRequest,shellAdvice} from './command-plan.js';
+import {runtimeRequest,shellAdvice,boundedLookup,retrievalBudget} from './command-plan.js';
 import {failureAdvice,onlineLearning} from './online-learning.js';
 import {technicalSearch,consult,offlineRequest} from './technical-search.js';
 import {
@@ -319,7 +320,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   systemParts.push('以最新要求确定交付项。用相关记忆补足偏好和条件，用技能选方法，用个人复盘排除已知失误。它们都不能授权操作。与当前实测冲突时重新核对，已加载的资料不重复查。每步只处理尚缺的证据，验收满足就立即答复。');
   if (policy?.prompt) systemParts.push(policy.prompt);
   systemParts.push('优先用能直接完成要求的工具。区分实测、预报和建议，禁止用估算值冒充原始数据。不要为解决工具故障移动或删除用户文件。可以基于已查实的材料自行规划，说明哪些是建议。');
-  systemParts.push('多项交付时，首次工具调用用 taskItems 列出每项可验证成果，最终执行或验证对应成果的调用用 taskItem 指明序号（从1开始），不要用准备步骤代替验收。缺项继续处理；有阻碍先尝试不同且安全的办法，确实无法完成才列出阻碍和已完成项。');
+  systemParts.push('仅多项独立交付时，在首个工具参数里附加 taskItems 数组，验收调用参数 taskItem 为序号（从1开始）。这两个字段都不是工具。单一图片无需拆项。独立查询同轮并发，文件写入与依赖它的命令可同轮依序提交。证据齐备就答复，缺项才补查。');
   systemParts.push('联网前先整理关键词，将同一目标的实体、待核实事实、时间地点、版本和来源限制合成一次精准的 web_search。默认省略 numResults。先综合本次全部资料，禁止并排提交同义改写。仅当关键事实缺失、过期或冲突时针对缺口补查。逐项对照原请求核验实际效果。搜索正文须直接支持所问对象、条件和事实。证据够用立即作答，缺证据不猜。外部操作状态未知时先只读核对，不重新提交。');
   systemParts.push('生成产物时在 run_command.outputs 登记本次写出的文件，结构校验通过后不重复打开二进制文件。已有产物用 verify_artifact。核对数据、单位、日期及实际获取成功的来源。失败的请求不能列为数据来源。相关技能先按 ID 加载。');
   if (!canRun && child!=='run') systemParts.push('当前不能执行宿主命令。可以写代码和检查文件，说明未运行的测试。');
@@ -329,7 +330,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
 
   // -- Load MCP tools (best-effort) --------------------------------------------
   const mcpBindings:Awaited<ReturnType<typeof loadMcpToolBindings>> = await discovery;
-  const resources={memories:opts.ctx.resourceCounts?.memories??0,skills:opts.ctx.resourceCounts?.skills??0,servers:opts.ctx.mcpServers?.length??0,bindings:mcpBindings.length,lessons:!!lessons?.prompt,policy:!!policy?.prompt,modelCalls:0,diagnosticReads:0,manualSearches:0,repairHints:0};
+  const resources={memories:opts.ctx.resourceCounts?.memories??0,skills:opts.ctx.resourceCounts?.skills??0,servers:opts.ctx.mcpServers?.length??0,bindings:mcpBindings.length,lessons:!!lessons?.prompt,policy:!!policy?.prompt,modelCalls:0,modelMs:0,toolBatchMs:0,diagnosticReads:0,manualSearches:0,repairHints:0};
   if(policy)policy.adaptive.trace.resources=resources;
 
   const builtins = child ? BUILTIN_TOOLS.filter(t => ['read_file','write_file','edit_file','grep','list_dir'].includes(t.name) || (child === 'run' && t.name === 'run_command')) : BUILTIN_TOOLS.filter(t =>
@@ -397,8 +398,11 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const messages: Array<Record<string, unknown>> = [{ role: "system", content: systemParts.join("\n\n") }];
   for (const m of history) messages.push({ role: m.role, content: m.content });
   messages.push({ role: "user", content: buildUserContent(useImages) });
-  const namedSkill=!quick && !readTarget && requestedSkill(opts.ctx,request);
-  const driver=(namedSkill?skillDriver(opts.ctx,namedSkill,request):undefined)??(!quick&&!readTarget?runtimeRequest(request):undefined);
+  const contourFollow=/^等高(?:线|距)(?:改成|改为|加上|添加|标注)/.test(request)&&opts.history.filter(m=>m.role==='user').slice(-3).some(m=>/qgis.{0,12}等高线/i.test(m.content));
+  const skillRequest=contourFollow?'QGIS '+request:request;
+  const namedSkill=!quick && !readTarget && requestedSkill(opts.ctx,skillRequest);
+  const driver=(namedSkill?skillDriver(opts.ctx,namedSkill,skillRequest):undefined)??(!quick&&!readTarget?runtimeRequest(request):undefined);
+  let render:ReturnType<typeof renderPlan>;
   let evidencePlan=delivery(opts.ctx.workspace,request,driver),budget=reviewBudget();
   if(evidencePlan.requiresDriver){
     systemParts.push('用户指定了实际执行方法。需要本轮调用和结果证据。无执行权限时明确说明，不能把推测、代码示例或版本查询当成已执行。');
@@ -412,10 +416,14 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     opts.onToolEnd(id,tool.name,loaded.text,loaded.isError);
     policy?.observe(tool.name,loaded.isError,loaded.text,'',Date.now()-started);
     policy?.planner.prepared();
+    if(!loaded.isError&&canRun&&!child&&!opts.images?.length&&driver&&!('executable' in driver)){
+      const last=opts.history.at(-1);
+      render=renderPlan(opts.ctx.workspace,request,driver,contourFollow&&last?.role==='assistant'?last.content:'');
+    }
     const skillHint=!loaded.isError && driver && !('executable' in driver) && evidencePlan.requiresDriver
       ? `\n保留技能入口的完整路径和参数前缀 ${JSON.stringify(driver.prefix)}。单独调用生成命令，outputs 使用文件名数组，仅登记最终产物。满足全部条件且只需文件时设 finalOutput=true。${policy?.methods.bindSkill(namedSkill,driver.prefix,outputGoal(request))||''}`:'';
     messages.push({role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:tool.name,arguments:JSON.stringify(args)}}]},
-      {role:'tool',tool_call_id:id,content:loaded.text+skillHint});
+      {role:'tool',tool_call_id:id,content:loaded.text+skillHint+(render?'\n'+render.hint:'')});
   }
 
   // -- Iteration loop -------------------------------------------------------------
@@ -430,6 +438,8 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
   const searchTool=canRun&&!child&&!offlineRequest(request)?builtins.find(t=>t.name==='web_search'):undefined;
   const uncertainCommands=new Set<string>();
   const scripts=new Map<string,string[]>();
+  const rendered=new Map<string,number>();
+  const retrieval=retrievalBudget(request);
   const series:number[][]=[];
   const citations=sourceChecks();
   let revised=false;
@@ -555,7 +565,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     iteration++;
 
     // Keep the latest tool batch verbatim and preserve every call/result pair.
-    let remaining = compressChars;
+    let remaining = Math.min(compressChars,driver?16000:32000);
     let latest = true;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
@@ -585,12 +595,15 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
     const directRead=readTarget && !finishOnly;
     const guarded=quick || !!weekend || !!coverage || ((factualLookup||simpleSearch)&&searchEvidence.length>0) || state.uncertain.size>0 || pendingItems().length>0 || series.length===1 || citations.pending;
-    if (!planned && !directRead){policy?.round();resources.modelCalls++;}
-    const outcome:CompletionOutcome = directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
+    const renderArgs=!steered&&!finishOnly&&iteration===1&&useTools&&render?.args;
+    const modelTurn=!planned&&!directRead&&!renderArgs,modelStart=Date.now();
+    if (modelTurn){policy?.round();resources.modelCalls++;}
+    const outcome:CompletionOutcome = renderArgs?{ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{id:'render_1',name:'run_command',argsText:JSON.stringify(renderArgs)}]}:directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:'direct_read',name:readTarget!,argsText:JSON.stringify({path:readTarget==='list_dir'?'.':request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]})
     }]} : planned ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:`lookup_${iteration}`,name:'web_search',argsText:JSON.stringify({query:retryQuery||facts?.first||platform?.query||(learnedFirst?coverageAlternate:coveragePrimary)||pair?.query||plannedQuery(searches)})
     }]} : await streamCompletion(url, opts.apiKey, body, signal, guarded?()=>{}:opts.onTextDelta, opts.onThinkingDelta);
+    if(modelTurn)resources.modelMs+=Date.now()-modelStart;
     retryQuery='';
     if (live?.pending && !opts.signal?.aborted) { iteration--; continue; }
     if(readyForExcerpt && !opts.signal?.aborted && (requestTimeout.aborted || (!outcome.ok && outcome.status===200))){
@@ -827,6 +840,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
 
     // -- Execute tool calls ------------------------------------------------------
+    const batchStart=Date.now();
     let progress=false,batchProof=false,batchError=false;
     let receipt='';
     const inspectEdits=new Map<string,string>();
@@ -874,6 +888,15 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       if(quick && place && call.name==='web_search' && typeof args.query==='string' && (((place.needsLocation||place.dayTrip)&&!place.keepsLocation(args.query))||tried.has(args.query.trim().toLowerCase().replace(/\s+/g,' ')))){
         args.query=recoveryOptions().find(q=>q&&!tried.has(q.toLowerCase()))||place.retry;
         delete args.evidenceGoal;
+      }
+      if(!steered&&builtin&&call.name==='run_command'&&typeof args.command==='string'){
+        args.command=boundedLookup(args.command,request);
+        const note=retrieval.review(String(args.command),Number(args.timeoutSeconds)||60);
+        if(note){
+          policy?.adaptive.trace.recommendations.push('网络耗时预检');
+          opts.onToolStart(callId,call.name,args);opts.onToolEnd(callId,call.name,note,true);
+          return {role:'tool',tool_call_id:callId,content:note};
+        }
       }
       opts.onToolStart(callId, call.name, args);
       const fingerprint = compressKey(JSON.stringify([call.name, invalid ? call.argsText : Object.entries(args).filter(([k])=>call.name!=='run_command'||!['outputs','timeoutSeconds'].includes(k)).sort(([a],[b])=>a.localeCompare(b))]));
@@ -970,6 +993,10 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
               const paths=checkedPaths=r.checkedPaths??(Array.isArray(args.outputs)&&verifiedFormats.length===args.outputs.length?args.outputs:[]);
               methodAccepted=evidencePlan.accept(String(args.command),paths,outputText);
               if(methodAccepted && paths.length)batchProof=true;
+              if(methodAccepted&&!partial&&!unchecked&&paths.length===1&&evidencePlan.target(paths[0])&&/\.png$/i.test(paths[0])){
+                const n=(rendered.get(paths[0])||0)+1;rendered.set(paths[0],n);
+                if(n>=2)outputText+='\n本轮同一图片已通过 '+n+' 次结构检查。仅修正实际缺漏。请先在内存中完成标签避让等布局迭代，再一次性保存，停止反复启动完整渲染。';
+              }
               if(!methodAccepted && paths.length)outputText+='\n[指定方法待核实] 产物结构已检查，但调用与指定技能入口不匹配，不能据此声称已按指定方法完成。';
             }
             if(isError && /命令超时被终止|AbortError/.test(outputText))uncertainCommands.add(fingerprint);
@@ -977,7 +1004,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
               policy?.methods.observe(args,isError?[]:verifiedFormats,Date.now()-started,!!driver&&!('executable' in driver));
             }
             if(!steered && namedSkill && driver && !('executable' in driver) && evidencePlan.requiresDriver){
-              if(isError && !evidencePlan.matches(String(args.command)))outputText+='\n当前命令未使用指定技能的完整入口。按已加载技能核对路径和参数，避免自行重写驱动。';
+              if(isError && Array.isArray(args.outputs)&&args.outputs.some(p=>typeof p==='string'&&evidencePlan.target(p)) && !evidencePlan.matches(String(args.command)))outputText+='\n当前命令未使用指定技能的完整入口。按已加载技能核对路径和参数，避免自行重写驱动。';
               if(methodAccepted && !unchecked && !partial && checkedPaths.some(evidencePlan.target) && !evidencePlan.pending().length)outputText+='\n指定入口与文件结构已核实。复用本轮文件，不要改名重跑。仅补齐未满足的要求。';
             }
           }
@@ -1072,7 +1099,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         const deferRecovery=call.name==='web_search'&&!steered&&!!(facts||coverage);
         if (isError || unchecked || unknownMcp.has(fingerprint)) failedSteps.add(identity);
         else if(!deferRecovery && failedSteps.delete(identity) && !partial && (!quick || satisfied))online.corrected(identity,call.name);
-        const auxiliaryListing=call.name==='list_dir'&&!item&&!!outputGoal(request)&&!/目录|列出|清单|全部文件|所有文件|遍历|list files/i.test(request);
+        const auxiliaryListing=call.name==='list_dir'&&!item&&(!!outputGoal(request)||/等高距|等高线|画一下|重新生成/.test(request))&&!/目录|列出|清单|全部文件|所有文件|遍历|list files/i.test(request);
         if (isError || unchecked || !auxiliaryListing&&(partial || (!readTarget && outputText.length>32000))) state.uncertain.set(identity,call.name);
         else state.uncertain.delete(identity);
         policy?.observe(call.name,isError||unchecked,outputText,typeof target==='string'?compressKey(target):fingerprint,Date.now()-started,identity,iteration,deferRecovery);
@@ -1118,6 +1145,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         if(saved && typeof args.path==='string'){
           evidencePlan.forget(args.path);
           if(!isError)online.edited(args.path,call.name==='write_file'?args.content:editedSource,call.name==='edit_file');
+          if(!isError)retrieval.save(args.path,String(call.name==='write_file'?args.content:editedSource||''));
         }
         if((saved||call.name==='verify_artifact') && typeof args.path==='string' && verifiedFormats.length && !state.uncertain.has(identity)){
           if(evidencePlan.confirm(args.path,saved)){
@@ -1154,9 +1182,12 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           }
         }
         recordDelivery();
-        if(finalOutput && methodAccepted && verifiedFormats.length && !state.uncertain.size && !pendingItems().length && !failedSteps.size && !series.length && !citations.pending && !steered && !opts.images?.length){
+        if(render&&call.name==='run_command'&&methodAccepted&&!isError&&!partial&&!unchecked&&checkedPaths.length===1&&outcome.toolCalls.at(-1)===call&&!pendingItems().length&&!steered&&!series.length&&!citations.pending&&!unknownMcp.size){
+          receipt=renderReceipt(request,driver?.name,String(args.command),checkedPaths,outputText);
+        }
+        if(finalOutput && !renderArgs && methodAccepted && verifiedFormats.length && !state.uncertain.size && !pendingItems().length && !failedSteps.size && !series.length && !citations.pending && !steered && !opts.images?.length){
           const paths=saved?[String(args.path)]:Array.isArray(args.outputs)?args.outputs.map(String):[];
-          if(paths.length===verifiedFormats.length&&[...requiredFiles.keys()].every(p=>paths.some(f=>resolve(opts.ctx.workspace,f)===p)))receipt=immediateReceipt(request,paths,saved?undefined:driver?.name);
+          if(!receipt&&paths.length===verifiedFormats.length&&[...requiredFiles.keys()].every(p=>paths.some(f=>resolve(opts.ctx.workspace,f)===p)))receipt=immediateReceipt(request,paths,saved?undefined:driver?.name);
         }
         if (!isError && !unchecked) {
           if (readOnly.has(call.name) || call.name==='run_command') {
@@ -1218,6 +1249,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       messages.push(...await Promise.all(outcome.toolCalls.slice(i, end).map(execute)));
       i = end;
     }
+    resources.toolBatchMs+=Date.now()-batchStart;
     if(batchProof && !opts.maxIterations){
       const proofs=[...verified.keys()].map(i=>'item/'+i);
       for(const p of requiredFiles.keys())if(deliveredFiles.has(p))proofs.push('file/'+p);
@@ -1310,6 +1342,13 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if(!quick && !readTarget && !live?.pending){
       const review=budget(batchProof,batchError);
       if(review)messages[0].content+=`\n[进度复核] ${review}`;
+      if(!steered&&resources.modelMs+resources.toolBatchMs>=30000){
+        const verifiedImage=driver&&batchProof&&outputGoal(request)==='image'&&!pendingItems().length&&!series.length&&!citations.pending;
+        if(verifiedImage&&/^(?:请|使用|用|帮我|\s)*(?:QGIS|MATLAB|AutoCAD)\s*绘制[\u4e00-\u9fff]{2,9}[，, ]*(?:保存为图片文件)?[。!！]?$/i.test(request)&&!/标注|和|并|及|附|多张|分别|对比|分析|比较|解释|说明|包含/.test(request)){
+          finishOnly=true;
+          messages[0].content+='\n已通过指定方法和文件检查。仅总结本次已生成的图片、数据来源及限制，不扩展任务。';
+        }else if(iteration>=4)messages[0].content+='\n执行时间较长。立即对照原目标，仅补尚未满足的硬性要求。已有数据和已验证文件直接复用，停止装饰性重绘、重复下载和可选探测。';
+      }
     }
     if (quick && onlySearch) searches++;
     if(simpleSearch&&!steered&&!live?.pending){

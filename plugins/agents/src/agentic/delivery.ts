@@ -7,11 +7,11 @@ import type {AgenticContext,ToolExecResult} from './builtin-tools.js';
 // Target types, never task-specific filenames. Only classify requests for new outputs.
 export function outputKind(q:string){
   if(/不要|无需|禁止|不必|如何|怎么|示例|讲解|是否|能否|解释|教程|do not|how to/i.test(q))return '';
-  if(!/保存|生成|制作|输出|导出|绘制|画图|另存|export|render|save|create/i.test(q))return '';
+  if(!/保存|生成|制作|输出|导出|绘制|画图|画一下|画出|另存|export|render|save|create/i.test(q))return '';
   if(/图片文件|图像文件|为图片|成图片|为图像|as (?:an? )?image/i.test(q))return 'image';
   const ext=q.match(/(?:保存为|输出为|导出为|生成|另存为|save as|export to)\s*(png|jpeg|jpg|pdf|csv|json|shp)\b/i)?.[1];
   if(ext)return formatOf('.out.'+ext);
-  return /(?:绘制|生成|画出).{0,36}(?:曲线|抛物线|折线图|柱状图|散点图|热图|热力图)/.test(q)&&!/代码|脚本|教程|源文件|交互|模型|网页|svg|pdf/i.test(q)?'image':'';
+  return /(?:绘制|生成|画出|画一下).{0,36}(?:曲线|抛物线|折线图|柱状图|散点图|热图|热力图|分布图|等高线图|地图)|(?:曲线|分布图|等高线图|地图)画一下/.test(q)&&!/代码|脚本|教程|源文件|交互|模型|网页|svg|pdf/i.test(q)?'image':'';
 }
 export function outputGoal(q:string){
   const types=[...new Set(requestedOutputs(q).map(formatOf))].sort();
@@ -51,7 +51,7 @@ export function delivery(workspace:string,request:string,driver?:{name:string;pr
   let invoked=false;
   const matches=(cmd:string)=>{
     if(!driver)return true;
-    const line=cmd.trim().replaceAll('/','\\').toLowerCase(),prefix=driver.prefix.replaceAll('/','\\').toLowerCase();
+    const line=cmd.trim().replace(/\s+2>&1$/,'').replaceAll('/','\\').toLowerCase(),prefix=driver.prefix.replaceAll('/','\\').toLowerCase();
     if(driver.executable){
       const launch=line.match(/^(?:"([^"]+)"|(\S+))\s+(.+)$/);
       return !!launch && !/[&|;\r\n]/.test(line.replace(/"[^"\r\n]*"/g,'')) &&
@@ -59,13 +59,17 @@ export function delivery(workspace:string,request:string,driver?:{name:string;pr
     }
     return (line===prefix||line.startsWith(prefix+' '))&&!/[&|\r\n]/.test(line)&&!/^[-/\\]*(?:v|version|help|ver|h)\b/i.test(line.slice(prefix.length).trim());
   };
-  function snapshot(){
+  function snapshot(folder=''){
     if(!kind&&!named.size)return;
     const found=new Map<string,string>();
     try{
-      const list=readdirSync(workspace,{withFileTypes:true});if(list.length>512)return;
-      for(const e of list)if(e.isFile()&&relevant(e.name)){
-        const s=lstatSync(resolve(workspace,e.name));if(s.nlink===1)found.set(e.name,`${s.ino}/${s.size}/${s.mtimeMs}/${s.ctimeMs}`);
+      const dir=resolve(workspace,folder);
+      if(folder&&!lstatSync(dir,{throwIfNoEntry:false})?.isDirectory())return;
+      const list=readdirSync(dir,{withFileTypes:true});if(list.length>4096)return;
+      for(const e of list)if(e.isFile()){
+        const path=folder?folder+'/'+e.name:e.name;
+        if(!relevant(path))continue;
+        const s=lstatSync(resolve(workspace,path));if(s.nlink===1)found.set(path,`${s.ino}/${s.size}/${s.mtimeMs}/${s.ctimeMs}`);
       }
       return found;
     }catch{return;}
@@ -83,7 +87,8 @@ export function delivery(workspace:string,request:string,driver?:{name:string;pr
     forget(path:string){const p=resolve(workspace,path);results.delete(p);candidates.delete(p);},
     confirm(path:string,write:boolean){
       const p=resolve(workspace,path),candidate=candidates.get(p);
-      if(!relevant(path)||(!write&&(!candidate||snapshot()?.get(path)!==candidate.version)))return false;
+      const folder=path.match(/^([-\w\u4e00-\u9fff]+)\//)?.[1];
+      if(!relevant(path)||(!write&&(!candidate||snapshot(folder)?.get(path)!==candidate.version)))return false;
       const native=!write&&!!candidate?.native;
       results.set(p,{type:formatOf(p),native});candidates.delete(p);
       return !needsDriver||native;
@@ -95,7 +100,8 @@ export function delivery(workspace:string,request:string,driver?:{name:string;pr
     },
     async execute(name:string,args:Record<string,unknown>,checkWrite:boolean,run:()=>Promise<ToolExecResult>,verify:(path:string)=>Promise<ToolExecResult>){
       const command=name==='run_command';
-      const before=command && (!Array.isArray(args.outputs)||!args.outputs.length)?snapshot():undefined;
+      const folder=String(args.command||'').match(/^\s*cd\s+([-\w\u4e00-\u9fff]+)\s*&&\s*/)?.[1];
+      const before=command && (!Array.isArray(args.outputs)||!args.outputs.length)?snapshot(folder):undefined;
       const r=await run();
       if(r.isError)return r;
       // A script or intermediate file without a validator cannot invalidate a
@@ -107,7 +113,7 @@ export function delivery(workspace:string,request:string,driver?:{name:string;pr
       }
       let path=(name==='write_file'||name==='edit_file') && typeof args.path==='string' && (checkWrite||relevant(args.path)) && formatOf(args.path)!=='other'?args.path:'';
       if(before){
-        const changed=[...(snapshot()||[])].filter(([p,v])=>before.get(p)!==v);
+        const changed=[...(snapshot(folder)||[])].filter(([p,v])=>before.get(p)!==v);
         if(changed.length===1){path=changed[0][0];args.outputs=[path];}
         else if(changed.length>1&&!r.partial){
           for(const [file,version] of changed){

@@ -644,7 +644,8 @@ export function createSearch(sources: Source[], now = Date.now) {
     if(!winner&&local)await attempt(order[cursor++]);
     if(!winner && cursor<order.length){
       let timer:ReturnType<typeof setTimeout>|undefined;
-      const deadline=setTimeout(()=>{failures.push('备用搜索超时');recordTimeout();controller.abort();},6500);
+      const fallbackBudget=(coverage||directory)&&primary&&local?2000:6500;
+      const deadline=setTimeout(()=>{failures.push('备用搜索超时');recordTimeout();controller.abort();},fallbackBudget);
       function recordTimeout(){
         // An unfinished request is not a cooldown. Leave untried providers eligible.
         for(const [source,started] of active)feedback?.record({source,status:'offline',ms:now()-started});

@@ -158,6 +158,15 @@ function safeSegment(value: string): string {
 function statFingerprint(st: { size: number; mtimeMs: number }): string {
   return `${st.size}:${Math.trunc(st.mtimeMs)}`;
 }
+
+// Only fan out independent siblings. Directories stay serial so recursion
+// never multiplies the number of active filesystem requests.
+async function eachFile<T>(files:T[],work:(file:T)=>Promise<void>){
+  let cursor=0;
+  await Promise.all(Array.from({length:Math.min(8,files.length)},async()=>{
+    while(cursor<files.length)await work(files[cursor++]);
+  }));
+}
 const MIME: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
@@ -728,19 +737,21 @@ export class FilesService extends Service {
           }
           await mkdir(dstAbs, { recursive: true });
           await mirror(srcAbs, dstAbs, rel);
-        } else if (ent.isFile()) {
-          expectedFiles.add(rel);
-          try {
-            const s = await stat(srcAbs);
-            const d = await stat(dstAbs).catch(() => null);
-            if (!d || d.size !== s.size || Math.trunc(d.mtimeMs) !== Math.trunc(s.mtimeMs)) {
-              await mkdir(dirname(dstAbs), { recursive: true });
-              await copyFile(srcAbs, dstAbs);
-              await utimes(dstAbs, s.atime, s.mtime).catch(() => {});
-            }
-          } catch { /* ignore sync errors */ }
         }
       }
+      await eachFile(entries.filter(e=>e.isFile()),async ent=>{
+          const rel=relDir?`${relDir}/${ent.name}`:ent.name;
+          const srcAbs=join(srcDir,ent.name),dstAbs=join(dstDir,ent.name);
+          expectedFiles.add(rel);
+          try {
+            const [s,d]=await Promise.all([lstat(srcAbs),lstat(dstAbs).catch(()=>null)]);
+            if(!s.isFile()||d&&!d.isFile())return;
+            if (!d || d.size !== s.size || Math.trunc(d.mtimeMs) !== Math.trunc(s.mtimeMs)) {
+              await copyFile(srcAbs, dstAbs);
+              await utimes(dstAbs, s.atimeMs/1000, s.mtimeMs/1000).catch(() => {});
+            }
+          } catch { /* ignore sync errors */ }
+      });
     };
     await mirror(src, dst, "");
     const prune = async (dirAbs: string, relDir: string): Promise<void> => {
@@ -748,6 +759,7 @@ export class FilesService extends Service {
       try { entries = await readdir(dirAbs, { withFileTypes: true }); } catch { return; }
       for (const ent of entries) {
         const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        if(ent.isFile()&&expectedFiles.has(rel))continue;
         const abs = join(dirAbs, ent.name);
         const lst = await lstat(abs).catch(() => null);
         if (!lst) continue;
@@ -785,12 +797,12 @@ export class FilesService extends Service {
         if (ent.isDirectory()) {
           if (isSkippedDir(dirAbs, ent.name)) continue;
           await walk(abs, rel);
-        } else if (ent.isFile()) {
-          const st = await stat(abs).catch(() => null);
-          if (!st || st.size > 64 * 1024 * 1024) continue;
-          out.set(rel, statFingerprint(st));
         }
       }
+      await eachFile(entries.filter(e=>e.isFile()),async ent=>{
+        const st=await lstat(join(dirAbs,ent.name)).catch(()=>null);
+        if(st?.isFile()&&st.size<=64*1024*1024)out.set(relDir?`${relDir}/${ent.name}`:ent.name,statFingerprint(st));
+      });
     };
     await walk(root, "");
     return out;
