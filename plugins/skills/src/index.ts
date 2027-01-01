@@ -68,6 +68,28 @@ function rowToSkill(r: any, user: UserPublic, grant: number | null) {
   };
 }
 
+// Only index metadata. Fetch the current document through the memory API on demand.
+function toolMemories(db:SqliteDatabase, owner:string, registered:Set<string>){
+  if(!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'"))return [];
+  const rows=db.all<{id:string;title:string;tags_json:string}>(`SELECT id,title,tags_json FROM memories
+    WHERE scope='user' AND owner_user_id=? AND enabled=1 ORDER BY updated_at DESC`,owner);
+  const tools=[];
+  for(const row of rows){
+    let tags:string[];
+    try{tags=parseTags(JSON.parse(row.tags_json));}catch{continue;}
+    const explicit=tags.find(t=>/^(?:skill|技能)[:：].+/i.test(t))?.replace(/^(?:skill|技能)[:：]/i,'').trim();
+    const title=row.title.replace(/^(?:本机|当前机器)?(?:已安装|安装了)?\s*/,'');
+    const match=title.match(/^([a-z][\w.+-]*)/i)?.[1];
+    const name=explicit||match;
+    if(!name||name.length>120||registered.has(name.toLowerCase()))continue;
+    if(!explicit&&(!tags.some(t=>t.toLowerCase()===name.toLowerCase())||
+      !(/安装路径|安装信息|已安装|使用指南|操作流程|操作指南|安装目录|installation path|usage guide/i.test(row.title)||tags.some(t=>/^(环境配置|软件安装|技能|skill)$/i.test(t)))))continue;
+    registered.add(name.toLowerCase());
+    tools.push({id:row.id,name,description:row.title,tags,fromMemory:true});
+  }
+  return tools;
+}
+
 export class SkillsService extends Service {
   static inject = ["db", "http", "auth", "rbac", "audit"] as string[];
   constructor(ctx: Context) {
@@ -88,14 +110,19 @@ export class SkillsService extends Service {
       const q = String(rc.query.get("q") || "").trim().toLowerCase();
       const rows = db.all<any>("SELECT * FROM skills ORDER BY updated_at DESC, created_at DESC");
       const grants = this.grantMap("skill", user.id);
+      const mine=rc.query.get('catalog')==='mine';
       const items = rows
         .filter((r) => !scope || normScope(r.scope) === scope)
+        .filter(r=>!mine||(r.scope==='user'?r.owner_user_id===user.id||grants.get(r.id)===1:grants.get(r.id)!==0))
         .filter((r) => canSee(user, r, grants.get(String(r.id)) ?? null))
-        .map((r) => rowToSkill(r, user, grants.get(String(r.id)) ?? null))
+        .map((r) => rowToSkill(r, user, grants.get(String(r.id)) ?? null));
+      const memories=mine&&(!scope||scope==='user')?toolMemories(db,user.id,new Set([learningId,...items.map(s=>s.name.trim().toLowerCase())])):[];
+      const filtered=items
         .filter((r) => !q || r.name.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)));
       const builtin = learningSkill();
       const show = builtin && (!scope || scope === 'system') && [builtin.name, builtin.description, ...builtin.tags].some(s => s.includes(q));
-      rc.sendJson(200, { skills: show ? [builtin, ...items] : items });
+      rc.sendJson(200, { skills: show ? [builtin, ...filtered] : filtered,
+        ...(mine?{toolMemories:memories.filter(m=>[m.name,m.description,...m.tags].join(' ').toLowerCase().includes(q))}:{}) });
     });
 
     http.post("/api/v1/skills", async (rc) => {

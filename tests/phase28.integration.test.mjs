@@ -172,6 +172,18 @@ test("Phase 28: three-tier permissions, skills/MCP/memory resources, plugin scop
   assert.equal((await user.api("POST", "/api/v1/memories", { title: "UserMem", content: "USR_MEM", scope: "user" })).status, 201);
   assert.equal((await user.api("POST", "/api/v1/memories", { title: "Bad", content: "x", scope: "system" })).status, 403);
   const memList = await user.api("GET", "/api/v1/memories");
+  const catalog='/api/v1/skills?catalog=mine';
+  const tool={title:'Blender 5.3 安装路径及 API 注意事项',tags:['blender','3d'],content:'local-only-path'};
+  for(const m of [tool,tool,{...tool,title:'Other 安装路径',tags:['Other'],enabled:false},{...tool,title:'个人笔记',tags:['技能:示例工具']}]){
+    assert.equal((await user.api('POST','/api/v1/memories',m)).status,201);
+  }
+  const personalCatalog=(await user.api('GET',catalog)).data;
+  assert.deepEqual(personalCatalog.toolMemories.map(m=>m.name).sort(),['Blender','示例工具']);
+  assert.ok(!JSON.stringify(personalCatalog).includes(tool.content));
+  const ownAdmin=(await admin.api('GET',catalog)).data;
+  assert.deepEqual(ownAdmin.toolMemories,[]);assert.ok(!ownAdmin.skills.some(s=>s.name==='UserSkill'));
+  assert.equal((await user.api('POST','/api/v1/skills',{name:'blender',content:tool.content})).status,201);
+  assert.deepEqual((await user.api('GET',catalog+'&q=Blender')).data.toolMemories,[]);
   assert.equal(memList.status, 200);
   assert.ok(memList.data.memories.some((m) => m.title === "SystemMem") && memList.data.memories.some((m) => m.title === "AdminMem") && memList.data.memories.some((m) => m.title === "UserMem"));
 

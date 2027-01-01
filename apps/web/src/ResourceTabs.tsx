@@ -43,16 +43,24 @@ export function SkillsTab({ role }: { role: string }) {
   const editor=useRef<HTMLElement>(null);
   const [filter,setFilter]=useState('');
   const [learningOpen,setLearningOpen]=useState(false);
+  const [manageAll,setManageAll]=useState(false);
+  const request=useRef(0);
+  const [memoryDraft,setMemoryDraft]=useState(false);
   const [items, setItems] = useState<any[]>([]);
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const [editing, setEditing] = useState<any | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ name: "", description: "", content: "", tags: "", scope: "user", enabled: true });
   const load = useCallback(async () => {
-    try { setItems((await api<{ skills: any[] }>("/api/v1/skills")).skills || []); } catch (e) { setErr(errMessage(e)); }
-  }, []);
+    const version=++request.current;
+    try {
+      const {skills,toolMemories=[]}=await api<{skills:any[];toolMemories?:any[]}>('/api/v1/skills'+(manageAll?'':'?catalog=mine'));
+      if(version===request.current)setItems([...skills,...toolMemories]);
+    } catch (e) { setErr(errMessage(e)); }
+  }, [manageAll]);
   useEffect(() => { void load(); }, [load]);
   function startEdit(s: any) {
+    setMemoryDraft(false);
     setErr(""); setMsg("");
     setShowForm(true);
     requestAnimationFrame(()=>editor.current?.scrollIntoView({block:'start'}));
@@ -60,12 +68,20 @@ export function SkillsTab({ role }: { role: string }) {
     setEditing(s);
     setForm({ name: s.name, description: s.description || "", content: s.content || "", tags: (s.tags || []).join(", "), scope: s.scope, enabled: s.enabled });
   }
+  async function openMemory(s:any){
+    try{
+      const {memory}=await api<{memory:{content:string;enabled:boolean;scope:string}}>(`/api/v1/memories/${encodeURIComponent(s.id)}`);
+      if(!memory.enabled||memory.scope!=='user')throw Error('记忆已变更，请刷新列表');
+      startEdit(null);setMemoryDraft(true);
+      setForm({name:s.name,description:s.description,content:memory.content,tags:s.tags.join(', '),scope:'user',enabled:true});
+    }catch(e){setErr(errMessage(e));}
+  }
   async function save(e: React.FormEvent) {
     e.preventDefault(); setErr(""); setMsg("");
     try {
       const body = { ...form, tags: form.tags };
       const result=await api<{skill:any}>(editing?`/api/v1/skills/${editing.id}`:'/api/v1/skills',{method:editing?'PATCH':'POST',body:JSON.stringify(body)});
-      setEditing(result.skill);setMsg(editing?'技能已更新':'技能已创建，可继续添加脚本和资源文件');await load();
+      setMemoryDraft(false);setEditing(result.skill);setMsg(editing?'技能已更新':'技能已创建，可继续添加脚本和资源文件');await load();
     } catch (e) { setErr(errMessage(e)); }
   }
   async function remove(s: any) {
@@ -90,11 +106,19 @@ export function SkillsTab({ role }: { role: string }) {
       <SkillInstaller onChange={load}/>
       <section className="card">
         <div className="card-head"><h3>技能列表（{regular.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建技能</button></div>
+        {role==='superadmin'&&<label className="check-row"><input type="checkbox" checked={manageAll} onChange={e=>{setManageAll(e.target.checked);setItems([]);setShowForm(false);setEditing(null);}}/>管理全部账号的已登记技能</label>}
         <div className="inline-form"><input type="search" placeholder="搜索名称、说明或标签" value={filter} onChange={e=>setFilter(e.target.value)}/><button type="button" onClick={()=>void load()}>刷新</button></div>
+        {!manageAll&&<p className="muted small">「个人记忆」表示有使用记录，尚未创建独立技能。给记忆添加「技能:工具名」标签也可在这里显示。</p>}
         <table className="table">
           <thead><tr><th>名称</th><th>级别</th><th>标签</th><th>状态</th><th></th></tr></thead>
           <tbody>
-            {regular.map((s) => (
+            {regular.map((s) => s.fromMemory?(
+              <tr key={'memory-'+s.id}>
+                <td><button type="button" className="skill-link" onClick={()=>void openMemory(s)}>{s.name}</button><div className="muted small">{s.description}</div></td>
+                <td>个人记忆</td><td className="muted small">{s.tags.join(', ')}</td><td>未登记</td>
+                <td><button type="button" className="small-btn" onClick={()=>void openMemory(s)}>预览并创建技能</button></td>
+              </tr>
+            ):(
               <tr key={s.id}>
                 <td><button type="button" className="skill-link" onClick={()=>startEdit(s)}>{s.name}</button><div className="muted small">{s.description}</div></td>
                 <td>{SCOPE_LABEL[s.scope] || s.scope}</td>
@@ -114,15 +138,16 @@ export function SkillsTab({ role }: { role: string }) {
           {readonly&&<button type="button" onClick={async()=>{
             try{
               const {installed}=await api<{installed:string[]}>(`/api/v1/skills/${editing.id}/copy`,{method:'POST'});
-              const {skills}=await api<{skills:any[]}>('/api/v1/skills');setItems(skills);
+              const {skills}=await api<{skills:any[]}>('/api/v1/skills?catalog=mine');await load();
               const copy=skills.find(s=>s.scope==='user'&&s.name===installed[0]&&s.canManage);
               if(copy)startEdit(copy);
             }catch(e){setErr(errMessage(e));}
           }}>复制为个人技能并编辑</button>}
+          {memoryDraft&&<p className="muted small">草稿来自个人记忆。保存后会创建独立的个人技能，原记忆保持不变。</p>}
           <form onSubmit={save}><fieldset disabled={readonly} className="form">
             <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
             <label>描述<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
-            <label>级别<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>{SCOPES.filter((s) => s===form.scope||canUseScope(role, s)).map((s) => <option key={s} value={s}>{SCOPE_LABEL[s]}</option>)}</select></label>
+            <label>级别<select disabled={memoryDraft} value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>{SCOPES.filter((s) => s===form.scope||canUseScope(role, s)).map((s) => <option key={s} value={s}>{SCOPE_LABEL[s]}</option>)}</select></label>
             <label>标签（逗号分隔）<input value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} /></label>
             <label>SKILL.md 内容<textarea rows={8} value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} /></label>
             <label className="check-row"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />启用</label>
