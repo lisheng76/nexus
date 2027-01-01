@@ -3,6 +3,7 @@ import type {Trace} from './adaptation.js';
 import {device} from './experience.js';
 import {outputGoal} from './delivery.js';
 import {searchCoverage} from './search-coverage.js';
+import {factChecklist} from './fact-checklist.js';
 
 // Procedural memory contains only closed vocabulary and counts. Never store
 // exception strings, user questions, script bodies, URLs or model instructions.
@@ -32,7 +33,7 @@ export function taskMemory(db:NonNullable<AgenticContext['db']>,owner:string,kin
   db.run(`CREATE TRIGGER IF NOT EXISTS li_task_memory_forget AFTER DELETE ON li_personal_policy BEGIN
     DELETE FROM li_task_memory WHERE owner=OLD.owner AND kind=OLD.kind; END`);
   if(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"))db.run(`CREATE TRIGGER IF NOT EXISTS li_task_memory_delete_user AFTER DELETE ON users BEGIN DELETE FROM li_task_memory WHERE owner=OLD.id; END`);
-  const family=searchCoverage(request)?.family;
+  const family=factChecklist(request)?'directory':searchCoverage(request)?.family;
   const app=canRun&&request.match(/\b(?:autocad|qgis|blender|python|node|matlab|comsol|gdal|flac2d|flac3d|powershell)\b/i)?.[0].toLowerCase();
   const goal=/不(?:要|用|使用|记录|保存).{0,6}记忆|禁止.{0,6}记忆|忽略记忆|禁用记忆/.test(request)?'':family||[app,outputGoal(request)].filter(Boolean).join('/');
   const pending=new Map<Rule,Set<Trace['steps'][number]>>();

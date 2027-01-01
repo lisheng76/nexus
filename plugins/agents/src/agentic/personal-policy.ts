@@ -189,7 +189,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         }
         localFailures.delete(identity);
       },
-      observe(name:string,error:boolean,output:string,target='',ms=0,stepId?:string,batch=rounds) {
+      observe(name:string,error:boolean,output:string,target='',ms=0,stepId?:string,batch=rounds,deferRecovery=false) {
         const key=knownTools.has(name)?name:name.startsWith('mcp_')?'MCP':'未知';
         const previous=adaptive.trace.steps.length;
         adaptive.observe(key,error,ms,batch,output);
@@ -205,6 +205,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
           unresolved.add(identity);
           if(stepId && adaptive.trace.steps.length>previous && !localFailures.has(identity))localFailures.set(identity,adaptive.trace.steps[previous]);
         } else {
+          if(deferRecovery)return;
           unresolved.delete(identity);
           const step=localFailures.get(identity);
           if(step && step.tool===key && (key==='edit_file'||key==='web_search') && allowed.has(key) && step.round<batch){

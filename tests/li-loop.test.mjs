@@ -15,6 +15,32 @@ const message = (content, ...tool_calls) => Response.json({choices:[{message:{co
 import {searchCoverage} from '../plugins/agents/src/agentic/search-coverage.ts';
 const sourced=(body,title='阜新天气预报',host='www.nmc.cn')=>`搜索来源：测试\nTitle: ${title}\nURL: https://${host}/info\n${body}`;
 
+test('a multi-fact request queries only the missing field, retaining the successful fields without a model turn',async t=>{
+  const {run}=await fixture(t,()=>assert.fail('no model needed'));
+  const queries=[];
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(ctx,args)=>{
+    queries.push(args.query);
+    return {isError:false,text:sourced(queries.length===1?'地址：沈阳市和平区文化路12号。开放时间：09:00-17:00':'联系电话：024-12345678','北方博物馆','museum.example')};
+  });
+  const r=await run({prompt:'查一下北方博物馆的地址、开放时间和电话'});
+  assert.equal(queries.length,2);assert.match(queries[1],/电话/);assert.doesNotMatch(queries[1],/地址|开放时间/);
+  assert.match(r.text,/文化路12号/);assert.match(r.text,/09:00-17:00/);assert.match(r.text,/024-12345678/);
+});
+
+test('multi-field lookup rejects wrong entities and reports unresolved conflicts',async()=>{
+  const {factChecklist}=await import('../plugins/agents/src/agentic/fact-checklist.ts');
+  const plan=factChecklist('北方博物馆门票和开放时间');
+  plan.collect(sourced('成人票30元。开放时间 08:00-17:00','别家博物馆'),false);
+  assert.equal(plan.missing().length,2);
+  plan.collect(sourced('成人票30元。开放时间 08:00-17:00','北方博物馆'),false);
+  plan.collect(sourced('门票50元','北方博物馆','example.org'),false);
+  assert.deepEqual(plan.missing(),['门票']);assert.match(plan.result(),/来源不一致/);
+  assert.equal(factChecklist('北方博物馆门票和开放时间并且保存文件'),undefined);
+  const same=factChecklist('北方博物院地址和电话');
+  same.collect(sourced('地址为沈阳市文化路157号。电话：（024）23205102-5100。地址：辽宁省沈阳市文化路157号','北方博物院'),false);
+  assert.deepEqual(same.missing(),[]);assert.match(same.result(),/23205102-5100/);assert.doesNotMatch(same.result(),/为沈阳/);
+});
+
 test('forecast rows cross years, ignore stale dates and prefer official tables over conflicting snippets',()=>{
   const now=Date.parse('2026-12-31T17:00Z');
   const plan=searchCoverage('阜新这周末天气怎么样',now);

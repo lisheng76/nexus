@@ -1,6 +1,7 @@
 import {streamCompletion,type CompletionOutcome,type ToolCallAcc} from './completion-stream.js';
 import {searchCoverage} from './search-coverage.js';
 import {repairContext} from './context-selection.js';
+import {factChecklist} from './fact-checklist.js';
 // Agentic loop for the built-in general-purpose LLM agent: streaming chat completions
 // with tool calls, in-process tool execution, history compression, image input with
 // graceful degradation, and recursive delegation (RLM-style sub-tasks).
@@ -242,9 +243,11 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     if(opts.signal?.aborted)return interrupted();
     if(!data.isError && !live?.pending){live?.close();opts.onTextDelta(data.text);return {...result,text:data.text};}
   }
-  let quick=!offlineRequest(request) && !opts.ctx.childMode && !opts.images?.length && !requestedOutputs(request).length && !/\bmcp\b|使用.+技能/i.test(request) && quickLookup(request);
+  const publicLookup=!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length&&!/\bmcp\b|使用.+技能/i.test(request);
+  const facts=publicLookup?factChecklist(request):undefined;
+  let quick=publicLookup&&!facts&&quickLookup(request);
   const place=quick ? placeLookup(request) : undefined;
-  const coverage=!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length?searchCoverage(request):undefined;
+  const coverage=publicLookup&&!facts?searchCoverage(request):undefined;
   const forecast=quick?coverage?.forecast:undefined;
   let coverageCalls=0,coverageGap='',rechecked=false;
   let coverageAction:'planned'|'retry'|'model'='model';
@@ -284,7 +287,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }
   }
   const discover=()=>loadMcpToolBindings(opts.ctx.shared || opts.ctx.childMode ? [] : (opts.ctx.mcpServers || []).filter(s=>s.transport==='http'||opts.ctx.userRole==='superadmin')).catch(() => []);
-  const discovery = quick || readTarget || (coverage?.first&&!/mcp/i.test(request)) ? [] : discover();
+  const discovery = quick || readTarget || coverage?.first || facts ? [] : discover();
 
   // -- Prepare history with compression --------------------------------------
   let history = quick ? opts.history.slice(-4) : opts.history;
@@ -515,7 +518,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       review.clear();
       checklist.length=0;verified.clear();reviewed.clear();gaps.clear();receipts.clear();recovered.clear();
       messages[0].content=systemParts.join('\n\n');
-      if (quick || readTarget || (!steered&&coverage?.first&&!mcpBindings.length)) {
+      if (quick || readTarget || (!steered&&(coverage?.first||facts)&&!mcpBindings.length)) {
         quick=false; readTarget=undefined; satisfied=false; fallback=''; messages[0].content=systemParts.join('\n\n');
         mcpBindings.push(...await discover());resources.bindings=mcpBindings.length; openAiTools=schemas();
       }
@@ -578,7 +581,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     const readyForExcerpt=quick && satisfied && !!fallback && !steered && !supporting.length;
     const requestTimeout = AbortSignal.timeout(readyForExcerpt?25_000:300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
-    const planned=!steered&&!finishOnly&&!noSearch&&(retryQuery || (platform&&!simpleCalls)||((venue||pair)&&!searches) || coverage?.first&&!coverageCalls&&iteration===1 || quick && (!!coverage&&!searches || (place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
+    const planned=!steered&&!finishOnly&&!noSearch&&(retryQuery || (platform&&!simpleCalls)||((venue||pair)&&!searches) || (facts||coverage?.first)&&iteration===1 || quick && (!!coverage&&!searches || (place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
     const directRead=readTarget && !finishOnly;
     const guarded=quick || !!weekend || !!coverage || ((factualLookup||simpleSearch)&&searchEvidence.length>0) || state.uncertain.size>0 || pendingItems().length>0 || series.length===1 || citations.pending;
@@ -586,7 +589,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     const outcome:CompletionOutcome = directRead ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
       id:'direct_read',name:readTarget!,argsText:JSON.stringify({path:readTarget==='list_dir'?'.':request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]})
     }]} : planned ? {ok:true,status:200,aborted:false,errorText:'',thinking:'',content:'',toolCalls:[{
-      id:`lookup_${iteration}`,name:'web_search',argsText:JSON.stringify({query:retryQuery||platform?.query||(learnedFirst?coverageAlternate:coveragePrimary)||pair?.query||plannedQuery(searches)})
+      id:`lookup_${iteration}`,name:'web_search',argsText:JSON.stringify({query:retryQuery||facts?.first||platform?.query||(learnedFirst?coverageAlternate:coveragePrimary)||pair?.query||plannedQuery(searches)})
     }]} : await streamCompletion(url, opts.apiKey, body, signal, guarded?()=>{}:opts.onTextDelta, opts.onThinkingDelta);
     retryQuery='';
     if (live?.pending && !opts.signal?.aborted) { iteration--; continue; }
@@ -915,7 +918,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           if (readTarget==='read_file' && args.path!==request.match(/[\w./-]+\.[a-z0-9]+/i)?.[0]) throw new Error('请按用户指定的文件路径读取');
           if (readTarget==='list_dir' && args.path && args.path!=='.') throw new Error('请列出当前目录');
           const alternate=quick && !steered && (Boolean(policy?.alternate)!==Boolean(searches));
-          let goal=quick||coverage&&!steered?request:'';
+          let goal=quick||(coverage||facts)&&!steered?request:'';
           if(quick && call.name==='web_search'){
             const query=String(args.query).trim().toLowerCase().replace(/\s+/g,' ');
             if(tried.has(query))throw new Error('相同检索已尝试，请根据线索选择不同查询或说明缺少什么。');
@@ -927,7 +930,8 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           }
           const searchTurn=sourceTurn;
           if(call.name==='web_search'&&!sourceTurn)firstSearchQuery=String(args.query||'');
-          const learned=call.name==='web_search' && !steered?policy?.adaptive.search(sourceTurn++):undefined;
+          const learned=call.name==='web_search' && !steered?policy?.adaptive.search(searchTurn):undefined;
+          if(call.name==='web_search'&&!steered)sourceTurn++;
           const searchFamily=coverage?.family||place?.name||(fresh?'fresh':'search');
           let recoveryAction:import('./adaptation.js').RecoveryAction|undefined;
           if(call.name==='web_search'&&coverage&&!steered){
@@ -957,6 +961,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
             if(nextSearchAt>Date.now())outputText+='\n当前所有来源都在冷却。不要重复改写查询，先处理已有证据或其他独立步骤。';
           }
           isError = r.isError;
+          if(facts&&!steered&&call.name==='web_search')facts.collect(outputText,isError);
           partial=!!r.partial;
           unchecked=!!r.unchecked;verifiedFormats=r.verified||[];
           citations.observe(call.name,isError,outputText,args.command);
@@ -1064,12 +1069,13 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         const target = call.name === 'run_command' ? args.command : args.path ?? args.id;
         const identity=(item?`item${item}/`:'')+(call.name==='web_search'?'web_search':call.name+':'+(binding?fingerprint:typeof target==='string'?compressKey(target):fingerprint))+
           (call.name==='run_command' && Array.isArray(args.outputs)?'/'+compressKey(JSON.stringify(args.outputs)): '');
+        const deferRecovery=call.name==='web_search'&&!steered&&!!(facts||coverage);
         if (isError || unchecked || unknownMcp.has(fingerprint)) failedSteps.add(identity);
-        else if(failedSteps.delete(identity) && !partial && (!quick || satisfied))online.corrected(identity,call.name);
+        else if(!deferRecovery && failedSteps.delete(identity) && !partial && (!quick || satisfied))online.corrected(identity,call.name);
         const auxiliaryListing=call.name==='list_dir'&&!item&&!!outputGoal(request)&&!/目录|列出|清单|全部文件|所有文件|遍历|list files/i.test(request);
         if (isError || unchecked || !auxiliaryListing&&(partial || (!readTarget && outputText.length>32000))) state.uncertain.set(identity,call.name);
         else state.uncertain.delete(identity);
-        policy?.observe(call.name,isError||unchecked,outputText,typeof target==='string'?compressKey(target):fingerprint,Date.now()-started,identity,iteration);
+        policy?.observe(call.name,isError||unchecked,outputText,typeof target==='string'?compressKey(target):fingerprint,Date.now()-started,identity,iteration,deferRecovery);
         if(verifiedFormats.length)receipts.add(`通过结构检查 ${verifiedFormats.join('、')}`);
         if(call.name==='run_command' && Array.isArray(args.outputs) && args.outputs.length){
           for(const path of args.outputs)if(typeof path==='string'){
@@ -1253,6 +1259,24 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       const hint=policy?.planner.batch(!!pendingItems().length,progress||batchProof,batchProof) || (progress?policy?.adaptive.continuation():'');
       messages[0].content=[...systemParts,hint?'[个人轨迹建议] '+hint:'',online.prompt()].filter(Boolean).join('\n\n');
     }
+    const confirmSearch=()=>{
+      state.uncertain.delete('web_search');
+      if(failedSteps.delete('web_search'))online.corrected('web_search','web_search');
+      policy?.resolveStep('web_search',sourceTurn>1?'web_search':undefined,false,iteration);
+    };
+    if(facts&&onlySearch&&!steered&&!live?.pending&&!opts.signal?.aborted){
+      const missing=facts.missing(),verified=facts.total-missing.length;
+      if(policy){
+        const trace=policy.adaptive.trace;
+        trace.delivery={total:facts.total,verified,recovered:sourceTurn>1?Math.max(0,verified-(trace.delivery?.verified||0)):0};
+        trace.partial=missing.length>0;
+        policy.adaptive.recordRecovery('directory',sourceTurn-1,sourceTurn===1?'planned':'retry',!missing.length);
+      }
+      if(missing.length&&sourceTurn===1&&nextSearchAt<=Date.now()&&iteration+1<maxIterations){retryQuery=facts.next();continue;}
+      if(missing.length)state.uncertain.set('directory','公开信息缺项');
+      else confirmSearch();
+      const text=facts.result();live?.close();opts.onTextDelta(text);return {...result,text};
+    }
     if(coverage && coverageCalls && onlySearch && !steered && !live?.pending && !opts.signal?.aborted){
       const check=coverage.review(place?.topic||'',coverageCalls);
       coverageGap=check.missing;
@@ -1267,7 +1291,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         state.uncertain.set('coverage','检索覆盖');
         if(policy)policy.adaptive.trace.partial=true;
       }else{
-        if(forecast){state.uncertain.delete('web_search');policy?.resolveStep('web_search',coverageCalls>1?'web_search':undefined,false,iteration);}
+        confirmSearch();
         if(place?.dates&&receipt&&roomRates(check.text,place.entity).some(r=>datedRate(r.line,place.dates!)===place.dates![0])){
           state.uncertain.delete('date');if(policy&&!state.uncertain.size)policy.adaptive.trace.partial=false;
         }

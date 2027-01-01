@@ -12,6 +12,20 @@ import {failureAdvice,onlineLearning} from '../plugins/agents/src/agentic/online
 import {repairContext} from '../plugins/agents/src/agentic/context-selection.ts';
 import {classify} from '../plugins/agents/src/agentic/tool-memory.ts';
 
+test('a partial retry is not credited as a verified repair in procedural memory',async t=>{
+  const {ctx,db}=fixture(t);
+  const {BUILTIN_TOOLS}=await import('../plugins/agents/src/agentic/builtin-tools.ts');
+  let n=0;
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>++n%2?{isError:true,text:'搜索失败：未提供所需事实'}:{isError:false,text:'Title: 北方博物馆\nURL: https://museum.example/info\n地址：沈阳市和平区文化路12号。'+(n===4?'电话：024-12345678':'')});
+  const run=()=>runAgenticLoop({ctx,history:[],prompt:'北方博物馆的地址和电话',baseUrl:'https://example.invalid',model:'mock',apiKey:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+  await run();
+  const latest=()=>db.get('SELECT outcome,tools FROM li_task_metrics ORDER BY id DESC LIMIT 1');
+  assert.equal(latest().outcome,'未确认');assert.equal(JSON.parse(latest().tools)._trace.steps[0].repairedBy,undefined);
+  assert.equal(db.get('SELECT verified FROM li_task_memory').verified,0);
+  await run();assert.equal(latest().outcome,'完成');assert.equal(JSON.parse(latest().tools)._trace.steps[0].repairRound,2);
+  assert.equal(db.get('SELECT verified FROM li_task_memory').verified,1);
+});
+
 test('repair after a local edit uses the new line and the exact input even with an absolute command',()=>{
   assert.match(failureAdvice('AssertionError: Choose a fresh output stem'),/未占用/);
   assert.match(failureAdvice('指定下一点或 [圆弧]'),/结束空行/);

@@ -6,6 +6,7 @@ import { hasFacts,placeLookup,rankResults,venueLookup,venuePair } from './lookup
 import {listedRows} from './search-recovery.js';
 import {datedRate,roomRates,tripFacts} from './search-answer.js';
 import {searchCoverage} from './search-coverage.js';
+import {factChecklist} from './fact-checklist.js';
 
 type Source = { name: string; kind?: SearchSourceType; run: (query: string, count: number,signal?:AbortSignal,goal?:string) => Promise<string> };
 class Throttled extends Error {
@@ -358,6 +359,7 @@ export function searxngSource(base:string,name='SearXNG'):Source{
     if(signal?.aborted)throw Error('aborted');
     const limit=Math.min(100,Math.max(count*3,15));
     const coverage=goal?searchCoverage(goal):undefined;
+    const directory=goal?factChecklist(goal):undefined;
     const forecast=coverage?.forecast;
     const fetchQuery=async(q:string,page=1)=>{
       const url=base.replace(/\/+$/,'')+'/search?q='+encodeURIComponent(q)+'&format=json&language=zh-CN&safesearch=0&pageno='+page;
@@ -369,7 +371,7 @@ export function searxngSource(base:string,name='SearXNG'):Source{
       if(/<html\b|challenge|captcha/i.test(res.body.slice(0,300)))throw new Throttled('60');
       // SearXNG aggregates results from several engines; fetch a wider candidate set
       // before evidence filtering so relevant items beyond the first N are not lost.
-      return restrictResults(query,parseSearxng(res.body,limit),!!coverage);
+      return restrictResults(directory?.subject||query,parseSearxng(res.body,limit),!!coverage);
     };
     const nearby=nearbyPlan(query);
     const primary=forecast&&!/site:|[“"]/.test(query)?forecast.topic+(query.includes('七天')?'七天天气预报':'天气预报'):nearby?.query||normalizeSearchQuery(query);
@@ -491,6 +493,7 @@ export function createSearch(sources: Source[], now = Date.now) {
     const leads=new Map<string,string>();
     const place=goal?placeLookup(goal):undefined;
     const coverage=goal?searchCoverage(goal,now()):undefined;
+    const directory=goal?factChecklist(goal):undefined;
     const requestedRows=place?.count;
     const dynamic=timeSensitive(goal||query);
     const evidenceKey=place&&place.topic.length>=4&&!dynamic?user+'|'+place.topic:'';
@@ -502,7 +505,7 @@ export function createSearch(sources: Source[], now = Date.now) {
       return hasList?result:'';
     };
     const recall=()=>{
-      if(coverage&&dynamic)return '';
+      if(directory||coverage&&dynamic)return '';
       if(evidenceKey){
         const saved=topicEvidence.get(evidenceKey);
         if(saved&&saved.expires>now()){const result=checkEvidence(saved.source,saved.text);if(result)return result;}
@@ -567,7 +570,7 @@ export function createSearch(sources: Source[], now = Date.now) {
         const raw = await source.run(source.kind==='qunar'?sightQuery:query, count,controller.signal,evidenceGoal);
         if(winner||controller.signal.aborted)return;
         candidates=(raw.match(/^Title: /gm)||[]).length;
-        const text=candidates?restrictResults(query,raw,!!coverage):raw;
+        const text=candidates?restrictResults(directory?.subject||query,raw,!!coverage):raw;
         if(cooldown.get(source.name)===backoff)cooldown.delete(source.name);
         if (!text.trim()) { record('weak');failures.push(`${source.name} 未返回有效结果`); return; }
         const usable=!goal && /^Title:/m.test(text)?text.split(/\n(?=Title: )/).filter(item=>/^URL: https?:\/\//m.test(item)&&hasFacts(item,query)).join('\n'):text;
@@ -578,6 +581,15 @@ export function createSearch(sources: Source[], now = Date.now) {
         }
         if(!dynamic && usable.split(/\n(?=Title: )/).some(item=>hasFacts(item,goal||query)))remember(usable,source.name);
         const result=`搜索来源：${source.name}\n${usable}`;
+        if(directory){
+          const relevant=usable.split(/\n(?=Title: )/).filter(row=>row.split('\n')[0].includes(directory.subject)&&hasFacts(row));
+          if(!relevant.length){record('weak');failures.push(`${source.name} 未提供所需事实`);return;}
+          const page=`搜索来源：${source.name}\n${relevant.join('\n')}`;
+          directory.collect(page,false);
+          if(directory.missing().length){record('weak');partial.push(page);return;}
+          record('hit',undefined,Math.min(count,relevant.length));winnerKind=source.kind||'';
+          winner=[page,...partial.map(p=>p.slice(p.indexOf('Title: ')))].join('\n');controller.abort();return;
+        }
         if (evidenceGoal) {
           const useful=rankResults(evidenceGoal,result,now());
           const items=text.split(/\n(?=Title: )/);

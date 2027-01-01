@@ -17,6 +17,17 @@ test('Exa and the configured SearXNG run in order before learned fallbacks, with
   assert.deepEqual(events.map(e=>[e.status,e.requested,e.candidates,e.accepted]),[['limited',20,undefined,undefined],['hit',20,2,1]]);
 });
 
+test('directory combines partial pages from the priority sources before stopping',async()=>{
+  const events=[];
+  const search=createSearch([
+    {name:'Exa',async run(){return 'Title: 北方博物馆介绍\nURL: https://museum.example/info\n地址：沈阳市和平区文化路12号。';}},
+    {name:'local',kind:'searxng',async run(){return 'Title: 北方博物馆联系方式\nURL: https://museum.example/contact\n咨询电话：024-12345678。';}},
+  ]);
+  const answer=await search('北方博物馆 地址 电话',20,'u',false,'北方博物馆的地址和电话',{record:e=>events.push(e)});
+  assert.match(answer,/文化路12号/);assert.match(answer,/024-12345678/);
+  assert.deepEqual(events.map(e=>e.status),['weak','hit']);
+});
+
 test('named venue context, comparisons and business hours require the right subject',()=>{
   const q='阜新红玛瑙夜市营业时间是几点到几点';
   const row=(title,body)=>`Title: ${title}\nURL: https://example.org/a\n${body}`;
