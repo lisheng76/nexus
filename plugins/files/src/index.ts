@@ -3,13 +3,15 @@ import { createReadStream, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { deflateRawSync } from "node:zlib";
 import { Context, Service } from "@deepseek-ai/cordis";
-import type { UserPublic } from "@nexus/contracts";
+import { DEFAULT_REMOTE_TRANSFER_BYTES, MAX_REMOTE_TRANSFER_BYTES, MIN_REMOTE_TRANSFER_BYTES, formatSizeLimit, type UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, randomToken, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 import { previewFile, WebPreviews } from "./web-preview";
-import {workspaceImport} from '../../skills/src/packages';
+import {saveStream,workspaceImport} from '../../skills/src/packages';
 import { fileError, transfer, transferStep, writableDirectory, type Endpoint } from "./transfer";
 
 declare module "@deepseek-ai/cordis" {
@@ -28,6 +30,7 @@ interface AuditLike {
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
+const MAX_SKILL_UPLOAD_BYTES = 1024 * 1024 * 1024;
 const MAX_ZIP_BYTES = 200 * 1024 * 1024;
 const MAX_REMOTE_ARCHIVE_BYTES = 32 * 1024 * 1024;
 const SNAPSHOT_SKIP_DIRS = new Set([".git", "node_modules", ".nexus", ".codebuddy", "__pycache__", ".venv", "venv"]);
@@ -35,7 +38,7 @@ const ENV_DIR_RE = /^\.?venv([-_.].*)?$/i;
 const IS_WINDOWS = process.platform === "win32";
 
 let CRC32_TABLE: Uint32Array | null = null;
-function crc32(buf: Buffer): number {
+function crc32Update(crc: number, buf: Buffer): number {
   if (!CRC32_TABLE) {
     CRC32_TABLE = new Uint32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -44,9 +47,12 @@ function crc32(buf: Buffer): number {
       CRC32_TABLE[i] = c >>> 0;
     }
   }
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
+  let c = crc;
+  for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return c;
+}
+function crc32(buf: Buffer): number {
+  return (crc32Update(0xffffffff, buf) ^ 0xffffffff) >>> 0;
 }
 
 export function createZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
@@ -127,6 +133,124 @@ async function collectDirZipEntries(dirAbs: string, rootName: string, out: Array
       out.push({ name, data: await readFile(abs) });
     }
   }
+}
+
+type StreamZipEntry = { name: string; abs: string; size: number; mtimeMs: number };
+
+async function collectStreamZipEntries(dirAbs: string, rootName: string, out: StreamZipEntry[], state: { bytes: number; count: number }, maxBytes: number): Promise<void> {
+  const items = await readdir(dirAbs, { withFileTypes: true });
+  for (const ent of items) {
+    if (ent.isSymbolicLink()) continue;
+    const abs = join(dirAbs, ent.name);
+    const name = `${rootName}/${ent.name}`;
+    if (ent.isDirectory()) {
+      await collectStreamZipEntries(abs, name, out, state, maxBytes);
+    } else if (ent.isFile()) {
+      if (++state.count > 50000) throw new HttpError(413, "ARCHIVE_TOO_LARGE", "文件夹文件过多");
+      const info = await stat(abs);
+      if (state.bytes + info.size > maxBytes) throw new HttpError(413, "ARCHIVE_TOO_LARGE", `远程传输文件不能超过 ${formatSizeLimit(maxBytes)}`);
+      state.bytes += info.size;
+      out.push({ name, abs, size: info.size, mtimeMs: info.mtimeMs });
+    }
+  }
+}
+
+function dosDateTime(ms: number) {
+  const d = new Date(ms);
+  return {
+    time: ((d.getHours() & 31) << 11) | ((d.getMinutes() & 63) << 5) | ((d.getSeconds() >> 1) & 31),
+    date: (((d.getFullYear() - 1980) & 127) << 9) | (((d.getMonth() + 1) & 15) << 5) | (d.getDate() & 31),
+  };
+}
+
+async function streamDirectoryZip(res: any, rootAbs: string, rootName: string, maxBytes: number): Promise<void> {
+  const entries: StreamZipEntry[] = [];
+  await collectStreamZipEntries(rootAbs, rootName, entries, { bytes: 0, count: 0 }, maxBytes);
+  if (entries.length > 65534) throw new HttpError(413, "ARCHIVE_TOO_LARGE", "文件夹文件过多");
+  const central: Array<{ name: Buffer; crc: number; size: number; time: number; date: number; offset: number }> = [];
+  let offset = 0;
+  res.writeHead(200, {
+    "content-type": "application/zip",
+    "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(rootName)}.zip`,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  async function* generate(): AsyncGenerator<Buffer> {
+    for (const entry of entries) {
+      const nameBuf = Buffer.from(entry.name, "utf8");
+      if (offset + 30 + nameBuf.length + entry.size + 16 > 0xfffffff0) throw new HttpError(413, "ARCHIVE_TOO_LARGE", "远程传输文件过大");
+      const { time, date } = dosDateTime(entry.mtimeMs);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(0x0808, 6);
+      local.writeUInt16LE(0, 8);
+      local.writeUInt16LE(time, 10);
+      local.writeUInt16LE(date, 12);
+      local.writeUInt32LE(0, 14);
+      local.writeUInt32LE(0, 18);
+      local.writeUInt32LE(0, 22);
+      local.writeUInt16LE(nameBuf.length, 26);
+      local.writeUInt16LE(0, 28);
+      yield local;
+      yield nameBuf;
+      let crc = 0xffffffff;
+      let written = 0;
+      for await (const chunk of createReadStream(entry.abs)) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        written += buf.length;
+        if (written > entry.size) throw new HttpError(409, "FILE_CHANGED", "文件发生变化，已停止传输");
+        crc = crc32Update(crc, buf);
+        yield buf;
+      }
+      if (written !== entry.size) throw new HttpError(409, "FILE_CHANGED", "文件发生变化，已停止传输");
+      const finalCrc = (crc ^ 0xffffffff) >>> 0;
+      const descriptor = Buffer.alloc(16);
+      descriptor.writeUInt32LE(0x08074b50, 0);
+      descriptor.writeUInt32LE(finalCrc, 4);
+      descriptor.writeUInt32LE(entry.size, 8);
+      descriptor.writeUInt32LE(entry.size, 12);
+      yield descriptor;
+      central.push({ name: nameBuf, crc: finalCrc, size: entry.size, time, date, offset });
+      offset += 30 + nameBuf.length + entry.size + 16;
+    }
+    const centralStart = offset;
+    let centralSize = 0;
+    for (const record of central) {
+      const header = Buffer.alloc(46);
+      header.writeUInt32LE(0x02014b50, 0);
+      header.writeUInt16LE(20, 4);
+      header.writeUInt16LE(20, 6);
+      header.writeUInt16LE(0x0808, 8);
+      header.writeUInt16LE(0, 10);
+      header.writeUInt16LE(record.time, 12);
+      header.writeUInt16LE(record.date, 14);
+      header.writeUInt32LE(record.crc, 16);
+      header.writeUInt32LE(record.size, 20);
+      header.writeUInt32LE(record.size, 24);
+      header.writeUInt16LE(record.name.length, 28);
+      header.writeUInt16LE(0, 30);
+      header.writeUInt16LE(0, 32);
+      header.writeUInt16LE(0, 34);
+      header.writeUInt16LE(0, 36);
+      header.writeUInt32LE(0, 38);
+      header.writeUInt32LE(record.offset, 42);
+      yield header;
+      yield record.name;
+      centralSize += 46 + record.name.length;
+    }
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralSize, 12);
+    eocd.writeUInt32LE(centralStart, 16);
+    eocd.writeUInt16LE(0, 20);
+    yield eocd;
+  }
+  await pipeline(Readable.from(generate()), res);
 }
 
 async function readLargeJson(req: any, limit = 45 * 1024 * 1024): Promise<any> {
@@ -283,7 +407,10 @@ export class FilesService extends Service {
       const from = await endpoint(body.from, true);
       const to = await endpoint(body.to, false);
       try {
-        const result = await transfer(from, to, body.action === "cut", from.device === to.device);
+        const remote = Boolean(from.device || to.device);
+        const limit = remote ? this.remoteTransferLimit(user.id) : undefined;
+        const result = await transfer(from, to, body.action === "cut", from.device === to.device,
+          remote ? { maxBytes: limit, maxBytesMessage: `远程传输文件不能超过 ${formatSizeLimit(limit!)}` } : {});
         this.auditHost(user, `files.${body.action}`, from.root, { from: from.device, to: to.device, directory: to.root, ...result });
         rc.sendJson(200, result);
       } catch (e) {
@@ -373,6 +500,47 @@ export class FilesService extends Service {
       await mkdir(dirname(toAbs), { recursive: true });
       await rename(fromAbs, toAbs);
       rc.sendJson(200, { from: fromRel, to: toRel });
+    });
+    http.post("/api/v1/files/upload-raw", async (rc) => {
+      const user = await this.requireUser(rc);
+      if (rc.query.get("skillPackage") !== "1") throw new HttpError(400, "VALIDATION_ERROR", "仅用于安装个人技能上传");
+      const nameRaw = String(rc.query.get("name") || "upload.bin").trim();
+      const safeName = basename(nameRaw.replace(/\\/g, "/")).replace(/[\0<>:"|?*]/g, "_") || "upload.bin";
+      const qpath = rc.query.get("path");
+      const rel = normalizeRelPath(qpath && qpath.trim() ? qpath : `skill-imports/${Date.now()}-${safeName}`, { allowEmpty: false });
+      if (!rel.startsWith("skill-imports/")) throw new HttpError(400, "INVALID_PATH", "技能上传路径必须在 skill-imports 目录");
+      const declared = Number(rc.req.headers["content-length"] || 0);
+      if (Number.isFinite(declared) && declared > MAX_SKILL_UPLOAD_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "单个文件不能超过 1 GB");
+      const abs = await this.resolveSafe(user.id, rel);
+      await mkdir(dirname(abs), { recursive: true });
+      const temp = `${abs}.upload-${randomToken(8)}`;
+      let size: number;
+      try {
+        size = await saveStream(rc.req, temp, MAX_SKILL_UPLOAD_BYTES);
+        await rename(temp, abs);
+      } catch (e) {
+        await rm(temp, { force: true }).catch(() => {});
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(400, "UPLOAD_FAILED", "上传失败");
+      }
+      const res = { path: rel, size, mime: mimeFor(rel) };
+      const detectSkill = rc.query.get("detectSkill") !== "0";
+      if (detectSkill && (/\.zip$/i.test(rel) || basename(rel).toLowerCase() === "skill.md")) {
+        try {
+          let selection: string[] | undefined;
+          const rawSelection = rc.query.get("skillFiles");
+          if (rawSelection) {
+            try { const parsed = JSON.parse(rawSelection); if (Array.isArray(parsed)) selection = parsed.map(String); } catch { /* ignore invalid selection */ }
+          }
+          const installed = workspaceImport(this.db, user.id, rel, selection);
+          try { this.audit?.log(user, "skill.import", "workspace_file", rel, { installed }); } catch { console.warn("Skill upload audit unavailable"); }
+          return rc.sendJson(201, { ...res, installed });
+        } catch (e) {
+          const warning = e instanceof HttpError ? e.message : "技能导入失败，请检查文件";
+          return rc.sendJson(201, { ...res, skillWarning: warning === "未找到 SKILL.md" && rc.query.get("skillPackage") !== "1" ? undefined : warning });
+        }
+      }
+      rc.sendJson(201, res);
     });
     http.post("/api/v1/files/upload", async (rc) => {
       const user = await this.requireUser(rc);
@@ -607,6 +775,72 @@ export class FilesService extends Service {
     return this.ctx.db as SqliteDatabase;
   }
   transferForPeer(request: Parameters<typeof transferStep>[0]) { return transferStep(request); }
+  remoteTransferLimit(userId: string): number {
+    const row = this.db.get<any>("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'remoteTransferMaxBytes'", userId);
+    if (row) {
+      try {
+        const n = JSON.parse(row.value);
+        if (Number.isSafeInteger(n) && n >= MIN_REMOTE_TRANSFER_BYTES && n <= MAX_REMOTE_TRANSFER_BYTES) return n;
+      } catch { /* use default */ }
+    }
+    return DEFAULT_REMOTE_TRANSFER_BYTES;
+  }
+  async saveTempUpload(stream: AsyncIterable<any>, limit: number, message: string): Promise<{ dir: string; file: string; size: number }> {
+    const root = join(this.db.dataDir, "tmp", "remote-uploads");
+    await mkdir(root, { recursive: true });
+    const dir = join(root, randomToken(12));
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, "upload.bin");
+    try {
+      const size = await saveStream(stream, file, limit, message);
+      return { dir, file, size };
+    } catch (e) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      throw e;
+    }
+  }
+  async transferTempToPeer(federation: any, deviceId: string, targetDir: string, localFile: string, name: string): Promise<{ name: string; unchanged?: boolean; warning?: string }> {
+    const source = { root: localFile, run: (req: any) => transferStep(req) };
+    const dest = { root: targetDir, run: (req: any) => federation.callPeer(deviceId, "POST", "/api/v1/peer/fs/transfer", req) };
+    return transfer(source, dest, true, false, { name });
+  }
+  async transferPeerToTemp(federation: any, deviceId: string, remotePath: string, maxBytes: number, message: string): Promise<{ dir: string; entry: string; name: string; isDir: boolean }> {
+    const root = join(this.db.dataDir, "tmp", "remote-downloads");
+    await mkdir(root, { recursive: true });
+    const dir = join(root, randomToken(12));
+    await mkdir(dir, { recursive: true });
+    try {
+      const source = { root: remotePath, run: (req: any) => federation.callPeer(deviceId, "POST", "/api/v1/peer/fs/transfer", req) };
+      const dest = { root: dir, run: (req: any) => transferStep(req) };
+      const result = await transfer(source, dest, false, false, { maxBytes, maxBytesMessage: message });
+      const entry = join(dir, result.name);
+      const st = await stat(entry);
+      return { dir, entry, name: result.name, isDir: st.isDirectory() };
+    } catch (e) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      throw e;
+    }
+  }
+  async sendTempDownload(rc: RouteContext, temp: { dir: string; entry: string; name: string; isDir: boolean }, maxBytes: number): Promise<void> {
+    try {
+      if (temp.isDir) {
+        await streamDirectoryZip(rc.res, temp.entry, temp.name, maxBytes);
+        return;
+      }
+      const st = await stat(temp.entry);
+      if (st.size > maxBytes) throw new HttpError(413, "FILE_TOO_LARGE", `远程传输文件不能超过 ${formatSizeLimit(maxBytes)}`);
+      rc.res.writeHead(200, {
+        "content-type": mimeFor(temp.name),
+        "content-length": st.size,
+        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(temp.name)}`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      await pipeline(createReadStream(temp.entry), rc.res);
+    } finally {
+      await rm(temp.dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
   openPreview(owner: string, name: string, draft: unknown, load: (asset: string) => Promise<{file: string; size: number} | {bytes: Buffer}>) {
     const bytes = typeof draft === "string" ? Buffer.from(draft) : null;
     if (bytes && bytes.length > MAX_TEXT_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "预览草稿过大，请保存后重试");

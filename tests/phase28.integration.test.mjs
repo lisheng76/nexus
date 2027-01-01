@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {createZipBuffer} from '../plugins/files/src/index.ts';
 import {publicIP,sourceURL} from '../plugins/skills/src/download.ts';
-import {unpack} from '../plugins/skills/src/packages.ts';
+import {maxBytes,unpack} from '../plugins/skills/src/packages.ts';
 import {BUILTIN_TOOLS,releaseSkillResources,loadMcpToolBindings,execMcpTool} from '../plugins/agents/src/agentic/builtin-tools.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {readFile,readdir} from 'node:fs/promises';
@@ -18,6 +18,7 @@ const repoRoot = resolve(__dirname, "..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('skill packages validate file paths, checksums and public sources',()=>{
+  assert.equal(maxBytes,1024*1024*1024);
   for(const name of ['../outside','/root','C:/test','nested/../test','a/.env','a/COM1.txt']){
     assert.throws(()=>unpack(createZipBuffer([{name,data:Buffer.from('x')}])),/路径/);
   }
@@ -141,6 +142,25 @@ test("Phase 28: three-tier permissions, skills/MCP/memory resources, plugin scop
   assert.match((await upload('same.zip',archive)).data.skillWarning,/同名/);
   await upload('projects/second/scripts/demo.js','function demo(){}');
   assert.deepEqual((await upload('projects/second/SKILL.md','# folder-demo')).data.installed,['folder-demo']);
+  const rawUpload=(path,data,extra={})=>fetch(base+'/api/v1/files/upload-raw?'+new URLSearchParams({path,skillPackage:'1',...extra}),{
+    method:'POST',headers:{'content-type':'application/octet-stream',cookie:user.cookie},body:data});
+  assert.equal((await rawUpload('skill-imports/denied/big.bin',Buffer.from('x'),{skillPackage:'0'})).status,400);
+  assert.equal((await rawUpload('outside.bin',Buffer.from('x'))).status,400);
+  const bigBytes=Buffer.alloc(33*1024*1024,7);
+  const bigRaw=await rawUpload('skill-imports/big/assets/big.bin',bigBytes);
+  assert.equal(bigRaw.status,201,await bigRaw.text());
+  const bigSkill=await user.api('POST','/api/v1/files/upload',{path:'skill-imports/big/SKILL.md',
+    dataBase64:Buffer.from('---\nname: big-demo\ndescription: 大文件技能\n---\nhello').toString('base64'),
+    skillPackage:true,detectSkill:true,skillFiles:['SKILL.md','assets/big.bin']});
+  assert.deepEqual(bigSkill.data.installed,['big-demo'],JSON.stringify(bigSkill.data));
+  const bigImported=(await user.api('GET','/api/v1/skills?q=big-demo')).data.skills[0];
+  const bigEndpoint='/api/v1/skills/'+bigImported.id+'/files';
+  assert.equal((await user.api('GET',bigEndpoint)).data.files.find(f=>f.path==='assets/big.bin').size,bigBytes.length);
+  const assetRaw=await fetch(base+bigEndpoint+'/raw?path='+encodeURIComponent('scripts/extra.txt'),{
+    method:'POST',headers:{'content-type':'application/octet-stream',cookie:user.cookie},body:'extra'});
+  assert.equal(assetRaw.status,200,await assetRaw.text());
+  const assetDownload=await fetch(base+bigEndpoint+'/raw?path='+encodeURIComponent('scripts/extra.txt'),{headers:{cookie:user.cookie}});
+  assert.equal(assetDownload.status,200);assert.equal(await assetDownload.text(),'extra');
   const imported=(await user.api('GET','/api/v1/skills?q=mine-demo')).data.skills[0];
   assert.equal(imported.ownerUserId,usrId);assert.equal(imported.scope,'user');assert.equal(imported.enabled,true);
   assert.equal((await manager.api('GET','/api/v1/skills?q=mine-demo')).data.skills.length,0);

@@ -90,6 +90,20 @@ export interface SystemSettings {
 
 export const DEFAULT_SEARCH_RESULTS = 20;
 export const MAX_SEARCH_RESULTS = 50;
+export const DEFAULT_REMOTE_TRANSFER_BYTES = 1024 * 1024 * 1024;
+export const MIN_REMOTE_TRANSFER_BYTES = 1024 * 1024;
+export const MAX_REMOTE_TRANSFER_BYTES = 4 * 1024 * 1024 * 1024;
+export function formatSizeLimit(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) {
+    const value = bytes / (1024 * 1024 * 1024);
+    return `${Number.isInteger(value) ? value : Number(value.toFixed(2))} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    const value = bytes / (1024 * 1024);
+    return `${Number.isInteger(value) ? value : Number(value.toFixed(2))} MB`;
+  }
+  return `${bytes} B`;
+}
 export interface UserPreferences {
   theme: "system" | "light" | "dark";
   locale: string;
@@ -98,6 +112,7 @@ export interface UserPreferences {
   promptSuggestionsEnabled: boolean;
   promptSuggestionsCount: number;
   searchResultCount: number;
+  remoteTransferMaxBytes: number;
   searchSources?: SearchSourceConfig[];
 }
 

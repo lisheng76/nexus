@@ -50,7 +50,7 @@ export async function download(input:string){
       if(status>=300&&status<400&&res.headers.location){res.destroy();url=new URL(res.headers.location,url);continue;}
       if(res.statusCode!==200){res.destroy();invalid('下载失败，HTTP '+res.statusCode);}
       const chunks:Buffer[]=[];let size=0;
-      for await(const chunk of res){if((size+=chunk.length)>maxBytes)invalid('下载超过 32 MB，请使用单个技能包');chunks.push(chunk);}
+      for await(const chunk of res){if((size+=chunk.length)>maxBytes)invalid('下载超过 1 GB，请使用单个技能包');chunks.push(chunk);}
       const buf=Buffer.concat(chunks);
       if(buf.subarray(0,2).toString()==='PK')return unpack(buf,subdir);
       if(!/\/skill\.md$/i.test(url.pathname)||/^\s*</.test(utf8(buf)))invalid('请提供 ZIP、SKILL.md 原文或 GitHub 技能目录地址');

@@ -164,12 +164,18 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   assert.equal(prefsDefault.data.preferences.promptSuggestionsEnabled, true);
   assert.equal(prefsDefault.data.preferences.promptSuggestionsCount, 1);
   assert.equal(prefsDefault.data.preferences.searchResultCount, 20);
+  assert.equal(prefsDefault.data.preferences.remoteTransferMaxBytes, 1024 * 1024 * 1024);
   for(const searchResultCount of [0,51,2.5,"20",null]){
     assert.equal((await api('PUT','/api/v1/settings/preferences',{searchResultCount})).status,400);
   }
   assert.equal((await api('PUT','/api/v1/settings/preferences',{searchResultCount:37})).status,200);
+  for(const remoteTransferMaxBytes of [0,512*1024,4*1024*1024*1024+1,"1024",1.5,null]){
+    assert.equal((await api('PUT','/api/v1/settings/preferences',{remoteTransferMaxBytes})).status,400);
+  }
+  assert.equal((await api('PUT','/api/v1/settings/preferences',{remoteTransferMaxBytes:512*1024*1024})).status,200);
   const personal=(await api('GET','/api/v1/settings')).data.preferences;
   assert.equal(personal.searchResultCount,37);
+  assert.equal(personal.remoteTransferMaxBytes,512*1024*1024);
   assert.equal(personal.searchSources,undefined);
   const prefs = await api("PUT", "/api/v1/settings/preferences", { theme: "dark", ttsVoice: "zh-CN-YunxiNeural", promptSuggestionsEnabled: false, promptSuggestionsCount: 3 });
   assert.equal(prefs.status, 200);

@@ -173,9 +173,21 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
     setBusy(true); setErr(""); setMsg("");
     try {
       for (const file of Array.from(files)) {
-        const dataBase64 = await fileToBase64(file);
         const target = path ? `${path.replace(/[\\/]+$/, "")}/${file.name}` : file.name;
-        await api(apiBase("upload"), { method: "POST", body: JSON.stringify({ path: target, dataBase64 }) });
+        if (mode === "remote") {
+          const res = await fetch(`${apiBase("upload-raw")}?path=${encodeURIComponent(target)}`, {
+            method: "POST", headers: { "content-type": "application/octet-stream" }, body: file, credentials: "same-origin",
+          });
+          const text = await res.text();
+          let data: any = null; try { data = text ? JSON.parse(text) : null; } catch { /* ignore */ }
+          if (!res.ok) {
+            const err = data?.error;
+            throw new ApiError(res.status, err?.code || `HTTP_${res.status}`, err?.message || `Request failed (${res.status})`, err?.details);
+          }
+        } else {
+          const dataBase64 = await fileToBase64(file);
+          await api(apiBase("upload"), { method: "POST", body: JSON.stringify({ path: target, dataBase64 }) });
+        }
       }
       setMsg(`已上传 ${files.length} 个文件`); await loadList();
     } catch (e) { setErr(errMessage(e)); }
@@ -201,25 +213,6 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
     } catch (e) { setErr(errMessage(e)); }
   }
 
-  async function downloadEntry(ent: Entry) {
-    setErr(""); setMsg("");
-    try {
-      const res = await api<{ name: string; mime: string; dataBase64: string }>(apiBase(`archive?path=${encodeURIComponent(ent.path)}`));
-      const bin = atob(res.dataBase64 || "");
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const blob = new Blob([bytes], { type: res.mime || "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = res.name || ent.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-    } catch (e) { setErr(errMessage(e)); }
-  }
-
   async function shareSelected(): Promise<string | null> {
     if (!selected) return null;
     setErr(""); setMsg("");
@@ -240,7 +233,6 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
     } catch (e) { setErr(errMessage(e)); }
   }
 
-  const selectedEntry = selected ? entries.find((e) => e.path === selected) || null : null;
   const home = roots.find(r => r.name === "主目录");
   const blockWrite = !path || loading || pathInput !== null || readOnly;
   const tools = useFileTools(entries, { scope: mode, path, deviceId }, mode === "local" ? "本机" : devices.find(d => d.id === deviceId)?.name || deviceId, () => loadList(path), blockWrite);
@@ -291,9 +283,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
                 <td className="files-row-actions">
                   {tools.active === ent.path && <>
                   {tools.actions(ent)}
-                  {mode === "local"
-                    ? <a className="button-link small-link-btn icon-btn" href={`${apiBase("download")}?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</a>
-                    : <button className="small-btn icon-btn" type="button" onClick={() => void downloadEntry(ent)} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</button>}
+                  <a className="button-link small-link-btn icon-btn" href={`${apiBase("download")}?path=${encodeURIComponent(ent.path)}`} title={ent.type === "dir" ? "打包下载" : "下载"} aria-label={ent.type === "dir" ? "打包下载" : "下载"}>⬇</a>
                   <button className="small-btn icon-btn" type="button" disabled={blockWrite} onClick={() => void rename(ent)} title="重命名" aria-label="重命名">✎</button>
                   <button className="danger small-btn icon-btn" type="button" disabled={blockWrite} onClick={() => void remove(ent)} title="删除" aria-label="删除">🗑</button>
                   </>}
@@ -316,8 +306,7 @@ export default function HostFilesView({ mode }: { mode: "local" | "remote" }) {
           onDraftChange={setDraft}
           onSave={() => void save()}
           saving={busy}
-          downloadHref={mode === "local" ? `${apiBase("download")}?path=${encodeURIComponent(selected)}` : undefined}
-          onDownload={mode === "remote" && selectedEntry ? () => void downloadEntry(selectedEntry) : undefined}
+          downloadHref={`${apiBase("download")}?path=${encodeURIComponent(selected)}`}
           webPreviewEndpoint={apiBase("preview")}
           previewUrl={isText ? undefined : (previewUrl || undefined)}
           onShare={shareSelected}

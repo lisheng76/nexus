@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import http from "node:http";
 import { dirname, join, resolve } from "node:path";
 import net from "node:net";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import {unpack} from '../plugins/skills/src/packages.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
@@ -50,6 +51,7 @@ async function waitUntil(fn, timeoutMs = 15000, label = "condition") {
 function makeClient(base) {
   let cookie = "";
   return {
+    get cookie() { return cookie; },
     async api(method, path, body) {
       const headers = { "content-type": "application/json" };
       if (cookie) headers.cookie = cookie;
@@ -217,6 +219,48 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
   } while (cursor);
   assert.equal(names.size, 260);
   assert.deepEqual(await readFile(join(src, "binary.bin")), bytes);
+
+  // Remote device upload/download/archive and configurable transfer size limit.
+  const uploadDir = join(previewDir, "remote-upload");
+  await mkdir(uploadDir);
+  const large = Buffer.alloc(33 * 1024 * 1024, 5);
+  const upRaw = await fetch(`${baseA}/api/v1/federation/devices/${infoB.id}/fs/upload-raw?path=${encodeURIComponent(join(uploadDir, "big.bin"))}`, {
+    method: "POST", headers: { "content-type": "application/octet-stream", cookie: a.cookie }, body: large,
+  });
+  assert.equal(upRaw.status, 200, await upRaw.text());
+  assert.equal((await stat(join(uploadDir, "big.bin"))).size, large.length);
+  const dlRaw = await fetch(`${baseA}/api/v1/federation/devices/${infoB.id}/fs/download?path=${encodeURIComponent(join(uploadDir, "big.bin"))}`, { headers: { cookie: a.cookie } });
+  assert.equal(dlRaw.status, 200);
+  assert.deepEqual(Buffer.from(await dlRaw.arrayBuffer()), large);
+  const zipDir = join(previewDir, "remote-zip");
+  await mkdir(join(zipDir, "sub"), { recursive: true });
+  await writeFile(join(zipDir, "a.txt"), "AAA");
+  await writeFile(join(zipDir, "sub", "b.txt"), "BBB");
+  const zipRes = await fetch(`${baseA}/api/v1/federation/devices/${infoB.id}/fs/download?path=${encodeURIComponent(zipDir)}`, { headers: { cookie: a.cookie } });
+  assert.equal(zipRes.status, 200);
+  const zipFiles = unpack(Buffer.from(await zipRes.arrayBuffer()));
+  assert.equal(zipFiles.get("remote-zip/a.txt").toString(), "AAA");
+  assert.equal(zipFiles.get("remote-zip/sub/b.txt").toString(), "BBB");
+  const shareRes = await a.api("POST", `/api/v1/federation/devices/${infoB.id}/fs/share`, { path: join(zipDir, "a.txt") });
+  assert.equal(shareRes.status, 200, JSON.stringify(shareRes.data));
+  const sharedFile = await fetch(baseA + shareRes.data.shareUrl);
+  assert.equal(sharedFile.status, 200);
+  assert.equal(await sharedFile.text(), "AAA");
+  const originalPrefs = (await a.api("GET", "/api/v1/settings")).data.preferences;
+  assert.equal(originalPrefs.remoteTransferMaxBytes, 1024 * 1024 * 1024);
+  assert.equal((await a.api("PUT", "/api/v1/settings/preferences", { remoteTransferMaxBytes: 1024 * 1024 })).status, 200);
+  const tooBig = Buffer.alloc(2 * 1024 * 1024, 9);
+  const limitedUp = await fetch(`${baseA}/api/v1/federation/devices/${infoB.id}/fs/upload-raw?path=${encodeURIComponent(join(uploadDir, "too-big.bin"))}`, {
+    method: "POST", headers: { "content-type": "application/octet-stream", cookie: a.cookie }, body: tooBig,
+  });
+  assert.equal(limitedUp.status, 413);
+  const limitedDl = await fetch(`${baseA}/api/v1/federation/devices/${infoB.id}/fs/download?path=${encodeURIComponent(join(uploadDir, "big.bin"))}`, { headers: { cookie: a.cookie } });
+  assert.equal(limitedDl.status, 413);
+  const limitFile = join(previewDir, "limit-2mb.bin");
+  await writeFile(limitFile, tooBig);
+  const limitedPaste = await a.api("POST", "/api/v1/federation/files/paste", { action: "copy", from: { scope: "local", path: limitFile }, to: { scope: "remote", deviceId: infoB.id, path: uploadDir } });
+  assert.equal(limitedPaste.status, 413);
+  assert.equal((await a.api("PUT", "/api/v1/settings/preferences", { remoteTransferMaxBytes: 1024 * 1024 * 1024 })).status, 200);
 
   const remoteCreate = await a.api("POST", `/api/v1/federation/devices/${infoB.id}/agents`, {
     name: "Remote Writer", description: "writes a file", kind: "local", scope: "system", enabled: true,

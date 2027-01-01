@@ -67,7 +67,12 @@ type SystemSettings = {
   telemetryEnabled: boolean;
   searchSources: SearchSourceConfig[];
 };
-type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchResultCount?: number; searchSources?: SearchSourceConfig[] };
+type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchResultCount?: number; remoteTransferMaxBytes?: number; searchSources?: SearchSourceConfig[] };
+const DEFAULT_REMOTE_TRANSFER_BYTES = 1024 * 1024 * 1024;
+function splitRemoteLimit(bytes: number): { value: string; unit: "GB" | "MB" } {
+  if (bytes >= 1024 * 1024 * 1024 && bytes % (1024 * 1024 * 1024) === 0) return { value: String(bytes / (1024 * 1024 * 1024)), unit: "GB" };
+  return { value: String(Number((bytes / (1024 * 1024)).toFixed(2))), unit: "MB" };
+}
 type ApiToken = { id: string; name: string; prefix: string; createdAt: string; lastUsedAt?: string | null };
 type AuditLog = { id: number; actorUsername?: string | null; action: string; targetType: string; targetId: string; detail: Record<string, unknown>; createdAt: string };
 type SetupInfo = { needsSetup: boolean; registrationEnabled: boolean; registrationRequiresApproval: boolean };
@@ -166,7 +171,15 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
   const [prefs, setPrefs] = useState<Preferences>(preferences);
   const [searchSources, setSearchSources] = useState<SearchSourceConfig[]>(preferences.searchSources ?? system.searchSources ?? []);
   const [resultCount, setResultCount] = useState(String(preferences.searchResultCount ?? 20));
+  const [remoteLimit, setRemoteLimit] = useState(() => splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES).value);
+  const [remoteUnit, setRemoteUnit] = useState<"GB" | "MB">(() => splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES).unit);
+  const [remoteMsg, setRemoteMsg] = useState("");
+  const [remoteErr, setRemoteErr] = useState("");
   useEffect(() => setResultCount(String(preferences.searchResultCount ?? 20)), [preferences.searchResultCount]);
+  useEffect(() => {
+    const split = splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES);
+    setRemoteLimit(split.value); setRemoteUnit(split.unit);
+  }, [preferences.remoteTransferMaxBytes]);
   const [sourcesMsg, setSourcesMsg] = useState("");
   const [sourcesErr, setSourcesErr] = useState("");
   const [tokens, setTokens] = useState<ApiToken[]>([]);
@@ -210,6 +223,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
       const body: Record<string, unknown> = { ...prefs };
       delete body.searchSources;
       delete body.searchResultCount;
+      delete body.remoteTransferMaxBytes;
       const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify(body) });
       onPreferences(res.preferences);
       setMsg("偏好设置已保存");
@@ -238,6 +252,30 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
       setSearchSources(res.preferences.searchSources ?? system.searchSources ?? []);
       setSourcesMsg("已恢复系统默认搜索源和每次 20 条的设置");
     } catch (e) { setSourcesErr(errMessage(e)); }
+  }
+
+  function changeRemoteUnit(next: "GB" | "MB") {
+    const n = Number(remoteLimit);
+    if (Number.isFinite(n) && n > 0 && next !== remoteUnit) {
+      if (remoteUnit === "GB" && next === "MB") setRemoteLimit(String(Number((n * 1024).toFixed(2))));
+      else if (remoteUnit === "MB" && next === "GB") setRemoteLimit(String(Number((n / 1024).toFixed(3))));
+    }
+    setRemoteUnit(next);
+  }
+
+  async function saveRemoteLimit(e: React.FormEvent) {
+    e.preventDefault(); setRemoteMsg(""); setRemoteErr("");
+    try {
+      const n = Number(remoteLimit);
+      if (!Number.isFinite(n) || n <= 0) return setRemoteErr("请输入有效的文件大小");
+      const bytes = Math.round(n * (remoteUnit === "GB" ? 1024 * 1024 * 1024 : 1024 * 1024));
+      if (bytes < 1024 * 1024 || bytes > 4 * 1024 * 1024 * 1024) return setRemoteErr("远程传输文件大小请设置在 1 MB 至 4 GB 之间");
+      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ remoteTransferMaxBytes: bytes }) });
+      onPreferences(res.preferences);
+      const split = splitRemoteLimit(res.preferences.remoteTransferMaxBytes ?? bytes);
+      setRemoteLimit(split.value); setRemoteUnit(split.unit);
+      setRemoteMsg("远程传输设置已保存（仅对当前账号生效）");
+    } catch (e) { setRemoteErr(errMessage(e)); }
   }
 
   async function createToken(e: React.FormEvent) {
@@ -310,6 +348,19 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
           <button className="primary" type="button" onClick={saveSearchSources}>保存搜索设置</button>
           <button className="small-btn" type="button" onClick={resetSearchSources}>恢复系统默认</button>
         </div>
+      </section>
+      <section className="card">
+        <h3>远程传输</h3>
+        <form className="form" onSubmit={saveRemoteLimit}>
+          <label className="inline-form">远程传输文件大小上限
+            <input type="number" min={0.01} max={4096} step="any" required inputMode="decimal" style={{width:"6rem"}} value={remoteLimit} onChange={e=>setRemoteLimit(e.target.value)} />
+            <select value={remoteUnit} onChange={e=>changeRemoteUnit(e.target.value as "GB"|"MB")}><option value="GB">GB</option><option value="MB">MB</option></select>
+          </label>
+          <p className="muted small">默认 1 GB，可设置 1 MB 至 4 GB。适用于远程设备文件上传、下载及跨设备传输。</p>
+          {remoteMsg && <div className="banner ok">{remoteMsg}</div>}
+          {remoteErr && <div className="banner error">{remoteErr}</div>}
+          <div className="form-actions"><button className="primary" type="submit">保存远程传输设置</button></div>
+        </form>
       </section>
       <section className="card">
         <h3>个人 API Token</h3>
@@ -791,7 +842,7 @@ export default function App() {
   const [setup, setSetup] = useState<SetupInfo>({ needsSetup: false, registrationEnabled: false, registrationRequiresApproval: false });
   const [user, setUser] = useState<User | null>(null);
   const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false, searchSources: [] });
-  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1 });
+  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1, remoteTransferMaxBytes: DEFAULT_REMOTE_TRANSFER_BYTES });
   const [view, setView] = useState("chat");
   const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
   const [runningActivity, setRunningActivity] = useState({ chat: false, group: false });

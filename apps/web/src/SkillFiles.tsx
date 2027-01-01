@@ -1,6 +1,6 @@
 import {useEffect,useState} from 'react';
 import {api} from './api';
-import {encodeFile,folderInput,uploadWorkspace} from './skillUploads';
+import {encodeFile,folderInput,MAX_SKILL_UPLOAD_BYTES,uploadRaw,uploadWorkspace} from './skillUploads';
 
 type Entry={path:string;size:number};
 function FilePicker({title,folder=false,accept,choose}:{title:string;folder?:boolean;accept?:string;choose:(files:File[])=>void}){
@@ -31,7 +31,7 @@ export function SkillInstaller({onChange}:{onChange:()=>Promise<void>}){
       <div className="actions"><FilePicker title="上传 ZIP 或 SKILL.md" accept=".zip,.md" choose={files=>void run(files)}/>
         <FilePicker title="上传技能文件夹" folder choose={files=>void run(files)}/></div>
     </fieldset>
-    <p className="muted small">文件夹和 ZIP 需包含 SKILL.md，最多 512 个文件、解压后 32 MB。上传原件保留在工作区 skill-imports 目录，安装后仅供本人使用。请核对来源，安装时不会运行脚本。</p>
+    <p className="muted small">文件夹和 ZIP 需包含 SKILL.md，最多 512 个文件、解压后 1 GB，单个文件不超过 1 GB。上传原件保留在工作区 skill-imports 目录，安装后仅供本人使用。请核对来源，安装时不会运行脚本。</p>
     {error&&<div className="banner error" role="alert">{error}</div>}
     {(busy||status)&&<div role="status">{busy?'正在导入…':status}</div>}
   </section>;
@@ -50,17 +50,21 @@ export default function SkillFiles({id,editable}:{id:string;editable:boolean}){
   function discard(){return !editing||initial===text||confirm('放弃当前文件的未保存修改？');}
   function edit(name:string,value:string){setPath(name);setText(value);setInitial(value);setEditing(true);}
   async function open(name:string,download=false){
-    if(!download&&!discard())return;
+    if(download){
+      const a=document.createElement('a');a.href=base+'/raw?path='+encodeURIComponent(name);a.download=name.split('/').pop()!;a.click();return;
+    }
+    if(!discard())return;
+    if((files.find(f=>f.path===name)?.size||0)>2*1024*1024)throw Error('二进制或超过 2 MB 的文件请下载后修改，再上传替换');
     const result=await api<{dataBase64:string}>(base+'?path='+encodeURIComponent(name));
     const bytes=Uint8Array.from(atob(result.dataBase64),c=>c.charCodeAt(0));
-    if(download){
-      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes]));a.download=name.split('/').pop()!;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);return;
-    }
-    if(bytes.length>2*1024*1024||bytes.includes(0))throw Error('二进制或超过 2 MB 的文件请下载后修改，再上传替换');
+    if(bytes.includes(0))throw Error('二进制或超过 2 MB 的文件请下载后修改，再上传替换');
     try{edit(name,new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));}catch{throw Error('仅支持在线编辑 UTF-8 文本，请下载后修改');}
   }
   async function put(name:string,file:Blob,replace:boolean){
-    const result=await api<{files:Entry[]}>(base,{method:'PUT',body:JSON.stringify({path:name,dataBase64:await encodeFile(file),replace})});
+    if(file.size>MAX_SKILL_UPLOAD_BYTES)throw Error('单个文件不能超过 1 GB');
+    const result=file.size>8*1024*1024
+      ?await uploadRaw<{files:Entry[]}>(base+'/raw?path='+encodeURIComponent(name)+'&replace='+(replace?'1':'0'),file)
+      :await api<{files:Entry[]}>(base,{method:'PUT',body:JSON.stringify({path:name,dataBase64:await encodeFile(file,MAX_SKILL_UPLOAD_BYTES),replace})});
     setFiles(result.files);
   }
   function upload(batch:File[]){void action(async()=>{

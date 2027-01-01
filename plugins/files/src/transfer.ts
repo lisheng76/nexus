@@ -148,9 +148,9 @@ async function runStep(req: Request, guard: (file: string) => void): Promise<Res
   }
 }
 
-export async function transfer(source: Endpoint, destination: Endpoint, cut: boolean, sameDevice: boolean) {
+export async function transfer(source: Endpoint, destination: Endpoint, cut: boolean, sameDevice: boolean, options: { name?: string; maxBytes?: number; maxBytesMessage?: string } = {}) {
   const src = source.root, dst = destination.root;
-  const name = src.split(/[\\/]/).pop() || "";
+  const name = options.name ?? (src.split(/[\\/]/).pop() || "");
   checkName(name);
   if ([src, dst].some(path => path.split(/[\\/]/).some(part => part === ".." || part === "."))) throw invalid();
   if (sameDevice) {
@@ -162,6 +162,13 @@ export async function transfer(source: Endpoint, destination: Endpoint, cut: boo
   await destination.run({ op: "destination", root: dst });
   const stage = `.nexus-transfer-${randomUUID()}`;
   const removals: Request[] = [];
+  let totalBytes = 0;
+  const checkSize = (bytes: number) => {
+    totalBytes += bytes;
+    if (options.maxBytes !== undefined && totalBytes > options.maxBytes) {
+      throw new HttpError(413, "FILE_TOO_LARGE", options.maxBytesMessage || "远程传输文件超过大小限制");
+    }
+  };
   const copy = async (rel: string): Promise<string> => {
     const from = { root: src, rel }, to = { root: dst, rel: rel ? `${stage}/${rel}` : stage };
     const info = await source.run({ op: "info", ...from });
@@ -176,6 +183,7 @@ export async function transfer(source: Endpoint, destination: Endpoint, cut: boo
       }
     } else {
       if (typeof info.size !== "number" || !Number.isSafeInteger(info.size) || info.size < 0) throw changed();
+      checkSize(info.size);
       hash.update("file");
       let offset = 0;
       do {

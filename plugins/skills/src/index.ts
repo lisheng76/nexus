@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import {assetPath,fileAt,install,invalid,inventory,maxBytes,workspaceImport} from './packages';
+import {assetPath,fileAt,install,invalid,inventory,maxBytes,saveStream,workspaceImport} from './packages';
 import {download} from './download';
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
@@ -194,7 +194,7 @@ export class SkillsService extends Service {
         if(typeof body.dataBase64!=='string'||body.dataBase64.length%4||/[^a-zA-Z0-9+/=]/.test(body.dataBase64))invalid('文件数据无效');
         if(exists&&!body.replace)throw new HttpError(409,'FILE_EXISTS','同名文件已存在，请确认替换');
         const data=Buffer.from(body.dataBase64,'base64'),all=inventory(root).filter(f=>f.path!==path);
-        if(all.length>=512||all.reduce((n,f)=>n+f.size,data.length)>maxBytes)invalid('每项技能最多 512 个文件、总计 32 MB');
+        if(all.length>=512||all.reduce((n,f)=>n+f.size,data.length)>maxBytes)invalid('每项技能最多 512 个文件、总计 1 GB');
         mkdirSync(dirname(abs),{recursive:true});
         const temp=join(root,newId('upload'));
         try{writeFileSync(temp,data,{flag:'wx'});renameSync(temp,abs);}finally{rmSync(temp,{force:true});}
@@ -202,6 +202,56 @@ export class SkillsService extends Service {
       db.run('UPDATE skills SET updated_at=? WHERE id=?',now,row.id);
       this.auditLog(user,'skill.file.'+method,row.id,{path});
       rc.sendJson(200,{files:list()});
+    });
+
+    http.post('/api/v1/skills/:id/files/raw', async rc => {
+      const user=await this.requireUser(rc);
+      const row=this.requireSkill(rc.params.id);
+      if(!canSee(user,row,this.grantFor('skill',row.id,user.id)))throw new HttpError(404,'SKILL_NOT_FOUND','技能不可用');
+      if(!canManage(user,row))throw new HttpError(403,'FORBIDDEN','无权修改该技能');
+      const root=this.skillDir(normScope(row.scope),row.id);
+      const path=assetPath(rc.query.get('path')||'');
+      const abs=fileAt(root,path);
+      const exists=existsSync(abs);
+      if(exists&&rc.query.get('replace')!=='1')throw new HttpError(409,'FILE_EXISTS','同名文件已存在，请确认替换');
+      const declared=Number(rc.req.headers['content-length']||0);
+      if(Number.isFinite(declared)&&declared>maxBytes)throw new HttpError(413,'FILE_TOO_LARGE','单个文件不能超过 1 GB');
+      mkdirSync(dirname(root),{recursive:true});
+      const temp=join(dirname(root),newId('upload'));
+      let size:number;
+      try{
+        size=await saveStream(rc.req,temp,maxBytes);
+        const all=inventory(root).filter(f=>f.path!==path);
+        if(all.length>=512||all.reduce((n,f)=>n+f.size,size)>maxBytes)invalid('每项技能最多 512 个文件、总计 1 GB');
+        mkdirSync(dirname(abs),{recursive:true});
+        renameSync(temp,abs);
+      }catch(e){
+        rmSync(temp,{force:true});
+        throw e;
+      }
+      db.run('UPDATE skills SET updated_at=? WHERE id=?',nowIso(),row.id);
+      this.auditLog(user,'skill.file.put',row.id,{path,size});
+      const list=()=>inventory(root).filter(f=>f.path.toLowerCase()!=='skill.md');
+      rc.sendJson(200,{files:list()});
+    });
+
+    http.get('/api/v1/skills/:id/files/raw', async rc => {
+      const user=await this.requireUser(rc);
+      const row=this.requireSkill(rc.params.id);
+      if(!canSee(user,row,this.grantFor('skill',row.id,user.id)))throw new HttpError(404,'SKILL_NOT_FOUND','技能不可用');
+      const root=this.skillDir(normScope(row.scope),row.id);
+      const path=assetPath(rc.query.get('path')||'');
+      const abs=fileAt(root,path);
+      const file=inventory(root).find(f=>f.path===path);
+      if(!file)throw new HttpError(404,'NO_FILE','文件不存在');
+      rc.res.writeHead(200,{
+        'content-type':'application/octet-stream',
+        'content-length':file.size,
+        'content-disposition':`attachment; filename*=UTF-8''${encodeURIComponent(path.split('/').pop()||'download')}`,
+        'cache-control':'no-store',
+        'x-content-type-options':'nosniff',
+      });
+      createReadStream(abs).pipe(rc.res);
     });
 
     http.get("/api/v1/skills/:id", async (rc) => {
@@ -256,7 +306,7 @@ export class SkillsService extends Service {
       const tags = body.tags !== undefined ? parseTags(body.tags) : (() => { try { return JSON.parse(row.tags_json || "[]"); } catch { return []; } })();
       const scope = body.scope !== undefined ? this.assertScope(user, normScope(body.scope)) : normScope(row.scope);
       const assets=inventory(this.skillDir(normScope(row.scope),row.id)).filter(f=>f.path.toLowerCase()!=='skill.md');
-      if(assets.reduce((n,f)=>n+f.size,content.trim()?Buffer.byteLength(content):2*Buffer.byteLength(name+description)+64)>maxBytes)invalid('技能总计不能超过 32 MB');
+      if(assets.reduce((n,f)=>n+f.size,content.trim()?Buffer.byteLength(content):2*Buffer.byteLength(name+description)+64)>maxBytes)invalid('技能总计不能超过 1 GB');
       if (scope !== normScope(row.scope)) {
         if (user.role !== "superadmin" && scope === "system") throw new HttpError(403, "FORBIDDEN", "System scope requires superadmin");
         if (user.role === "user") throw new HttpError(403, "FORBIDDEN", "Cannot change scope");

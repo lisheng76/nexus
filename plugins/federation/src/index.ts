@@ -13,13 +13,13 @@ import {
   verify,
 } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { appendFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { hostname, networkInterfaces } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import dgram from "node:dgram";
 import { HttpError, NEXUS_VERSION, asString, isRecord, newId, nowIso, randomToken, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
-import type { AgentDefinition, UserPublic } from "@nexus/contracts";
+import { DEFAULT_REMOTE_TRANSFER_BYTES, formatSizeLimit, type AgentDefinition, type UserPublic } from "@nexus/contracts";
 import type { AgentRunInput, AgentRunResult, AgentStreamEvent } from "@nexus/plugin-agents/adapters";
 
 declare module "@deepseek-ai/cordis" {
@@ -64,6 +64,11 @@ interface FilesLike {
   hostDeleteForPeer(path: string, recursive: boolean): Promise<any>;
   hostMoveForPeer(from: string, to: string): Promise<any>;
   hostUploadForPeer(path: string, dataBase64: string): Promise<any>;
+  remoteTransferLimit(userId: string): number;
+  saveTempUpload(stream: AsyncIterable<any>, limit: number, message: string): Promise<{ dir: string; file: string; size: number }>;
+  transferTempToPeer(federation: any, deviceId: string, targetDir: string, localFile: string, name: string): Promise<any>;
+  transferPeerToTemp(federation: any, deviceId: string, remotePath: string, maxBytes: number, message: string): Promise<{ dir: string; entry: string; name: string; isDir: boolean }>;
+  sendTempDownload(rc: RouteContext, temp: { dir: string; entry: string; name: string; isDir: boolean }, maxBytes: number): Promise<void>;
 }
 interface RbacLike {
   availableAgents(user: UserPublic): AgentDefinition[];
@@ -152,6 +157,15 @@ function normalizeRelayUrl(raw: string): string {
 function safeSegment(value: string): string {
   return String(value || "unknown").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "unknown";
 }
+function splitRemotePath(path: string) {
+  const value = String(path || "");
+  const idx = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
+  if (idx < 0) return { dir: "", name: value };
+  let dir = value.slice(0, idx);
+  if (!dir) dir = value[idx];
+  else if (/^[A-Za-z]:$/.test(dir)) dir += value[idx];
+  return { dir, name: value.slice(idx + 1) };
+}
 function safeRelativePath(raw: string): string {
   const norm = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "");
   const parts = norm.split("/").filter((p) => p && p !== "." && p !== "..");
@@ -194,6 +208,7 @@ export class FederationService extends Service {
     this.ensureLocalDevice();
     try {
       this.db.run("CREATE TABLE IF NOT EXISTS remote_file_shares (token TEXT PRIMARY KEY, device_id TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL)");
+      try { this.db.run("ALTER TABLE remote_file_shares ADD COLUMN max_bytes INTEGER"); } catch { /* already present */ }
     } catch { /* ignore */ }
     const http = ctx.http as HttpServer;
     this.registerRoutes(http);
@@ -434,6 +449,38 @@ export class FederationService extends Service {
     peerFsProxy("POST", "move", true);
     peerFsProxy("POST", "upload", true);
 
+    http.post("/api/v1/federation/devices/:id/fs/upload-raw", async (rc) => {
+      const actor = await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      const target = String(rc.query.get("path") || "").trim();
+      if (!target) throw new HttpError(400, "VALIDATION_ERROR", "path is required");
+      const limit = this.files.remoteTransferLimit(actor.id);
+      const message = `远程传输文件不能超过 ${formatSizeLimit(limit)}`;
+      const declared = Number(rc.req.headers["content-length"] || 0);
+      if (Number.isFinite(declared) && declared > limit) throw new HttpError(413, "FILE_TOO_LARGE", message);
+      const { dir, name } = splitRemotePath(target);
+      if (!dir || !name) throw new HttpError(400, "INVALID_PATH", "Invalid remote path");
+      const temp = await this.files.saveTempUpload(rc.req, limit, message);
+      try {
+        await this.files.transferTempToPeer(this, dev.id, dir, temp.file, name);
+        this.audit?.log(actor, "federation.fs.upload", "device_file", `${dev.id}:${target}`, { deviceId: dev.id, path: target, size: temp.size });
+        rc.sendJson(200, { ok: true, path: target, size: temp.size });
+      } finally {
+        await rm(temp.dir, { recursive: true, force: true }).catch(() => {});
+      }
+    });
+
+    http.get("/api/v1/federation/devices/:id/fs/download", async (rc) => {
+      const actor = await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      const target = String(rc.query.get("path") || "").trim();
+      if (!target) throw new HttpError(400, "VALIDATION_ERROR", "path is required");
+      const limit = this.files.remoteTransferLimit(actor.id);
+      const temp = await this.files.transferPeerToTemp(this, dev.id, target, limit, `远程传输文件不能超过 ${formatSizeLimit(limit)}`);
+      this.audit?.log(actor, "federation.fs.download", "device_file", `${dev.id}:${target}`, { deviceId: dev.id, path: target });
+      await this.files.sendTempDownload(rc, temp, limit);
+    });
+
     http.post("/api/v1/federation/devices/:id/fs/preview", async rc => {
       const actor = await this.requireSuper(rc);
       const id = this.requireDevice(rc.params.id).id;
@@ -465,11 +512,14 @@ export class FederationService extends Service {
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const path = String(body.path || "").trim();
       if (!path) throw new HttpError(400, "VALIDATION_ERROR", "path is required");
+      const limit = this.files.remoteTransferLimit(actor.id);
       const existing = this.db.get<any>("SELECT token FROM remote_file_shares WHERE device_id = ? AND path = ?", dev.id, path);
       let token = existing?.token ? String(existing.token) : "";
       if (!token) {
         token = randomToken(18);
-        this.db.run("INSERT INTO remote_file_shares (token, device_id, path, created_at) VALUES (?, ?, ?, ?)", token, dev.id, path, nowIso());
+        this.db.run("INSERT INTO remote_file_shares (token, device_id, path, created_at, max_bytes) VALUES (?, ?, ?, ?, ?)", token, dev.id, path, nowIso(), limit);
+      } else {
+        this.db.run("UPDATE remote_file_shares SET max_bytes = ? WHERE token = ?", limit, token);
       }
       this.audit?.log(actor, "federation.fs.share", "device_file", `${dev.id}:${path}`, { deviceId: dev.id, path });
       rc.sendJson(200, { token, shareUrl: `/api/v1/share/remote-file/${token}` });
@@ -480,21 +530,9 @@ export class FederationService extends Service {
       if (!row) throw new HttpError(404, "SHARE_NOT_FOUND", "Share link not found");
       const dev = this.getDevice(String(row.device_id));
       if (!dev) throw new HttpError(404, "DEVICE_NOT_FOUND", "Device not found");
-      const data = await this.callPeer(dev, "GET", `/api/v1/peer/fs/archive?path=${encodeURIComponent(String(row.path))}`);
-      const raw = Buffer.from(String(data?.dataBase64 || ""), "base64");
-      const name = String(data?.name || "file");
-      const mime = String(data?.mime || "application/octet-stream");
-      const headers: Record<string, string | number> = {
-        "content-type": mime,
-        "content-length": raw.length,
-        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(name)}`,
-        "cache-control": "no-store",
-        "x-content-type-options": "nosniff",
-        "referrer-policy": "no-referrer",
-      };
-      if (/html|xhtml/i.test(mime)) headers["content-security-policy"] = "sandbox allow-scripts allow-forms allow-popups allow-modals";
-      rc.res.writeHead(200, headers);
-      rc.res.end(raw);
+      const limit = Number(row.max_bytes) > 0 ? Number(row.max_bytes) : DEFAULT_REMOTE_TRANSFER_BYTES;
+      const temp = await this.files.transferPeerToTemp(this, dev.id, String(row.path), limit, `远程传输文件不能超过 ${formatSizeLimit(limit)}`);
+      await this.files.sendTempDownload(rc, temp, limit);
     });
 
     http.get("/api/v1/federation/devices/:id/agents", async (rc) => {
