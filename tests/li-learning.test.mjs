@@ -57,6 +57,8 @@ test('mobile tasks use distinct location attempts and bounded public evidence, e
   for(let i=0;i<2;i++)food.observe('web_search',{},'URL: https://example.org/'+i,false,1);
   assert.match(food.checkpoint(false).hint,/同一网站/);
   assert.ok(food.checkAnswer('当地特色美食有玛瑙宴。'));
+  assert.ok(food.checkAnswer('将玛瑙宴和荞麦面列为“地道美食”。\n推荐店家和价格都未核实。'));
+  assert.equal(food.checkAnswer('玛瑙宴属于观赏石展品，不是美食。'),'');
   assert.equal(food.checkAnswer('当地小吃有荞面。'),'');
   const bus=liveReview('帽盔山公园怎么走？从振兴区坐几路公交');
   assert.ok(bus.before('run_command',{command:'curl example.org'}).reason);

@@ -61,6 +61,7 @@ export function researchTerm(topic){
 export function relevant(topic,q){
   if(topic==='contourEdit'||intervalChange(q))return topic==='contourEdit'&&!!intervalChange(q);
   if(topic==='imagePdf'||imagePdf(q))return topic==='imagePdf'&&imagePdf(q);
+  if(topic==='labels'&&/中文|汉字|字体|英文/.test(q))return false;
   if(Object.hasOwn(domains,topic))return domains[topic].test(q);
   if(({search:/\b(search|news|look up|research|find sources)\b/i,edit:/\b(change|revise|modify|update|edit)\b/i,artifact:/\b(file|export|diagram|image|pdf)\b/i,runtime:/\b(runtime|import|execute|run)\b/i,other:/\b(fail|retry|error|repair)\b/i,labels:/\b(label|labels|annotate)\b/i,outputs:/\b(output|export|save)\b/i,geometry:/\b(circle|radius)\b/i})[topic]?.test(q))return true;
   return !!({geometry:/圆|半径/,labels:/标注|标签|图例/,runtime:/运行|编程|绘制|python|qgis|matlab/i,outputs:/输出|绘制|生成|保存|导出|定义域/,edit:/修改|改为|改成|重新|继续|上次|换成|加上/,artifact:/图|文件|生成|导出|保存/,search:/搜索|检索|查询|新闻|天气/,other:/失败|修复|重试/})[topic]?.test(q);

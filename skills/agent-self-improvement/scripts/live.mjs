@@ -12,6 +12,9 @@ export function liveReview(request){
   const advice=location?'先取一次短时定位。定位未返回时换另一提供方，不能把旧坐标、IP 或历史行程当成当前位置。':transit?'查询目的地站名和途经线路，优先核对运营方。起点只有区名时给途经路线并询问附近车站，不猜上下车站和票价。':dining?'核对是否为可食用菜品，区分展品和实物。店名须有菜单或经营资料支持，单条旅游摘要不足以证明店内供应。':travel?'只回答最新问题，历史答复不能充当事实来源。核实对应商家、报价日期和预订链接，不要补写天气或猜测电话、水温、认证及疗效。':'';
   const causes=new Map(),dead=new Set(),files=new Map(),sites=new Set(),success=new Set();
   const checked=new Set();
+  const chartEdit=/^(?:能|可以|请|帮我)?(?:把|将)?(?:图表|曲线图|图片|图中|图上).{0,8}(?:中文|汉字)(?:标注|标签|显示|吗|文字)/.test(q);
+  const render=/绘制|画图|出图|生成.{0,6}(?:图表|曲线图)/.test(q)||chartEdit;
+  const focus=chartEdit?'沿用上轮图表的原始数值、单位、时间范围和可核验脚本。一次检查字体覆盖，生成后核对中文字符和相同数据，不重新联网取数。':render?'首个合格结果生成后直接核验内容。耗时程序未正常退出时先检查本轮目标文件是否更新并可解码，禁止因退出慢重复启动。':'';
   let duplicates=0;
   const providers=new Set();
   let errors=0,slow=0,actions=0,searches=0,stops=0,repairs=0,waited=0,fix='',stop=false,locations=0;
@@ -69,7 +72,7 @@ export function liveReview(request){
   function checkpoint(gained){
     if(gained){errors=slow=actions=waited=stops=0;fix='';dead.clear();causes.clear();stop=false;}
     if(!deliberate&&((location&&locations>=2)||(lookup&&searches>=4)||(slow>=3&&waited>=30000)||(errors>=6&&actions>=8)))stop=true;
-    return {stop,hint:[advice,fix,duplicates?'本轮已重复生成相同内容。使用已有文件，只核实剩余要求，不要为了更名或美化重做。':'',stop?'停止尝试。交付可验证部分，指出缺少的输入或具体障碍。':''].filter(Boolean).join(' ')};
+    return {stop,hint:[advice,focus,fix,duplicates?'本轮已重复生成相同内容。使用已有文件，只核实剩余要求，不要为了更名或美化重做。':'',stop?'停止尝试。交付可验证部分，指出缺少的输入或具体障碍。':''].filter(Boolean).join(' ')};
   }
   function artifact(digest){
     if(!/^[a-f0-9]{64}$/.test(digest))return;
@@ -83,9 +86,15 @@ export function liveReview(request){
       const claims=answer.match(/0\d{2,3}[- ]?\d{7,8}|\d+(?:\.\d+)?\s*(?:℃|°C|路公交|路车)|WMO/gi)||[];
       if(claims.some(v=>!facts.includes(v.replace(/[\s-]/g,'').replace(/路(?:公交|车)/,'路'))))return '删除缺少本轮来源支持的电话、水温、认证或公交线路，仅列能核实的内容和出处。';
     }
-    if(dining&&sites.size<2&&/(?:玛瑙|玉石|奇石|宝石|翡翠|陶瓷).{0,4}宴|展品|工艺品|能吃到|餐厅推荐/.test(q+answer)&&!/无法确认|不能确认|未核实|未能核实|待核实|尚未确认|不能吃|不是菜|非食品|并非菜|仅供观赏/.test(answer))return '目前缺少独立来源交叉验证。单条旅游摘要不能证实菜品或门店供应，请只保留有明确菜单或餐饮记录支持的项目，并标明不确定性。';
+    if(dining){
+      const display=/(?:玛瑙|玉石|奇石|宝石|翡翠|陶瓷).{0,4}宴/;
+      const caveat=/无法确认|不能确认|未核实|未能核实|待核实|尚未确认|不能吃|不是.{0,5}(?:菜|食物|美食)|非食品|并非菜|仅供观赏|展品|观赏石|工艺品|雕刻|不可食用/;
+      const confused=answer.split(/[。！？；\n]/).some(s=>display.test(s)&&!caveat.test(s)&&/(?:地道|特色|美食|推荐|可食用|可以吃|菜品|必吃|招牌|宴席)/.test(s));
+      if(confused&&!sources.some(s=>display.test(s)&&/食材|配料|做法|菜单/.test(s)&&!caveat.test(s)))return '名称可能指展品。没有菜品、食材或菜单证据时，不得把展品列为美食。请明确区分，保留可证实的其他项目。';
+      if(sites.size<2&&/能吃到|餐厅推荐/.test(q)&&!caveat.test(answer)&&!/没有.{0,10}(?:店|餐厅)/.test(answer))return '单条旅游摘要不能证实门店供应，请只保留有明确菜单或餐饮记录支持的项目，并标明不确定性。';
+    }
     if(!lineOnly&&transit&&/从.{1,5}区坐几路公交/.test(q)&&!/附近|起点|出发|哪个站|哪一站/.test(answer))return '出发区域不足以确定乘车站，请列出已核实的目的地站点及线路，询问附近车站。';
     return '';
   }
-  return {before,observe,checkpoint,artifact,checkAnswer,direct,advice,lookup,location,transit,dining,metrics:()=>({errors,slow,repairs,stops,searches,sites:sites.size,duplicates})};
+  return {before,observe,checkpoint,artifact,checkAnswer,direct,advice:[advice,focus].filter(Boolean).join(' '),lookup,location,transit,dining,metrics:()=>({errors,slow,repairs,stops,searches,sites:sites.size,duplicates})};
 }
