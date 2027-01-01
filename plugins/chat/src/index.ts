@@ -1,5 +1,6 @@
 import { LiveInput } from "@nexus/plugin-agents/adapters";
 import { createReadStream } from "node:fs";
+import { createHash } from 'node:crypto';
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
@@ -849,7 +850,7 @@ export class ChatService extends Service {
     return images;
   }
 
-  private buildHistory(sessionId: string, excludeMessageId: string): AgentHistoryMessage[] {
+  private buildHistory(sessionId: string, excludeMessageId: string, liOwner?:string): AgentHistoryMessage[] {
     // Only load the most recent messages (DESC) and cap the total context budget; older turns are
     // intentionally dropped so long chats don't inflate the prompt and slow down first-token latency.
     const rows = this.db.all<any>(
@@ -867,7 +868,8 @@ export class ChatService extends Service {
       if (out.length >= 24 || budget <= 0) break;
       if (r.role !== "user" && r.role !== "assistant") continue;
       // Keep conversational text and file references; omit hidden thinking/tool payloads.
-      let text = parseBlocks(r.content_json)
+      const blocks=parseBlocks(r.content_json);
+      let text = blocks
         .map((b) => {
           if (b.type === "text") return b.text || "";
           if (b.type === "file") return String(b.id || "").startsWith("ws:") ? `[工作区文件: ${b.path}]` : `[附件: ${b.name}]`;
@@ -880,7 +882,35 @@ export class ChatService extends Service {
       const limit = Math.min(4000, budget);
       if (text.length > limit) text = `${text.slice(0, limit)}…`;
       budget -= text.length;
-      out.push({ role: r.role, content: text });
+      const turn:AgentHistoryMessage={role:r.role,content:text};
+      if(liOwner&&r.user_id===liOwner&&r.agent_id==='li'&&r.role==='assistant'&&r.status==='done'&&!out.length){
+        const files=blocks.flatMap(b=>b.type==='file'&&b.id?.startsWith('ws:')&&b.path&&/^[-\w.\u4e00-\u9fff]{1,96}$/.test(b.path)?[b.path]:[]);
+        if(files.length&&files.length<=16){
+          const checked=new Set<string>(),sources=new Map<string,string>(),used=new Map<string,string>();
+          for(const b of blocks){
+            if(b.type!=='toolCall'||!isRecord(b.args))continue;
+            const {path,content,outputs}=b.args;
+            if(typeof path==='string'&&files.includes(path)&&['write_file','edit_file'].includes(b.name)){
+              sources.delete(path);checked.delete(path);used.delete(path);
+              if(!b.isError&&b.name==='write_file'&&typeof content==='string'&&content.length<=128000)sources.set(path,createHash('sha256').update(content).digest('hex'));
+            }
+            if(b.name==='run_command'&&Array.isArray(outputs))for(const p of outputs){
+              if(typeof p!=='string'||!files.includes(p))continue;
+              sources.delete(p);checked.delete(p);
+              if(b.isError===false&&b.output?.includes('[结构校验通过] '+p+' ')){
+                checked.add(p);
+                const cmd=b.args.command;
+                if(typeof cmd==='string'&&!/[;&|<>\n\r]/.test(cmd)){
+                  const tokens=cmd.split(/\s+/).map(t=>t.replace(/^"|"$/g,''));
+                  for(const path of sources.keys())if(tokens.includes(path)&&tokens.includes(p))used.set(path,p);
+                }
+              }
+            }
+          }
+          turn.turnFiles={files,checked:[...checked],sources:[...sources].map(([path,digest])=>({path,digest,usedFor:used.get(path)}))};
+        }
+      }
+      out.push(turn);
     }
     return out.reverse();
   }
@@ -928,7 +958,7 @@ export class ChatService extends Service {
       if (!this.rbac.canUseAgent(user, agentId)) throw new Error("Agent is not authorized for this user");
       const userMsg = this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", userMessageId);
       const blocks = parseBlocks(userMsg?.content_json);
-      const history = this.buildHistory(sessionId, userMessageId);
+      const history = this.buildHistory(sessionId, userMessageId,agentId==='li'?user.id:undefined);
       const stateRow = this.db.get<any>("SELECT native_session_id FROM chat_agent_state WHERE session_id = ? AND agent_id = ?", sessionId, agentId);
       let nativeSessionId = stateRow?.native_session_id ?? null;
 

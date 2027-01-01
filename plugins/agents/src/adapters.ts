@@ -14,6 +14,7 @@ export type AgentStreamEvent =
   | { type: "tool_end"; id: string; name: string; output: string; isError: boolean };
 
 export interface AgentHistoryMessage {
+  turnFiles?:import('./agentic/follow-up.js').TurnFiles;
   role: "user" | "assistant";
   content: string;
 }

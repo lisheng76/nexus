@@ -69,10 +69,10 @@ function propose(root:string,key:Rule) {
   try {writeFileSync(file,lines.join('\n'),{flag:'wx',mode:0o600});} catch { /* preserve existing review */ }
 }
 
-export function personalPolicy(ctx:AgenticContext,request:string) {
+export function personalPolicy(ctx:AgenticContext,request:string,topic=request) {
   const {db,userId,memoryRoot}=ctx;
   if (!db || !userId || !memoryRoot || ctx.shared || ctx.childMode || !db.transaction) return;
-  const started=Date.now(), kind=category(request);
+  const started=Date.now(), kind=category(topic);
   const file=join(memoryRoot,'li-rsi.md');
   const marker='<!-- li-rsi:v1 -->';
   let methods:ReturnType<typeof experience>;
@@ -110,6 +110,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         (trace?.delivery?` · 验收 ${trace.delivery.verified}/${trace.delivery.total}，恢复 ${trace.delivery.recovered} 项`:'')+
         (trace?.online?` · 本轮恢复 ${trace.online.repairs}，重复故障提醒 ${trace.online.changes}，脚本定位 ${trace.online.diagnosed||0}，避免重跑 ${trace.online.avoided||0}`:'')+
         (trace?.partial?' · 部分成果':'')+
+        (trace?.follow?` · 追问 ${trace.follow.kind}，上轮源文件 ${trace.follow.sources}，已验文件 ${trace.follow.checked}，沿用方法 ${trace.follow.method?'是':'否'}`:'')+
         (trace?.resources?.modelMs!==undefined?` · 主循环模型 ${trace.resources.modelMs}ms，工具批次 ${trace.resources.toolBatchMs}ms`:'')+
         (trace?.resources?.cycles?` · 新增验收 ${trace.resources.cycles.gains} 批，重复证据 ${trace.resources.cycles.repeated} 批，复核 ${trace.resources.cycles.reviews} 次，合并读取 ${trace.resources.cycles.coalesced} 次`:'')+
         (trace?.resources?` · 上下文记忆 ${trace.resources.memories}，技能目录 ${trace.resources.skills}，MCP 服务 ${trace.resources.servers}，MCP 工具 ${trace.resources.bindings}，模型请求 ${trace.resources.modelCalls}，故障经验 ${trace.resources.repairHints}，自动读回 ${trace.resources.diagnosticReads}，手册检索 ${trace.resources.manualSearches}`:'')+
@@ -216,7 +217,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         }
       },
       finish(stalled:boolean,reason:End=stalled?'停滞':'完成'){
-        if (finished || (!calls && !rounds)) return;
+        if (finished || (!calls && !rounds && adaptive.trace.follow?.kind!=='ack')) return;
         finished=true;
         const elapsed=Date.now()-started;
         const delivery=adaptive.trace.delivery;

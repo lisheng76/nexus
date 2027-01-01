@@ -64,7 +64,7 @@ export function forecastPlan(request:string,now=Date.now()){
     }
     return false;
   }
-  return {topic,dates,query,extract,conflict,answer(text:string){
+  return {topic,location:m[2],condition:m[4],dates,query,extract,conflict,answer(text:string){
     const found=extract(text);
     if(!found.size)return '';
     return `${topic}天气预报（北京时间）\n\n`+dates.map(d=>{

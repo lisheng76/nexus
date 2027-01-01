@@ -21,6 +21,7 @@ import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 import { adapterFor, runAgentAdapter, resolveBin, type AgentRunInput, type AgentRunResult } from "./adapters";
 import { suggestSkills } from './agentic/skill-catalog.js';
 import { relatedMemories } from './agentic/context-selection.js';
+import {followUp} from './agentic/follow-up.js';
 import { scheduleMaintenance } from './agentic/skill-maintenance.js';
 
 interface AuthLike {
@@ -871,7 +872,10 @@ export class AgentsService extends Service {
     delete cfg._agentic;
     delete cfg._mcpServers;
     // Inject visible skills / memories / MCP catalog for the acting user into the prompt.
-    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? (input.triggerText || input.prompt) : undefined);
+    const query=input.triggerText || input.prompt;
+    const follow=!shared&&agent.id==='li'&&!input.images?.length?followUp(query,input.history||[]):undefined;
+    const lookup=follow?.kind==='edit'?query+' '+follow.base:follow?.query||query;
+    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? lookup : undefined);
     const runtimeInput: AgentRunInput = runtimeCtx.text ? { ...input, prompt: `${input.prompt}\n\n${runtimeCtx.text}` } : input;
     if (runtimeCtx.mcp.length) cfg._mcpServers = runtimeCtx.mcp;
     const providerId = typeof cfg.llmProviderId === "string" ? cfg.llmProviderId.trim() : "";

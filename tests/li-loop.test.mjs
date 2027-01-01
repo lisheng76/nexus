@@ -99,6 +99,59 @@ async function fixture(t, reply) {
   return {workspace,events,run};
 }
 
+test('follow-ups carry user subjects through adjacent field and date changes only',async()=>{
+  const {followUp}=await import('../plugins/agents/src/agentic/follow-up.ts');
+  const turns=(...qs)=>qs.flatMap(content=>[{role:'user',content},{role:'assistant',content:'另一个地方的博物馆'}]);
+  assert.equal(followUp('那后天呢？',turns('今天辽宁阜新的天气。','明天呢'))?.query,'辽宁阜新后天天气');
+  assert.equal(followUp('地址呢？',turns('阜新博物馆','开放时间呢'))?.query,'阜新博物馆地址');
+  for(const prior of ['阜新博物馆和沈阳博物馆','不用联网，阜新博物馆','换个话题','我的酒店'])assert.equal(followUp('地址呢？',turns('阜新博物馆',prior)),undefined);
+  assert.equal(followUp('那明天呢？',turns('丹东天气','讲一个故事')),undefined);
+  const work=turns('MATLAB绘制曲线，保存为图片文件','加上图例');
+  assert.equal(followUp('再改成蓝色',work)?.method,'MATLAB');
+  for(const q of ['不用原方法，改成蓝色','换用Python','改成PDF','把另一份文档改成红色','今天的新闻'])assert.ok(!followUp(q,work)?.method);
+});
+
+test('acknowledgements avoid research while pending questions and instructions remain actionable',async t=>{
+  let models=0;const {run,events}=await fixture(t,()=>{models++;return message('继续核对');});
+  const history=[{role:'user',content:'哪里有温泉'},{role:'assistant',content:'出行前请核对是否临时检修。'}];
+  assert.equal((await run({history,prompt:'嗯是。'})).text,'好的。');assert.equal(models,0);assert.equal(events.length,0);
+  history[1].content='是否继续核对票价？';await run({history,prompt:'好的'});assert.equal(models,1);
+  await run({history,prompt:'继续核对'});assert.equal(models,2);
+});
+
+test('text-only reformats retain the last response without sending tools or earlier topics',async t=>{
+  const {run}=await fixture(t,({tools,messages})=>{assert.ok(!tools);assert.ok(!JSON.stringify(messages).includes('older topic'));assert.ok(JSON.stringify(messages).includes('prior response'));return message('short');});
+  const history=[{role:'user',content:'older topic'},{role:'user',content:'explain'},{role:'assistant',content:'prior response'}];
+  assert.equal((await run({history,prompt:'简短一点'})).text,'short');
+});
+
+test('chat carries checked outputs and change-detectable sources without replaying commands',async t=>{
+  const {ChatService}=await import('../plugins/chat/src/index.ts');
+  const {followUp}=await import('../plugins/agents/src/agentic/follow-up.ts');
+  const {renderPlan,freshDestination}=await import('../plugins/agents/src/agentic/render-plan.ts');
+  const {workspace}=await fixture(t,()=>assert.fail());
+  const source='lines.geojson',file='lines.png',prompt='QGIS绘制多段线，保存为图片文件';
+  const blocks=[{type:'text',text:'三条线'},...[source,file].map(path=>({type:'file',id:'ws:'+path,path})),
+    {type:'toolCall',name:'write_file',args:{path:source,content:'source data'},isError:false},
+    {type:'toolCall',name:'run_command',args:{command:'never_replay lines.geojson lines.png',outputs:[file]},output:'[结构校验通过] lines.png png ok',isError:false}];
+  const chat={db:{all:()=>[{role:'assistant',user_id:'u',status:'done',agent_id:'li',content_json:JSON.stringify(blocks)},{role:'user',content_json:JSON.stringify([{type:'text',text:prompt}])}]}};
+  const history=u=>ChatService.prototype.buildHistory.call(chat,'s','m',u);
+  assert.equal(history('other')[1].turnFiles,undefined);
+  const h=history('u'),q='把多段线的颜色改成红色',edit=followUp(q,h);
+  assert.ok(!JSON.stringify(h).includes('never_replay'));assert.deepEqual(edit.files.checked,[file]);assert.equal(edit.files.sources[0].usedFor,file);
+  const driver={name:'QGIS',prefix:String.raw`"D:\Program Files\QGIS 4.4.0\bin\python-qgis.bat" "D:\lisheng\software\nexus\data\li-drivers\gis_job.py"`};
+  await writeFile(join(workspace,source),'source data');await writeFile(join(workspace,file),'old');
+  const args={command:driver.prefix+' lines.geojson lines.png',outputs:[file]};
+  if(process.platform==='win32'){
+    assert.match(renderPlan(workspace,q,driver,'',edit).args.command,/lines.geojson render_.*png #ff0000$/);
+    assert.notEqual(freshDestination(workspace,prompt,driver.prefix,args).outputs[0],file);
+  }
+  assert.equal(freshDestination(workspace,prompt+'指定保存为 lines.png',driver.prefix,args),undefined);
+  assert.equal(freshDestination(workspace,prompt,driver.prefix,{...args,command:args.command+' && echo no'}),undefined);
+  await writeFile(join(workspace,source),'changed');assert.equal(renderPlan(workspace,q,driver,'',edit).args,undefined);
+  blocks.at(-1).isError=true;assert.deepEqual(history('u')[1].turnFiles.checked,[]);
+});
+
 test('latency advice needs matching independent tasks and retires after recovery',async()=>{
   const {transfer}=await import('../plugins/agents/src/agentic/transfer.ts');
   const {device}=await import('../plugins/agents/src/agentic/experience.ts');
