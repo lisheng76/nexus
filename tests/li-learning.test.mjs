@@ -30,6 +30,10 @@ test('manual review compares private matched requests, preserving missing times 
     if(used!==null)db.run("INSERT INTO chat_events VALUES('s',?,'run_end',?)",id,used?'2027-01-01T00:00:01Z':'2027-01-01T00:00:05Z');
     if(used)db.run('INSERT INTO learning_verified VALUES(?)',id);
   }
+  const preview=host.snapshot('u','li',1);
+  assert.equal(preview.scope,1);assert.equal(preview.recent,5);assert.equal(preview.jobs.length,0);
+  assert.equal(preview.comparison.before.ms,5000);assert.equal(preview.comparison.after.passed,1);assert.equal(preview.comparison.overall.tools,2);
+  assert.equal(db.get('SELECT count(*) n FROM learning_history').n,0);
   host.update('u','li','manual',5,3,true);
   for(let i=0;i<8;i++)await host.tick();
   const c=host.snapshot('u','li').comparison;

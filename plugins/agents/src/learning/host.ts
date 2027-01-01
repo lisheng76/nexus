@@ -149,27 +149,39 @@ export class LearningHost {
       WHERE m.id=? AND m.user_id=? AND s.user_id=? AND m.agent_id=? AND m.role='assistant' AND m.status='streaming' AND coalesce(s.share_token,'')=''
       ON CONFLICT(id) DO UPDATE SET used=max(used,excluded.used)`,+used,id,owner,owner,agent);}catch{/* Metrics must never block a turn. */}
   }
-  private comparison(owner:string,agent:string){
-    if(!this.module)return;
-    const rows=this.db.all<{payload:string;result:string;used:number|null}>(`WITH recent AS (
+  private comparison(owner:string,agent:string,recent:number){
+    const mod=this.module;
+    if(!mod)return;
+    const rows=this.db.all<{payload:string|null;result:string|null;used:number|null;question:string|null;ms:number|null;tools:number;verified:number;status:string}>(`WITH recent AS (
       SELECT m.session_id,max(m.rowid) last FROM chat_messages m JOIN chat_sessions s ON s.id=m.session_id
       WHERE m.user_id=? AND s.user_id=? AND m.agent_id=? AND m.active=1 AND m.role='assistant' AND m.status IN ('done','error') AND coalesce(s.share_token,'')=''
-      GROUP BY m.session_id ORDER BY last DESC LIMIT ?)
-      SELECT j.payload,j.result,x.used FROM learning_jobs j JOIN chat_messages m ON m.id=j.id JOIN recent r ON r.session_id=m.session_id
-      LEFT JOIN learning_exposure x ON x.id=m.id WHERE j.owner=? AND j.agent=? AND m.user_id=j.owner AND m.agent_id=j.agent AND m.active=1 AND j.result IS NOT NULL ORDER BY m.rowid`,owner,owner,agent,this.preferences(owner,agent).recent,owner,agent);
-    return this.module.compareRuns(rows.map(row=>{
-      const e=JSON.parse(row.payload),result=JSON.parse(row.result);
-      // Legacy payloads recorded elapsed milliseconds but used zero for missing end events.
-      return {key:e.requestKey,topic:e.topic,ms:e.timed===true||(e.timed==null&&e.ms>0)?e.ms:null,tools:e.tools,used:row.used,signal:result.signal,failed:e.outcome==='failed'};
+      GROUP BY m.session_id ORDER BY last DESC LIMIT ?), selected AS MATERIALIZED (
+        SELECT m.rowid rid FROM chat_messages m JOIN recent r ON r.session_id=m.session_id
+        WHERE m.user_id=? AND m.agent_id=? AND m.role='assistant' AND m.active=1 AND m.status IN ('done','error') ORDER BY m.rowid DESC LIMIT 200)
+      SELECT j.payload,j.result,x.used,m.status,v.id IS NOT NULL verified,
+        CASE WHEN j.payload IS NULL THEN (SELECT group_concat(json_extract(b.value,'$.text'),' ') FROM json_each((SELECT u.content_json FROM chat_messages u
+          WHERE u.session_id=m.session_id AND u.user_id=m.user_id AND u.role='user' AND u.active=1 AND u.rowid<m.rowid ORDER BY u.rowid DESC LIMIT 1)) b WHERE b.type='object' AND json_extract(b.value,'$.type')='text') END question,
+        CASE WHEN j.payload IS NULL THEN (SELECT count(*) FROM json_each(m.content_json) b WHERE b.type='object' AND json_extract(b.value,'$.type')='toolCall') END tools,
+        CASE WHEN j.payload IS NULL THEN (SELECT round((julianday(e.created_at)-julianday(m.created_at))*86400000) FROM chat_events e WHERE e.session_id=m.session_id AND e.run_id=m.run_id AND e.type='run_end' LIMIT 1) END ms
+      FROM selected t JOIN chat_messages m ON m.rowid=t.rid LEFT JOIN learning_jobs j ON j.id=m.id AND j.owner=m.user_id AND j.agent=m.agent_id
+      LEFT JOIN learning_exposure x ON x.id=m.id LEFT JOIN learning_verified v ON v.id=m.id ORDER BY t.rid`,owner,owner,agent,recent,owner,agent);
+    return mod.compareRuns(rows.map(row=>{
+      if(!row.payload){
+        const q=row.question??'',failed=row.status==='error';
+        return {key:mod.requestKey(q),topic:mod.observe(q,[],row.status,0,'inspect').topic,ms:row.ms,tools:row.tools,used:row.used,signal:row.verified&&!failed?'verified':'unknown',failed};
+      }
+      const e=JSON.parse(row.payload),result=row.result&&JSON.parse(row.result);
+      return {key:e.requestKey,topic:e.topic,ms:e.timed===true||(e.timed==null&&e.ms>0)?e.ms:null,tools:e.tools,used:row.used,signal:result?.signal??(e.verified?'verified':'unknown'),failed:e.outcome==='failed'};
     }));
   }
-  snapshot(owner:string,agent:string){
+  snapshot(owner:string,agent:string,preview?:number){
     const jobs=this.db.all<Job&{result:string;at:number}>('SELECT * FROM learning_jobs WHERE owner=? AND agent=? ORDER BY at DESC,rowid DESC LIMIT 50',owner,agent);
     const rules=this.db.all<{topic:Topic;state:string}>('SELECT topic,state FROM learning_rules WHERE owner=? AND agent=?',owner,agent);
     const pending=this.db.get<{n:number}>(`SELECT count(*) n FROM (SELECT id FROM learning_history WHERE owner=? AND agent=? AND signal IS NULL UNION SELECT id FROM learning_jobs WHERE owner=? AND agent=? AND result IS NULL)`,owner,agent,owner,agent)!.n;
     const mcpNotes=this.db.get("SELECT 1 FROM sqlite_master WHERE name='mcp_servers'")?this.db.all(`SELECT m.name,l.note FROM learning_mcp l JOIN mcp_servers m ON m.id=l.server AND m.updated_at=l.revision
       WHERE l.owner=? AND l.agent=? AND m.owner_user_id=? AND m.scope='user' AND m.enabled=1 AND l.note<>''`,owner,agent,owner):[];
-    return {...this.settings(owner,agent),...this.preferences(owner,agent),comparison:this.comparison(owner,agent),pending,budget:this.budget(owner,agent),usage:this.db.get('SELECT used,cost FROM learning_budget WHERE owner=? AND agent=? AND day=?',owner,agent,new Date().toISOString().slice(0,10)),jobs:jobs.map(j=>({id:j.id,manual:j.manual,at:j.at,...JSON.parse(j.payload),result:j.result&&JSON.parse(j.result)})),
+    const prefs=this.preferences(owner,agent),scope=preview&&Number.isInteger(preview)&&preview>=1&&preview<=50?preview:prefs.recent;
+    return {...this.settings(owner,agent),...prefs,scope,comparison:this.comparison(owner,agent,scope),pending,budget:this.budget(owner,agent),usage:this.db.get('SELECT used,cost FROM learning_budget WHERE owner=? AND agent=? AND day=?',owner,agent,new Date().toISOString().slice(0,10)),jobs:jobs.map(j=>({id:j.id,manual:j.manual,at:j.at,...JSON.parse(j.payload),result:j.result&&JSON.parse(j.result)})),
       mcpNotes,rules:rules.map(r=>({topic:r.topic,...JSON.parse(r.state),canRestore:!!this.db.get('SELECT 1 FROM learning_versions WHERE owner=? AND agent=? AND topic=?',owner,agent,r.topic),hint:this.module?.guidance(r.topic,JSON.parse(r.state))}))};
   }
   method(owner:string,agent:string,topic:Topic){

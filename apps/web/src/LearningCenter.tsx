@@ -8,7 +8,7 @@ type Stats={n:number;timed:number;ms:number|null;tools:number|null;passed:number
 type Pair={before:Stats;after:Stats};
 type Comparison=Pair&{overall?:Stats;tasks?:{topic:string;ms:number|null;tools:number;used:number|null;status:string}[];baseline:Stats;used:Stats;historical:Stats;pairs:(Pair&{topic:string})[]};
 type View={mode:Mode|'off';recent:number;threshold:number;minutes:number;pending:number;
-  comparison?:Comparison;
+  comparison?:Comparison;scope?:number;
   mcpNotes?:{name:string;note:string}[];
   batch?:{sessions:number;added:number};jobs:{id:string;topic:string;result?:{signal:string;changes?:string[]}}[];
   rules:{topic:string;hint:string;phase:string;version:number;canRestore:boolean}[]};
@@ -24,7 +24,7 @@ function Scorecard({data,recent}:{data:Comparison;recent:number}){
   const done=(s:Stats)=>s.n?`${s.passed}/${s.n} 已验收`:'—';
   const delta=(x:number|null,y:number|null)=>!paired||x==null||y==null||!x?'':`（${y>x?'+':''}${((y/x-1)*100).toFixed(1)}%）`;
   return <section className="stack" aria-label="手动复盘考核">
-    <strong>复盘实测 · {total.n} 项任务</strong>
+    <strong>近期实测 · {total.n} 项已结束任务</strong>
     {total.n>0?<>
       <table aria-label="复盘实测" style={{width:'100%',textAlign:'left',lineHeight:1.9,fontVariantNumeric:'tabular-nums'}}><tbody>
         <tr><th>平均完成时间</th><td>{time(total)}{total.timed<total.n&&`（${total.timed} 项有计时）`}</td></tr>
@@ -33,9 +33,10 @@ function Scorecard({data,recent}:{data:Comparison;recent:number}){
         <tr><th>失败 / 待验收</th><td>{total.failed} / {total.unknown}</td></tr>
       </tbody></table>
       {!!data.tasks?.length&&<details><summary>逐项实测（最近优先）</summary>{data.tasks.map((t,i)=><p key={i}>{i+1}. {names[t.topic]||t.topic} · {time(t)} · {t.tools} 次 · {t.status==='verified'?'已验收':t.status==='failed'?'失败':'待验收'} · {t.used==null?'经验使用情况未知':t.used?'已提供经验':'未提供经验'}</p>)}</details>}
-    </>:<small>所选会话暂无已复盘任务。可扩大最近会话数后再复盘。</small>}
+    </>:<small>所选会话暂无已结束的任务，可增加最近会话数。</small>}
     <strong>学习前后对比 · {paired?`${a.n} 对相同请求`:'待配对'}</strong>
-    <small className="muted">最近 {recent} 个私有会话，最多保留 200 项复盘。{paired?'按请求原文一对一匹配，文件和运行环境可能不同。':'同一请求先有未提供经验的记录，之后有提供经验的记录，才计算变化。'}</small>
+    <small className="muted">最近 {recent} 个私有会话，最多展示 200 项任务。{paired?'按请求原文一对一匹配，文件和运行环境可能不同。':'任务结束后即可查看。相同请求有学习前后两次记录时才计算变化。'}</small>
+    {!paired&&[a,b].map((s,i)=>s.n>0&&<div key={i}><strong>{i?'学习后':'学习前'} · {s.n} 项</strong><div>{time(s)} · 平均调用 {calls(s)} · {done(s)}，待验收 {s.unknown} 项</div></div>)}
     {!paired&&<small>未提供经验 {a.n} 项 · 已提供经验 {b.n} 项 · 使用情况未知 {data.historical.n} 项</small>}
     {paired&&<><div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left',lineHeight:1.9,fontVariantNumeric:'tabular-nums'}}>
       <thead><tr><th>考核指标</th><th>学习前 · {a.n} 项</th><th>学习后 · {b.n} 项</th></tr></thead>
@@ -76,7 +77,7 @@ function Preferences({id}:{id:string}){
     const version=++serial.current;
     if(change)setBusy(true);
     try{
-      const next=await api<View>(path,change?{method:'PUT',body:JSON.stringify(change)}:undefined);
+      const next=await api<View>(path+(!change&&recent&&mode==='manual'?'?recent='+encodeURIComponent(recent):''),change?{method:'PUT',body:JSON.stringify(change)}:undefined);
       if(version!==serial.current)return;
       setView(next);setError('');
       if(!view){setMode(next.mode==='auto'?'auto':'manual');setRecent(String(next.recent));setThreshold(String(next.threshold));}
@@ -85,6 +86,10 @@ function Preferences({id}:{id:string}){
     finally{if(change)setBusy(false);}
   }
   useEffect(()=>{void refresh();return ()=>{serial.current++;};},[]);
+  useEffect(()=>{
+    if(!view||mode!=='manual'||busy||error||!Number.isInteger(+recent)||+recent<1||+recent>50||+recent===(view.scope??view.recent))return;
+    const timer=setTimeout(()=>void refresh(),300);return ()=>clearTimeout(timer);
+  },[recent,mode,view,busy,error]);
   useEffect(()=>{
     if(!view?.pending||busy||error)return;
     const timer=setTimeout(()=>void refresh(),2000);return ()=>clearTimeout(timer);
@@ -109,7 +114,7 @@ function Preferences({id}:{id:string}){
     </form>
     <small className="muted">{view.mode==='off'?'原设置已关闭，保存或开始学习后启用。':mode==='auto'?`每 ${view.minutes%1440===0?view.minutes/1440+' 天':view.minutes+' 分钟'} 自动学习新增私聊，忙时顺延。`:'只学习已结束的私聊任务，自动跳过已学习内容。'}</small>
     <div role="status">{message}{view.pending>0?` 待处理 ${view.pending} 项`:message.includes('新增')?' · 已完成':''}</div>
-    {mode==='manual'&&view.comparison&&<Scorecard data={view.comparison} recent={view.recent}/>}
+    {view.comparison&&<Scorecard data={view.comparison} recent={view.scope??view.recent}/>}
     <details><summary>学习记录与恢复（{view.rules.length} 条经验）</summary>
       {view.mcpNotes?.map((m,i)=><p key={i}>MCP · {m.name}　{m.note}</p>)}
       {view.jobs.slice(0,10).map(j=><p key={j.id}>{names[j.topic]} · {j.result?names[j.result.signal]:'等待中'} {j.result?.changes?.join('、')}</p>)}

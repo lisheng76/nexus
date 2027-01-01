@@ -183,7 +183,7 @@ export class AgentsService extends Service {
         else throw new HttpError(400,'VALIDATION_ERROR','Invalid review settings');
         this.audit?.log(user,'agent.learning.update','agent',id,{...host.settings(user.id,id),...host.preferences(user.id,id),batch,removed:typeof body.remove==='string'});
       }
-      rc.sendJson(200,{...host.snapshot(user.id,id),batch,supported:true});
+      rc.sendJson(200,{...host.snapshot(user.id,id,method==='get'?Number(rc.query.get('recent')):undefined),batch,supported:true});
     });
     http.post("/api/v1/agent-llm/anthropic/v1/messages", async (rc) => {
       await this.handleClaudeProxyMessage(rc);
