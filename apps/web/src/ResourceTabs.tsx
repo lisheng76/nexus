@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./api";
+import LearningCenter from './LearningCenter';
 
 function errMessage(e: unknown): string {
   if (e instanceof ApiError) return `${e.message} (${e.code})`;
@@ -14,7 +15,31 @@ function canUseScope(role: string, scope: string): boolean {
   return scope === "user";
 }
 
+function LearningSettings({onPublish}:{onPublish:()=>Promise<void>}) {
+  type Agent = {id:string;name:string;alias?:string;enabled:boolean};
+  const [agents,setAgents]=useState<Agent[]>([]);
+  const [id,setId]=useState('');
+  const [providers,setProviders]=useState<any[]>([]);
+  const [error,setError]=useState('');
+  useEffect(()=>{
+    void api<{agents:Agent[]}>('/api/v1/agents').then(res=>{
+      const available=res.agents.filter(a=>a.enabled!==false);
+      setAgents(available);
+      setId(available.find(a=>a.id==='li')?.id || available[0]?.id || '');
+      if(!available.length)setError('暂无可用智能体');
+    }).catch(e=>setError(errMessage(e)));
+    void api<{providers:any[]}>('/api/v1/providers').then(res=>setProviders(res.providers)).catch(e=>setError(errMessage(e)));
+  },[]);
+  return <div className="stack">
+    {error&&<div role="alert">{error}</div>}
+    {id&&<><label>选择智能体 <select value={id} onChange={e=>setId(e.target.value)}>
+      {agents.map(a=><option key={a.id} value={a.id}>{a.alias||a.name}</option>)}
+    </select></label><LearningCenter key={id} id={id} providers={providers} onPublish={onPublish}/></>}
+  </div>;
+}
+
 export function SkillsTab({ role }: { role: string }) {
+  const [learningOpen,setLearningOpen]=useState(false);
   const [items, setItems] = useState<any[]>([]);
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const [editing, setEditing] = useState<any | null>(null);
@@ -44,16 +69,25 @@ export function SkillsTab({ role }: { role: string }) {
     if (!confirm(`删除技能 ${s.name}？`)) return;
     try { await api(`/api/v1/skills/${s.id}`, { method: "DELETE" }); setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
   }
+  const learning=items.find(s=>s.builtin&&s.id==='agent-self-improvement');
+  const regular=items.filter(s=>s!==learning);
   return (
     <div className="stack">
       {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
       {msg && <div className="banner ok">{msg}</div>}
+      {learning&&<section className="card">
+        <div className="card-head"><h3>自学习技能 <span className="badge">内置</span></h3>
+          <button className="primary small-btn" type="button" aria-expanded={learningOpen} onClick={()=>setLearningOpen(!learningOpen)}>{learningOpen?'收起设置':'自学习设置'}</button></div>
+          <b>agent-self-improvement</b><p className="muted small">按智能体设置手动复盘、定时学习、模型与预算。</p>
+          {learningOpen&&<LearningSettings onPublish={load}/>}
+          <details><summary>查看技能说明</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{learning.content}</pre></details>
+      </section>}
       <section className="card">
-        <div className="card-head"><h3>技能（{items.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建技能</button></div>
+        <div className="card-head"><h3>其他技能（{regular.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建技能</button></div>
         <table className="table">
           <thead><tr><th>名称</th><th>级别</th><th>标签</th><th>状态</th><th></th></tr></thead>
           <tbody>
-            {items.map((s) => (
+            {regular.map((s) => (
               <tr key={s.id}>
                 <td><b>{s.name}</b><div className="muted small">{s.description}</div></td>
                 <td>{SCOPE_LABEL[s.scope] || s.scope}</td>
@@ -62,7 +96,7 @@ export function SkillsTab({ role }: { role: string }) {
                 <td>{s.canManage ? <><button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></> : <span className="muted small">只读</span>}</td>
               </tr>
             ))}
-            {!items.length && <tr><td colSpan={5} className="muted">暂无技能</td></tr>}
+            {!regular.length && <tr><td colSpan={5} className="muted">暂无其他技能</td></tr>}
           </tbody>
         </table>
       </section>

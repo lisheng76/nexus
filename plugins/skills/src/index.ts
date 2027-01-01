@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
@@ -12,6 +12,18 @@ declare module "@deepseek-ai/cordis" {
 }
 
 type Scope = "system" | "admin" | "user";
+
+const learningId = 'agent-self-improvement';
+function learningSkill() {
+  const file = new URL('../../../skills/agent-self-improvement/SKILL.md', import.meta.url);
+  if (!existsSync(file)) return null;
+  return {
+    id: learningId, name: learningId, builtin: true, scope: 'system', enabled: true,
+    description: '自学习技能 · 复盘任务、学习纠错并管理个人经验',
+    tags: ['自主学习', '复盘'], content: readFileSync(file, 'utf8'),
+    canManage: false, canUse: true, ownerUserId: null,
+  };
+}
 
 interface AuthLike {
   requireUser(rc: RouteContext): Promise<UserPublic>;
@@ -55,11 +67,9 @@ function rowToSkill(r: any, user: UserPublic, grant: number | null) {
 }
 
 export class SkillsService extends Service {
-  static inject = ["db", "http", "auth"] as string[];
-  private ctx: Context;
+  static inject = ["db", "http", "auth", "rbac"] as string[];
   constructor(ctx: Context) {
     super(ctx, "skills");
-    this.ctx = ctx;
     const http = ctx.http as HttpServer;
     const db = this.db;
     db.run(`CREATE TABLE IF NOT EXISTS skills (
@@ -81,7 +91,9 @@ export class SkillsService extends Service {
         .filter((r) => canSee(user, r, grants.get(String(r.id)) ?? null))
         .map((r) => rowToSkill(r, user, grants.get(String(r.id)) ?? null))
         .filter((r) => !q || r.name.toLowerCase().includes(q) || r.description.toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)));
-      rc.sendJson(200, { skills: items });
+      const builtin = learningSkill();
+      const show = builtin && (!scope || scope === 'system') && [builtin.name, builtin.description, ...builtin.tags].some(s => s.includes(q));
+      rc.sendJson(200, { skills: show ? [builtin, ...items] : items });
     });
 
     http.post("/api/v1/skills", async (rc) => {
@@ -107,10 +119,30 @@ export class SkillsService extends Service {
 
     http.get("/api/v1/skills/:id", async (rc) => {
       const user = await this.requireUser(rc);
+      if (rc.params.id === learningId) {
+        const skill = learningSkill();
+        if (!skill) throw new HttpError(404, 'SKILL_NOT_FOUND', 'Skill not found');
+        return rc.sendJson(200, { skill });
+      }
       const row = this.requireSkill(rc.params.id);
       const grant = this.grantFor("skill", row.id, user.id);
       if (!canSee(user, row, grant)) throw new HttpError(404, "SKILL_NOT_FOUND", "Skill not found");
       rc.sendJson(200, { skill: rowToSkill(row, user, grant) });
+    });
+
+    http.get('/api/v1/skills/agent-self-improvement/tasks', async rc => {
+      const user = await this.requireUser(rc);
+      const id = rc.query.get('agentId') || '';
+      if (!(this.ctx as any).rbac?.canUseAgent(user, id)) throw new HttpError(403, 'AGENT_FORBIDDEN', 'Agent unavailable');
+      const tasks = db.all(`SELECT m.id, m.created_at AS createdAt, m.status, s.title,
+        (SELECT substr(json_extract(u.content_json, '$[0].text'),1,80) FROM chat_messages u
+          WHERE u.session_id=m.session_id AND u.user_id=m.user_id AND u.role='user' AND u.active=1 AND u.rowid<m.rowid
+          ORDER BY u.rowid DESC LIMIT 1) AS question
+        FROM chat_messages m JOIN chat_sessions s ON s.id=m.session_id
+        WHERE m.user_id=? AND s.user_id=? AND coalesce(s.share_token,'')='' AND m.agent_id=?
+          AND m.active=1 AND m.role='assistant' AND m.status IN ('done','error') AND length(m.content_json)<4000000
+        ORDER BY m.rowid DESC LIMIT 50`, user.id, user.id, id);
+      rc.sendJson(200, { tasks });
     });
 
     http.patch("/api/v1/skills/:id", async (rc) => {

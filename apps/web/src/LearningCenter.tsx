@@ -10,7 +10,13 @@ type Review={supported:boolean;mode:string;start:number;minutes:number;next:numb
   jobs:{id:string;manual:number;at:number;topic:string;ms:number;errors:number;tools:number;result?:{signal:string;level?:number;before?:string;after?:string;note?:string}}[]};
 const localDate=(n:number)=>new Date(n-new Date(n).getTimezoneOffset()*60000).toISOString().slice(0,16);
 
-export default function LearningCenter({id,providers}:{id:string;providers:any[]}){
+type Task={id:string;createdAt:string;title:string;question?:string;status:string};
+export default function LearningCenter({id,providers,onPublish}:{id:string;providers:any[];onPublish?:()=>Promise<void>}){
+  const [tasks,setTasks]=useState<Task[]>([]);
+  const [messageId,setMessageId]=useState('');
+  const [lesson,setLesson]=useState('');
+  const [feedback,setFeedback]=useState('inspect');
+  const [taskError,setTaskError]=useState('');
   const [draft,setDraft]=useState<Budget>();
   const [mode,setMode]=useState('manual'),[start,setStart]=useState(''),[minutes,setMinutes]=useState(1440);
   const [data,setData]=useState<Review>();
@@ -18,11 +24,25 @@ export default function LearningCenter({id,providers}:{id:string;providers:any[]
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const path='/api/v1/agents/learning/'+encodeURIComponent(id);
-  async function refresh(change?:object){
+  async function refresh(change?:{messageId?:string;publish?:string;[key:string]:unknown}){
     setBusy(true);setError('');setNotice('');
-    try{const next=await api<Review>(path,change?{method:'PUT',body:JSON.stringify(change)}:{});setData(next);setDraft(next.budget);setMode(next.mode);setStart(localDate(next.start||Date.now()+60000));setMinutes(next.minutes);}
+    try{
+      const next=await api<Review>(path,change?{method:'PUT',body:JSON.stringify(change)}:{});
+      setData(next);
+      if(!change||change.budget)setDraft(next.budget);
+      if(!change||change.mode){setMode(next.mode);setStart(localDate(next.start||Date.now()+60000));setMinutes(next.minutes);}
+      if(change?.publish==='skill')await onPublish?.();
+      if(change?.messageId){setLesson('');setFeedback('inspect');}
+      if(!change||change.mode){
+        setTaskError('');setMessageId('');setTasks([]);setLesson('');setFeedback('inspect');
+        if(next.mode!=='off'){
+          try{setTasks((await api<{tasks:Task[]}>('/api/v1/skills/agent-self-improvement/tasks?agentId='+encodeURIComponent(id))).tasks);}
+          catch(e){setTaskError(String(e));}
+        }
+      }
+    }
     catch(e){setError(String(e));return;}finally{setBusy(false);}
-    if(change)setNotice('已保存');
+    if(change)setNotice(change.messageId?'任务已提交，刷新可查看复盘记录':'已保存');
   }
   useEffect(()=>{void refresh();},[id]);
   return <section className="agent-personal-panel" aria-label="自主学习中心">
@@ -31,13 +51,28 @@ export default function LearningCenter({id,providers}:{id:string;providers:any[]
     {notice&&<p role="status">{notice}</p>}
     {data&&(!data.supported?<p>该适配器暂未接入任务证据。</p>:<>
       <fieldset disabled={busy} style={{display:'grid',gap:8}}><legend>agent-self-improvement</legend>
-        <label>运行方式 <select value={mode} onChange={e=>setMode(e.target.value)}><option value="manual">手动 · 在回复下选择学习本次</option><option value="auto">定时 · 复盘启用后新增的任务</option><option value="off">关闭 · 停止复盘与经验引用</option></select></label>
+        <label>运行方式 <select value={mode} onChange={e=>setMode(e.target.value)}><option value="manual">手动 · 选择任务后启动</option><option value="auto">定时 · 复盘启用后新增的任务</option><option value="off">关闭 · 停止复盘与经验引用</option></select></label>
         {mode==='auto'&&<><label>首次时间（本地） <input type="datetime-local" value={start} onChange={e=>setStart(e.target.value)}/></label>
         <label>每隔 <input type="number" min={1} max={43200} value={minutes} onChange={e=>setMinutes(Number(e.target.value))}/> 分钟</label>
         <small>每天 1440 分钟，每周 10080 分钟。前台任务或通话期间顺延。</small></>}
-        <button type="button" disabled={!start||minutes<1||minutes>43200} onClick={()=>void refresh({mode,start:new Date(start).getTime(),minutes})}>保存运行方式</button>
+        <button type="button" disabled={mode==='auto'&&(!start||minutes<1||minutes>43200)} onClick={()=>void refresh({mode,start:mode==='auto'?new Date(start).getTime():data.start,minutes:mode==='auto'?minutes:data.minutes})}>保存运行方式</button>
         <small role="status">{data.next?'下一次 '+new Date(data.next).toLocaleString():data.mode==='manual'?'当前仅手动学习':'当前已关闭'}</small>
       </fieldset>
+      {data.mode!=='off'&&<fieldset disabled={busy} style={{display:'grid',gap:8,minWidth:0}}><legend>手动复盘</legend>
+        {taskError?<small role="alert">{taskError}</small>:!tasks.length?<small>暂无可复盘的非共享单聊任务</small>:<>
+          <select aria-label="选择任务" value={messageId} onChange={e=>{setMessageId(e.target.value);setLesson('');setFeedback('inspect');setNotice('');}}>
+            <option value="">选择最近的单聊任务（最多 50 项）</option>
+            {tasks.map(t=><option key={t.id} value={t.id}>{new Date(t.createdAt).toLocaleString()} · {t.question||t.title} {t.status==='error'?'（出错）':''}</option>)}
+          </select>
+          <select aria-label="复盘方式" value={feedback} onChange={e=>setFeedback(e.target.value)}>
+            <option value="inspect">仅复盘</option>
+            {tasks.find(t=>t.id===messageId)?.status==='done'&&<option value="pass">结果正确，学习方法</option>}
+            <option value="fail">未达目标，学习纠错</option>
+          </select>
+          <input aria-label="个人纠正" maxLength={300} placeholder="可选，填写下次应怎样做" value={lesson} onChange={e=>setLesson(e.target.value)}/>
+          <button type="button" disabled={!messageId} onClick={()=>void refresh({messageId,feedback,lesson})}>开始复盘</button>
+        </>}
+      </fieldset>}
       <p className="muted small">仅当前账号和智能体 · 以 UTC 日计，今日预留 {data.usage?.used??0} 次 · 最近 {data.jobs.length} 项</p>
       {draft&&<details><summary>后台模型与预算</summary>
         <fieldset disabled={busy} style={{display:'grid',gap:8}}>

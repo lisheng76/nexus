@@ -74,6 +74,9 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .agent-personal-panel { display: flex; flex-direction: column; gap: 6px; max-width: 720px; white-space: normal; }
 .agent-personal-panel .form-label { display: flex; flex-direction: column; gap: 5px; font-size: 0.82rem; color: var(--muted); white-space: normal; }
 .agent-personal-panel textarea, .agent-personal-panel input { width: 100%; white-space: normal; }
+.agent-personal-panel input[type="checkbox"] { width: auto; }
+.agent-personal-panel fieldset, .agent-personal-panel select { min-width: 0; max-width: 100%; }
+.agent-personal-panel fieldset { grid-template-columns: minmax(0, 1fr); }
 .table .agent-alias-input { width: 130px; max-width: 100%; height: 28px; padding: 3px 6px; font-size: 0.78rem; }
 .agents-table th, .agents-table td { padding: 6px 5px; font-size: 0.8rem; }
 .agents-table td .muted.small { font-size: 0.72rem; }

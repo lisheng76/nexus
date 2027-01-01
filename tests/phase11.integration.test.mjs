@@ -120,6 +120,15 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
   }
   const fallback = await api("GET", `/api/v1/chat/sessions/${sid}/suggestions`);
   const messageId=(await api('GET',`/api/v1/chat/sessions/${sid}`)).data.messages.find(m=>m.role==='assistant').id;
+  const skillPath='/api/v1/skills/agent-self-improvement';
+  const builtin=(await api('GET','/api/v1/skills?q=agent-self-improvement')).data.skills[0];
+  assert.equal(builtin.builtin,true);assert.equal(builtin.canManage,false);
+  assert.match((await api('GET',skillPath)).data.skill.content,/自学习设置/);
+  const recent=await api('GET',skillPath+'/tasks?agentId=echo');
+  assert.equal(recent.status,200,JSON.stringify(recent.data));
+  assert.equal(recent.data.tasks[0].id,messageId);
+  assert.equal(recent.data.tasks[0].question,'请介绍一下地球');
+  assert.deepEqual((await api('GET',skillPath+'/tasks?agentId=li')).data.tasks,[]);
   assert.equal((await api('PUT',center,{messageId})).status,400);
   const review=await api('PUT','/api/v1/agents/learning/echo',{messageId,feedback:'fail'});
   assert.equal(review.status,200);assert.equal(review.data.jobs[0].id,messageId);
