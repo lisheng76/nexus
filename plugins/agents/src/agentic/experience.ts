@@ -28,7 +28,7 @@ export function faultKey(name:string,text:string,command:unknown=''){
 }
 type DB=NonNullable<AgenticContext['db']>;
 type Recipe={method:string;success:number;attempts:number;streak:number;cost:number};
-function valid(method:string){const [runtime,mode,format,...rest]=method.split('/');return !rest.length && (launchers as readonly string[]).includes(runtime) && ['脚本','内联','隔离导入','项目导入'].includes(mode) && formats.includes(format);}
+function valid(method:string){const [runtime,mode,format,...rest]=method.split('/');return !rest.length && formats.includes(format) && (/^skill-[a-f0-9]{24}$/.test(runtime)?mode==='技能入口':(launchers as readonly string[]).includes(runtime) && ['脚本','内联','隔离导入','项目导入'].includes(mode));}
 function describe(r:Recipe){return `${r.success>=3 && r.success*2>r.attempts?'稳定':'候选'} ${r.method.split('/').join(' → ')} 结构校验 ${r.success}/${r.attempts}`;}
 export function experience(db:DB,owner:string,kind:string,admin:boolean,request:string){
   db.run(`CREATE TABLE IF NOT EXISTS li_methods(owner TEXT,device TEXT,kind TEXT,method TEXT,success INTEGER,attempts INTEGER,streak INTEGER,cost INTEGER,updated INTEGER,PRIMARY KEY(owner,device,kind,method))`);
@@ -41,16 +41,25 @@ export function experience(db:DB,owner:string,kind:string,admin:boolean,request:
   const requested=formats.filter(t=>new RegExp(`\\b${t}\\b`,'i').test(request));
   const selected=rows.find(r=>{
     const [runtime,,format]=r.method.split('/');
-    return (required.length||requested.length||kind==='制图'&&!words.length) && (!required.length||required.some(t=>t===runtime)) && (!requested.length||requested.includes(format));
+    return !runtime.startsWith('skill-') && (required.length||requested.length||kind==='制图'&&!words.length) && (!required.length||required.some(t=>t===runtime)) && (!requested.length||requested.includes(format));
   });
   const votes=new Map<string,{ok:boolean;ms:number}>();
+  let driver='',reused='';
   return {
+    bindSkill(id:string,prefix:string,goal:string){
+      if(!admin)return '';
+      driver='skill-'+createHash('sha256').update(JSON.stringify([id,prefix])).digest('hex').slice(0,24);
+      const row=rows.find(r=>r.method.startsWith(driver+'/') && (goal==='image'?/\/(png|jpg)$/.test(r.method):!!goal&&r.method.endsWith('/'+goal)));
+      if(!row)return '';
+      reused=row.method;
+      return `本机相同技能入口已通过 ${row.method.split('/')[2]} 结构检查 ${row.success}/${row.attempts} 次，本次仍需核验。`;
+    },
     prompt:selected?`[本机个人方法] ${describe(selected)}。仅作方法参考，核对当前环境及目标。候选须重新验证，不重放操作。`:'',
     forget(target:string){db.run('DELETE FROM li_methods WHERE owner=? AND device=? AND kind=?',owner,device,target);},
-    observe(args:Record<string,unknown>,formatsPassed:string[],ms:number){
+    observe(args:Record<string,unknown>,formatsPassed:string[],ms:number,skill=false){
       if(!admin || !Array.isArray(args.outputs))return;
-      const command=String(args.command),runtime=launcher(command);if(!runtime)return;
-      const mode=runtime==='python'?(args.localImports?'项目导入':'隔离导入'):/\s-(?:e|c|batch|command)\s/i.test(command)?'内联':'脚本';
+      const command=String(args.command),runtime=skill?driver:launcher(command);if(!runtime)return;
+      const mode=skill?'技能入口':runtime==='python'?(args.localImports?'项目导入':'隔离导入'):/\s-(?:e|c|batch|command)\s/i.test(command)?'内联':'脚本';
       for(const path of args.outputs){
         if(typeof path!=='string')continue;
         const format=formatOf(path),method=`${runtime}/${mode}/${format}`;
@@ -67,7 +76,7 @@ export function experience(db:DB,owner:string,kind:string,admin:boolean,request:
       }
       db.run('DELETE FROM li_methods WHERE owner=? AND updated<?',owner,recent);
       if(!calls||!eligible)return;
-      db.run(`INSERT INTO li_daily VALUES(?,?,?,1,?,?,?,?,?,?) ON CONFLICT(owner,day,kind) DO UPDATE SET tasks=tasks+1,done=done+excluded.done,calls=calls+excluded.calls,errors=errors+excluded.errors,ms=ms+excluded.ms,reused=reused+excluded.reused,partial=partial+excluded.partial`,owner,day,kind,+done,calls,errors,ms,Number(!!selected && votes.get(selected.method)?.ok===true),+partial);
+      db.run(`INSERT INTO li_daily VALUES(?,?,?,1,?,?,?,?,?,?) ON CONFLICT(owner,day,kind) DO UPDATE SET tasks=tasks+1,done=done+excluded.done,calls=calls+excluded.calls,errors=errors+excluded.errors,ms=ms+excluded.ms,reused=reused+excluded.reused,partial=partial+excluded.partial`,owner,day,kind,+done,calls,errors,ms,Number(votes.get(reused)?.ok===true || (!!selected && votes.get(selected.method)?.ok===true)),+partial);
       db.run("DELETE FROM li_daily WHERE owner=? AND day<date(?,'-89 days')",owner,day);
     },
     report(){

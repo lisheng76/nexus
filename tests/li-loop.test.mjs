@@ -23,6 +23,11 @@ async function fixture(t, reply) {
   return {workspace,events,run};
 }
 
+test('degenerate output cannot become a successful answer and an unstreamed reply can recover',async t=>{
+  let count=0;const {run}=await fixture(t,()=>message(++count===1?'foundations '.repeat(60):'恢复正常'));
+  const result=await run();assert.equal(result.text,'恢复正常');assert.equal(count,2);
+});
+
 test('recover actual hotel prices and synthesize an itinerary from facilities without more requests',async t=>{
   const {run,events}=await fixture(t,()=>assert.fail('no summary needed'));
   t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(_,args)=>{

@@ -16,6 +16,7 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
   const scores=new Map<string,Map<string,Stats>>();
   const goal=outputGoal(request);
   const events:Event[]=[];
+  const repairs=new Map<Trace['steps'][number],{state:string;start:number;event:number}>();
   trace.transfer={device,events};
   let state=goal?'start/'+goal:'',offered='',offset=0;
   const seen=new Set<string>();
@@ -57,6 +58,17 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
   return {
     start:suggest,
     prepared(){offset=trace.steps.length;},
+    // An edit by itself is not proof. Credit a single intervening step only
+    // after the original failed target passes the same command check.
+    repaired(step:Trace['steps'][number],via:string){
+      const gap=repairs.get(step);repairs.delete(step);
+      if(!gap || via!=='run_command' || trace.steps.length!==gap.start+2)return;
+      const [change,check]=trace.steps.slice(gap.start);
+      if(!change || change.failed || !['edit_file','write_file'].includes(change.tool) ||
+         check.tool!==via || check.failed || check.round<change.round)return;
+      const event=events[gap.event];
+      if(event?.state===gap.state && event.action===change.tool && !event.failed)event.verified=true;
+    },
     batch(pending:boolean,progress:boolean,proof:boolean){
       const steps=trace.steps.slice(offset);offset=trace.steps.length;
       const action=steps.map(s=>s.tool).sort().join('+');
@@ -67,6 +79,7 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
       const context=goal||'any';
       state=failure ? (steps.length===1 && failure.cause && failure.cause!=='权限'?`fault/${context}/${action}/${failure.cause}`:'')
         :pending && progress?`gap/${context}/${action}`:'';
+      if(state && failure?.tool==='run_command')repairs.set(failure,{state,start:offset,event:events.length});
       return suggest();
     },
     // A starting step is not a reusable route until the requested files were delivered.

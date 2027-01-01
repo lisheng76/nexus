@@ -144,6 +144,7 @@ function nearbyKeywords(q:string, topic:string, kind:'hotel'|'food'){
 }
 
 export function placeLookup(q:string) {
+  if(/天气|气温/.test(q))q=q.replace(/^(今天|今日|明天|后天|昨天)[，,、\s]+/,'$1');
   q=q.replace(/要不要(?=(?:买)?门票)/g,'需要');
   const except=q.match(/^(.{2,18}?)除了([^，,？?]{2,10}?)(?:以外|之外|外)?[，, ]*还(?:有|能吃)(?:什么|哪些).*?(?:好吃|美食|小吃)/);
   const list=q.match(/^([\u4e00-\u9fff]{2,10}?)(?:的)?([1-9]\d?)道(?:特色)?(?:名)?(?:小吃|美食|特色菜)(?:具体)?(?:有哪些|是什么|名单|清单)[？?。]?$/);
@@ -170,6 +171,7 @@ export function placeLookup(q:string) {
   if(/这[一二两三几]?家|那[一二两三几]?家|上述|刚才|前面|这两个|它们|这边|那里|这里|这两处/.test(q))return;
   if(name==='hotel' && /明天|今天|后天|今晚|入住|退房/.test(q) && /价格|房价|多少钱|费用/.test(q))return;
   let prefix=q.split(pattern)[0].replace(/^(?:请问|请|麻烦|帮我|帮忙|给我|查一下|查查|查询|搜索一下|搜索|搜一下|查|推荐|看看|介绍一下|今天|今日|明天|现在|最新|附近|去|在|想去|一下|几个|一些|做一个|做个|制定|规划一下|规划|安排一下|安排|写个|写一份|整理一下|的|\s)+/g,'');
+  if(name==='weather')prefix=prefix.replace(/^(?:昨天|后天)/,'');
   if(name==='ticket')prefix=prefix.replace(/(?:是否)?(?:需不需要|需要|要不要|要|收不收|收取|收|有无|有没有|有|用不用|需购)?(?:购买|买|花钱买)?的?$/,'');
   const before=except?.[1].replace(/的$/,'')||'';
   const target=count?list![1]:excluded?(before.endsWith(excluded)?before.slice(0,-excluded.length):before):prefix.split(/具体|到底|都有哪些|有什么|有哪些|哪家|哪几家|哪些|哪个|怎么|推荐|好吃的|旅游|开放吗|营业吗|好玩吗|值得去吗|收费吗|免费吗|是否|能否|冬天|冬季|夏天|夏季|春天|春季|秋天|秋季|全年|节假日|周末|[一二两三四五六七八九十\d]+[日天]|比较|应该|游玩|住|附近|周边|景区|今天|明天|后天|昨天|这周|本周|这个周末|下个?周末|的|[，,？?\s]/)[0];
@@ -233,14 +235,15 @@ export function placeLookup(q:string) {
     if (duration && !clean.includes(duration) && !clean.includes(duration.replace('日','天'))) return false;
     if (/多少钱|几元|价格|房价|人均/.test(q) && !/\d+\s*元|[¥￥]\s*\d+|免费/.test(clean)) return false;
       if(name==='weather'){
-        const offset=/明天/.test(q)?1:/后天/.test(q)?2:0;
+        const offset=/明天/.test(q)?1:/后天/.test(q)?2:/昨天/.test(q)?-1:0;
         const local=new Date(now+28800000);
-        const dates=[...body.matchAll(/(?:(20\d\d)[年/-])?(\d{1,2})[月/-](\d{1,2})(?:日|号)?(?!\d)/g)];
+        const dates=[...clean.replace(/^Author:.*$/gm,'').matchAll(/(?:^|[^\d-])(?:(20\d\d)[年/-])?(0?[1-9]|1[0-2])[月/-](0?[1-9]|[12]\d|3[01])(?:日|号)?(?!\d|\s*℃)/g)];
         const contains=(delta:number)=>{
           const d=new Date(+local+delta*86400000);
           return dates.some(m=>(!m[1]||+m[1]===d.getUTCFullYear())&&+m[2]===d.getUTCMonth()+1&&+m[3]===d.getUTCDate());
         };
-        if(offset && !contains(offset) && !body.includes(offset===1?'明天':'后天'))return false;
+        const relative=[/昨天/,/今天|今日|实时天气/,/明天/,/后天/][offset+1];
+        if(!weekly && !contains(offset) && (dates.length || !relative.test(clean)))return false;
         if(weekly){
           const start=-((local.getUTCDay()+6)%7);
           if(Array.from({length:7},(_,i)=>start+i).filter(contains).length<3 || (body.match(/-?\d+\s*(?:℃|°C|度)/g)||[]).length<3)return false;
@@ -315,7 +318,7 @@ export function rankResults(request:string,output:string,now=Date.now(),review=f
     const dated=explicit?.slice(1).map(s=>s.padStart(2,'0')).join('') || relative || (/刚刚|今天|今日/.test(text)?bulletinDate('今天新闻联播',now):/昨天|昨日/.test(text)?bulletinDate('昨天新闻联播',now):undefined);
     const timely=(!episode || title.includes('新闻联播')) && (!day || (day===dated && (!short || day.endsWith(short[1].padStart(2,'0')+short[2].padStart(2,'0')))));
     const score=terms.size?[...terms].filter(t=>text.includes(t)).length/terms.size:1;
-    const relevant=pair?Number(pair.matches(item,0)||pair.matches(item,1)):venue?Number(venue.match(item)):fresh?Number(fresh.accepts(item,now)):review?Number(score>0 && (!place?.needsLocation||place.keepsLocation(text))):place?Number(place.match(item,now)):score;
+    const relevant=pair?Number(pair.matches(item,0)||pair.matches(item,1)):venue?Number(venue.match(item)):fresh?Number(fresh.accepts(item,now)):review&&place?.name!=='weather'?Number(score>0 && (!place?.needsLocation||place.keepsLocation(text))):place?Number(place.match(item,now)):score;
     return {item,score:relevant,timely:timely&&hasFacts(item,request)};
   }).filter(r=>r.timely && r.score>=0.65 && /^URL: https?:\/\//m.test(r.item)).sort((a,b)=>b.score-a.score);
   if(pair){

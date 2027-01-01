@@ -25,7 +25,8 @@ type Rule=keyof typeof rules;
 type Metrics={n:number; ok:number; calls:number; ms:number; cost:number; errors:number; repeats:number};
 const empty=():Metrics=>({n:0,ok:0,calls:0,ms:0,cost:0,errors:0,repeats:0});
 type State={version:number; current:Rule[]; backup:Rule[]; phase:'collect'|'trial'|'kept'; baseline:Metrics;
-  recent:Metrics; misses:Partial<Record<Rule,number>>; streak:number; reason:string; rejected?:Rule;after?:number};
+  recent:Metrics; misses:Partial<Record<Rule,number>>; streak:number; reason:string; rejected?:Rule;after?:number;
+  reference?:Metrics; window?:Metrics; regressions?:number};
 const fresh=():State=>({version:0,current:[],backup:[],phase:'collect',baseline:empty(),recent:empty(),misses:{},streak:0,reason:'收集基线'});
 function better(a:Metrics,b:Metrics) {
   if (!a.ok) return false;
@@ -34,6 +35,21 @@ function better(a:Metrics,b:Metrics) {
   if (a.errors*b.calls<b.errors*a.calls || a.repeats*b.n<b.repeats*a.n) return true;
   if (a.calls*b.n!==b.calls*a.n) return a.calls*b.n<b.calls*a.n;
   return a.ms*b.n<b.ms*a.n*0.9 && a.cost*b.n<=b.cost*a.n;
+}
+function observeRegression(s:State,task:Metrics){
+  if(s.phase!=='kept'||!s.current.length)return false;
+  const w=s.window??=empty();
+  for(const k of Object.keys(w) as (keyof Metrics)[])w[k]+=task[k];
+  if(w.n<3)return false;
+  s.window=empty();
+  const ref=s.reference;
+  if(!ref?.n){s.reference=w;return false;}
+  const delta=w.ok*ref.n-ref.ok*w.n;
+  const costly=w.calls*ref.n>ref.calls*w.n*1.5 && (w.ms*ref.n>ref.ms*w.n*1.25+1000*w.n*ref.n || w.repeats*ref.n>ref.repeats*w.n);
+  const degraded=delta<0 || (delta===0 && costly);
+  s.regressions=degraded?(s.regressions||0)+1:0;
+  if(!degraded && better(w,ref))s.reference=w;
+  return s.regressions>=2;
 }
 export const category=(q:string)=>profile(q)||(bulletinDate(q)?'节目单':quickLookup(q)?'快速查询':/测试|调试|运行|命令|执行|test\b|run\b/i.test(q)?'执行':/编辑|修改|写入|生成|保存|创建|edit\b|write\b/i.test(q)?'编辑':/搜索|联网|查询资料|检索|新闻|search\b/i.test(q)?'检索':simpleRead(q.trim())||/读取|查看|read\b/i.test(q)?'读取':'综合');
 type End='完成'|'停滞'|'上限'|'未确认'|'异常'|'中止'|'追加'|'超时';
@@ -68,6 +84,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       const s:State=JSON.parse(row.state);
       lines.push(`## ${row.kind} · v${s.version} · ${{collect:'收集',trial:'试用',kept:'保留'}[s.phase]}`,s.reason,
         `基线 ${s.baseline.ok}/${s.baseline.n}，近期 ${s.recent.ok}/${s.recent.n}，连续失败 ${s.streak}。`,
+        ...(s.reference?[`保留后复测参照 ${s.reference.ok}/${s.reference.n}，平均调用 ${(s.reference.calls/s.reference.n).toFixed(1)}，当前窗口 ${s.window?.n||0}/3，连续退化 ${s.regressions||0} 窗。`]:[]),
         ...s.current.map(k=>`- ${rules[k]}`),`上个稳定版本的规则：${s.backup.join('、')||'默认'}`,'');
     }
     lines.push(...methods.report(),'','## 近期经验与失误','');
@@ -89,7 +106,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         (trace?.sources.length?' · '+trace.sources.map(e=>`${e.source} ${{hit:'命中',weak:'不足',limited:'限流',offline:'异常',skipped:e.retryMs?'冷却':'忙碌'}[e.status]} ${e.ms}ms${e.candidates!==undefined?`（请求 ${e.requested}，候选 ${e.candidates}，采纳 ${e.accepted}）`:''}${e.retryMs?'（'+Math.ceil(e.retryMs/1000)+'秒后可重试）':''}`).join(' → '):'')+
         (trace?.recommendations?.length?' · 建议 '+trace.recommendations.join('，'):'')+
         (trace?.delivery?` · 验收 ${trace.delivery.verified}/${trace.delivery.total}，恢复 ${trace.delivery.recovered} 项`:'')+
-        (trace?.online?` · 本轮恢复 ${trace.online.repairs}，重复故障提醒 ${trace.online.changes}`:'')+
+        (trace?.online?` · 本轮恢复 ${trace.online.repairs}，重复故障提醒 ${trace.online.changes}，脚本定位 ${trace.online.diagnosed||0}，避免重跑 ${trace.online.avoided||0}`:'')+
         (trace?.partial?' · 部分成果':'')+
         (trace?.transfer?.events.filter(e=>e.offered).map(e=>e.offered===e.action?e.verified?' · 建议路径一致且校验通过':' · 建议路径一致，未验证':' · 改用其他路径').join('')||'');
       lines.push(`| ${r.at} | ${r.kind} | ${r.version} | ${r.outcome} | ${r.rounds} | ${r.calls} | ${r.errors} | ${r.repeats} | ${r.first_ms??'-'} | ${r.ms} | ${detail} |`);
@@ -120,6 +137,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     const save=(k:string,s:State)=>db.run('INSERT OR REPLACE INTO li_personal_policy VALUES(?,?,?)',userId,k,JSON.stringify(s));
     function rollback(s:State,reason:string){
       const rejected=s.current.at(-1);
+      delete s.reference;delete s.window;delete s.regressions;
       Object.assign(s,{...fresh(),version:s.version+1,current:s.backup,backup:s.backup.slice(0,-1),rejected,reason});
     }
     function correct(q:string){
@@ -155,10 +173,13 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       round(){rounds++;},
       first(){firstMs??=Date.now()-started;},
       duplicate(){repeats++;failed.add('repeat');},
-      resolveStep(identity:string,via?:string){
+      resolveStep(identity:string,via?:string,changedInput=false){
         unresolved.delete(identity);
         const step=localFailures.get(identity);
-        if(step && via && allowed.has(via))step.repairedBy=via;
+        if(step && via && allowed.has(via)){
+          step.repairedBy=via;
+          if(changedInput)planner.repaired(step,via);
+        }
         localFailures.delete(identity);
       },
       observe(name:string,error:boolean,output:string,target='',ms=0,stepId?:string,batch=rounds) {
@@ -187,7 +208,8 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         if (finished || (!calls && !rounds)) return;
         finished=true;
         const elapsed=Date.now()-started;
-        if (reason==='完成' && unresolved.size) reason='未确认';
+        const delivery=adaptive.trace.delivery;
+        if (reason==='完成' && (unresolved.size || adaptive.trace.partial || (delivery && delivery.verified!==delivery.total))) reason='未确认';
         if (reason==='上限'||reason==='停滞') failed.add('repeat');
         if (rounds>=5 && elapsed>=15000) failed.add('latency');
         try {
@@ -211,16 +233,19 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
             s.streak=success?0:s.streak+1;
             for (const k of failed) s.misses[k]=(s.misses[k]||0)+1;
             if (s.current.length && s.streak>=2) rollback(s,'连续两次未通过，恢复前一版');
+            else if(observeRegression(s,{n:1,ok:+success,calls,ms:elapsed,cost,errors,repeats}))rollback(s,'连续两个三任务窗口完成率下降或同等完成率下调用开销显著增加，恢复前一版');
             else if (m.n>=3 && s.phase==='trial') {
               if (better(m,s.baseline)) {
                 candidate=s.current.at(-1);
+                s.reference={...m};s.window=empty();s.regressions=0;
                 s.phase='kept';s.reason='同类任务通过率提高，或持平且错误、重复或开销减少';s.misses={};s.version++;
               } else rollback(s,'三个可比样本没有改善，撤回试用');
             } else if (m.n>=3) {
               const next=(Object.keys(rules) as Rule[]).filter(k=>!s.current.includes(k) && k!==s.rejected && (s.misses[k]||0)>=2)
                 .sort((a,b)=>s.misses[b]!-s.misses[a]!)[0];
-              if (next && rules[next].length<=100 && (next!=='run_command'||ctx.userRole==='superadmin')) {
+              if (next && !s.regressions && rules[next].length<=100 && (next!=='run_command'||ctx.userRole==='superadmin')) {
                 s.backup=s.current;s.current=[...s.current.slice(-1),next];s.version++;s.phase='trial';
+                delete s.reference;delete s.window;delete s.regressions;
                 s.reason=`${next} 在 ${s.misses[next]} 次同类任务出现低效或错误，试用一项修正`;s.streak=0;
                 s.baseline=m;s.recent=empty();s.misses={};
               } else if (m.n>=12) {s.recent=empty();s.misses={};s.rejected=undefined;}

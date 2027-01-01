@@ -71,6 +71,7 @@ export function delivery(workspace:string,request:string,driver?:{name:string;pr
     }catch{return;}
   }
   return {
+    matches,
     requiresDriver:!!needsDriver,
     target:relevant,
     pending(){
@@ -118,7 +119,7 @@ export function delivery(workspace:string,request:string,driver?:{name:string;pr
       }
       if(!path)return r;
       const audit=await verify(path);
-      return {...r,text:r.text+'\n'+(command?'[本轮变更] '+JSON.stringify(path)+' ':'')+audit.text,unchecked:audit.isError,partial:r.partial||audit.isError,verified:audit.verified};
+      return {...r,text:r.text+'\n'+(command?'[本轮变更] '+JSON.stringify(path)+' ':'')+audit.text,unchecked:audit.isError,partial:r.partial||audit.isError,verified:audit.verified,checkedPaths:command&&!audit.isError&&audit.verified?.length?[path]:r.checkedPaths};
     }
   };
 }

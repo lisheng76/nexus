@@ -484,6 +484,16 @@ test('a slow backup is cancelled only when a second backup passes the goal',asyn
   assert.ok(aborted);assert.deepEqual(events,['limited','weak','hit']);
 });
 
+test('relative weather labels never rescue stale dates including in review mode',()=>{
+  const now=Date.parse('2026-12-31T05:00:00Z');
+  const page='搜索来源：百度\nTitle: 沈阳天气\nURL: https://example.org/w\n今天12月18日晴 -7℃';
+  for(const review of [false,true]){
+    assert.equal(rankResults('今天，辽宁沈阳的天气',page,now,review),'');
+    assert.ok(rankResults('今天，辽宁沈阳的天气',page.replace('18日','31日'),now,review));
+    assert.equal(rankResults('明天沈阳天气',page.replace('今天','明天'),now,review),'');
+  }
+});
+
 test('weekly weather needs several dates in the right week and tomorrow cannot use today alone',()=>{
   const now=Date.parse('2026-12-31T05:00:00Z');const page='搜索来源：百度\nTitle: 沈阳天气\nURL: https://example.org/w\n今天12月31日晴 -7℃';
   assert.equal(rankResults('沈阳这周天气趋势怎么样',page,now),'');assert.equal(rankResults('明天沈阳天气怎么样',page,now),'');

@@ -1,3 +1,4 @@
+import {streamCompletion,type CompletionOutcome,type ToolCallAcc} from './completion-stream.js';
 // Agentic loop for the built-in general-purpose LLM agent: streaming chat completions
 // with tool calls, in-process tool execution, history compression, image input with
 // graceful degradation, and recursive delegation (RLM-style sub-tasks).
@@ -9,7 +10,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { toolMemory } from './tool-memory.js';
 import { skillLearning } from './skill-learning.js';
 import { requestedSkill } from './skill-catalog.js';
-import {delivery,reviewBudget,skillDriver,immediateReceipt} from './delivery.js';
+import {delivery,reviewBudget,skillDriver,immediateReceipt,outputGoal} from './delivery.js';
 import type { LiveInput } from '../adapters.js';
 import { personalPolicy } from './personal-policy.js';
 import {faultKey} from './experience.js';
@@ -74,128 +75,6 @@ function cacheSet(key: string, value: string): void {
 
 function chatUrl(baseUrl: string): string {
   return baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
-}
-
-interface ToolCallAcc {
-  id: string;
-  name: string;
-  argsText: string;
-}
-
-interface CompletionOutcome {
-  retryMs?: number;
-  ok: boolean;
-  status: number;
-  errorText: string;
-  content: string;
-  thinking: string;
-  toolCalls: ToolCallAcc[];
-  aborted: boolean;
-}
-
-/** Stream one chat completion, accumulating text/thinking/tool_calls. Deltas stream to callbacks. */
-async function streamCompletion(
-  url: string,
-  apiKey: string,
-  body: Record<string, unknown>,
-  signal: AbortSignal | undefined,
-  onTextDelta: (d: string) => void,
-  onThinkingDelta: (d: string) => void,
-): Promise<CompletionOutcome> {
-  const out: CompletionOutcome = { ok: false, status: 0, errorText: "", content: "", thinking: "", toolCalls: [], aborted: false };
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
-      body: JSON.stringify({ ...body, stream: true }),
-      signal,
-    });
-  } catch (e) {
-    out.errorText = String((e as Error)?.message || e);
-    out.aborted = !!signal?.aborted;
-    return out;
-  }
-  out.status = res.status;
-  if (!res.ok || !res.body) {
-    const retry = res.headers.get('retry-after');
-    if (retry) out.retryMs = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
-    out.errorText = `HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 600)}`;
-    return out;
-  }
-  const calls = new Map<number, ToolCallAcc>();
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-  let finished = false;
-  let doneEvent = false;
-  const handleData = (data: string) => {
-    let ev: any;
-    try { ev = JSON.parse(data); } catch { throw new Error('模型响应数据不完整'); }
-    if (ev.error) throw new Error(String(ev.error.message || '模型服务返回错误').slice(0, 400));
-    for (const choice of (ev.choices || []).slice(0, 1)) {
-      if (choice.finish_reason) {
-        finished = true;
-        if (!['stop','tool_calls','function_call'].includes(choice.finish_reason)) out.errorText = `模型输出未完成：${choice.finish_reason}`;
-      }
-      const part = choice.delta || choice.message || {};
-      if (typeof part.content === "string" && part.content) { out.content += part.content; onTextDelta(part.content); }
-      const thinking = typeof part.reasoning_content === "string" ? part.reasoning_content : (typeof part.reasoning === "string" ? part.reasoning : "");
-      if (thinking) { out.thinking += thinking; onThinkingDelta(thinking); }
-      if (Array.isArray(part.tool_calls)) {
-        for (const [position, tc] of part.tool_calls.entries()) {
-          const idx = typeof tc.index === "number" ? tc.index : position;
-          const acc = calls.get(idx) || { id: "", name: "", argsText: "" };
-          if (tc.id) acc.id = String(tc.id);
-          if (tc.function?.name) acc.name = String(tc.function.name);
-          if (typeof tc.function?.arguments === "string") acc.argsText += tc.function.arguments;
-          else if (tc.function?.arguments) acc.argsText = JSON.stringify(tc.function.arguments);
-          calls.set(idx, acc);
-        }
-      }
-    }
-  };
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      let idx;
-      while ((idx = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        if (line.startsWith("data:")) {
-          const data = line.slice(5).trim();
-          if (data === "[DONE]") { doneEvent = true; break; }
-          if (data) handleData(data);
-        }
-      }
-      if (doneEvent) { buf = ''; break; }
-    }
-    const tail = buf.trim();
-    if (tail.startsWith("data:")) {
-      const data = tail.slice(5).trim();
-      if (data === '[DONE]') doneEvent = true;
-      else if (data) handleData(data);
-    } else if (tail.startsWith("{")) {
-      // Some endpoints ignore stream:true and return a plain JSON completion.
-      handleData(tail);
-      finished = true;
-    }
-  } catch (e) {
-    if (signal?.aborted) { out.aborted = true; out.errorText = "已中止"; return out; }
-    out.errorText = String((e as Error)?.message || e);
-    return out;
-  }
-  finally { void reader.cancel().catch(() => {}); }
-  if (out.errorText) return out;
-  if (!finished && !doneEvent) { out.errorText = '模型响应提前中断'; return out; }
-  out.toolCalls = Array.from(calls.values());
-  if ((!out.toolCalls.length && !out.content.trim()) || out.toolCalls.some(c => !c.name)) {
-    out.errorText = '模型返回空内容或不完整的工具调用'; return out;
-  }
-  out.ok = true;
-  return out;
 }
 
 /** Non-streaming simple completion used for compression and delegation. */
@@ -514,8 +393,10 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     opts.onToolEnd(id,tool.name,loaded.text,loaded.isError);
     policy?.observe(tool.name,loaded.isError,loaded.text,'',Date.now()-started);
     policy?.planner.prepared();
+    const skillHint=!loaded.isError && driver && !('executable' in driver) && evidencePlan.requiresDriver
+      ? `\n保留技能入口的完整路径和参数前缀 ${JSON.stringify(driver.prefix)}。单独调用生成命令，outputs 使用文件名数组，仅登记最终产物。满足全部条件且只需文件时设 finalOutput=true。${policy?.methods.bindSkill(namedSkill,driver.prefix,outputGoal(request))||''}`:'';
     messages.push({role:'assistant',content:null,tool_calls:[{id,type:'function',function:{name:tool.name,arguments:JSON.stringify(args)}}]},
-      {role:'tool',tool_call_id:id,content:loaded.text+(driver?'\n优先按此技能使用指定方法，避免重复探测。单独发出生成命令，outputs 只登记用户要求的最终文件。仅需文件且满足全部条件时设 finalOutput=true。':'')});
+      {role:'tool',tool_call_id:id,content:loaded.text+skillHint});
   }
 
   // -- Iteration loop -------------------------------------------------------------
@@ -678,7 +559,8 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       body.tools = openAiTools.filter(t=>readTarget ? t.function.name===readTarget : quick ? t.function.name==='web_search' : (!noSearch && nextSearchAt<=Date.now()) || t.function.name!=='web_search');
       body.tool_choice = "auto";
     }
-    const requestTimeout = AbortSignal.timeout(300_000);
+    const readyForExcerpt=quick && satisfied && !!fallback && !steered && !supporting.length;
+    const requestTimeout = AbortSignal.timeout(readyForExcerpt?25_000:300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
     const planned=!steered&&!finishOnly&&((platform&&!simpleCalls)||((venue||pair)&&!searches))||quick && !finishOnly && (retryQuery || ((place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
@@ -692,6 +574,12 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
     }]} : await streamCompletion(url, opts.apiKey, body, signal, guarded?()=>{}:opts.onTextDelta, opts.onThinkingDelta);
     retryQuery='';
     if (live?.pending && !opts.signal?.aborted) { iteration--; continue; }
+    if(readyForExcerpt && !opts.signal?.aborted && (requestTimeout.aborted || (!outcome.ok && outcome.status===200))){
+      state.uncertain.set('partial','检索摘要');
+      if(policy)policy.adaptive.trace.partial=true;
+      result.text='模型未能完成摘要，以下为检索原文，尚未核实全部要求。\n\n'+literalText(fallback.slice(0,3200));
+      live?.close();opts.onTextDelta(result.text);return result;
+    }
     if (requestTimeout.aborted && !opts.signal?.aborted) return { ...result, stopReason: 'error', error: '模型请求超时' };
 
     if (!outcome.ok) {
@@ -922,6 +810,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       if (readTarget && call.name!==readTarget) return {role:'tool',tool_call_id:callId,content:`当前只需 ${readTarget}`};
       if ((noSearch || nextSearchAt>Date.now()) && call.name==='web_search') return {role:'tool',tool_call_id:callId,content:'本阶段搜索已结束。请使用已有资料继续其他步骤，或说明缺少的信息。'};
       let outputText = "";
+      let diagnosis='';
       let isError = false;
       let partial=false;
       let unchecked=false,verifiedFormats:string[]=[],methodAccepted=true,checkedPaths:string[]=[];
@@ -938,6 +827,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         if(typeof args.taskItem==='number' && Number.isSafeInteger(args.taskItem) && args.taskItem>0 && args.taskItem<=checklist.length)item=args.taskItem;
         delete args.taskItems;delete args.taskItem;
       }
+      if(builtin && call.name==='run_command' && typeof args.outputs==='string' && /^[\w\u4e00-\u9fff-]+\.[a-z0-9]{1,8}$/i.test(args.outputs))args.outputs=[args.outputs];
       if(call.name==='run_command' && typeof args.command==='string' && (args.outputs===undefined || (Array.isArray(args.outputs)&&!args.outputs.length))){
         const cmd=args.command;
         const script=cmd.match(/^\s*(?:python(?:3(?:\.\d+)?)?|node)\s+['"]?([\w.\/-]+\.(?:py|[cm]?js))['"]?\s*$/i)?.[1];
@@ -963,6 +853,11 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           opts.onToolEnd(callId,call.name,note,true);return {role:'tool',tool_call_id:callId,content:note};
         }
         if (unknownMcp.has(fingerprint)||uncertainCommands.has(fingerprint)) throw new Error('前次调用效果未确认，已禁止重复提交，请先只读核对');
+        if(attempt && !exception && !steered && online.unchanged(String(args.command))){
+          policy?.duplicate();
+          const note='脚本内容与已定位语法错误的版本相同，未再次执行。请修正报错行后再验证原目标。';
+          opts.onToolEnd(callId,call.name,note,true);return {role:'tool',tool_call_id:callId,content:note};
+        }
         if (duplicate) {
           policy?.duplicate();
           const text='相同操作已成功，已跳过。请使用前次结果，已满足要求就立即答复。';
@@ -1034,7 +929,13 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
               if(!methodAccepted && paths.length)outputText+='\n[指定方法待核实] 产物结构已检查，但调用与指定技能入口不匹配，不能据此声称已按指定方法完成。';
             }
             if(isError && /命令超时被终止|AbortError/.test(outputText))uncertainCommands.add(fingerprint);
-            else if((!driver||('executable' in driver&&methodAccepted)) && !steered && !opts.signal?.aborted && !/超时|timeout|ECONN/i.test(outputText) && (!isError || /\[退出码 /.test(outputText)))policy?.methods.observe(args,verifiedFormats,Date.now()-started);
+            else if(!steered && !opts.signal?.aborted && !/超时|timeout|ECONN/i.test(outputText) && (!isError || /\[退出码 /.test(outputText)) && (!driver||evidencePlan.matches(String(args.command)))){
+              policy?.methods.observe(args,isError?[]:verifiedFormats,Date.now()-started,!!driver&&!('executable' in driver));
+            }
+            if(!steered && namedSkill && driver && !('executable' in driver) && evidencePlan.requiresDriver){
+              if(isError && !evidencePlan.matches(String(args.command)))outputText+='\n当前命令未使用指定技能的完整入口。按已加载技能核对路径和参数，避免自行重写驱动。';
+              if(methodAccepted && !unchecked && !partial && checkedPaths.some(evidencePlan.target) && !evidencePlan.pending().length)outputText+='\n指定入口与文件结构已核实。复用本轮文件，不要改名重跑。仅补齐未满足的要求。';
+            }
           }
           if(!isError && call.name==='web_search' && series.length<2){
             const samples=hourlySeries(outputText);
@@ -1139,11 +1040,12 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           if(executed && call.name==='edit_file' && typeof args.path==='string' && /oldString (?:在文件中未找到|出现了|存在重叠)/.test(outputText))inspectEdits.set(identity,args.path);
           const known=call.name!=='run_command'||unchecked||/\[退出码 /.test(outputText);
           online.fail(identity,call.name,outputText,known?files.filter(f=>!checkedPaths.includes(f)):[],item);
+          if(executed && isError && attempt && !steered)diagnosis=online.diagnose(String(args.command),outputText,identity);
           if(searchTool && call.name==='run_command' && executed && isError)research.failure(String(args.command),outputText);
         }else if(builtin && methodAccepted && !state.uncertain.has(identity) && files.length===verifiedFormats.length &&
           (call.name==='run_command'||(!evidencePlan.requiresDriver&&['write_file','edit_file'].includes(call.name)))){
           for(const key of online.prove(files,call.name,item)){
-            failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key,call.name);
+            failedSteps.delete(key);state.uncertain.delete(key);policy?.resolveStep(key,call.name,online.changedInput(key,String(args.command)));
             if(item){gaps.delete(key);recovered.add(item);}
           }
         }
@@ -1157,7 +1059,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
         const saved=call.name==='write_file'||call.name==='edit_file';
         if(saved && typeof args.path==='string'){
           evidencePlan.forget(args.path);
-          if(!isError)online.edited(args.path);
+          if(!isError)online.edited(args.path,call.name==='write_file'?args.content:undefined);
         }
         if((saved||call.name==='verify_artifact') && typeof args.path==='string' && verifiedFormats.length && !state.uncertain.has(identity)){
           if(evidencePlan.confirm(args.path,saved)){
@@ -1220,7 +1122,12 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
           if (exception || !seenEvidence.has(key)) progress=true;
           seenEvidence.add(key);
         }
-        const feedback = executed && learning?.observe(call.name, typeof target==='string' ? compressKey(target) : undefined, isError, outputText);
+        // A changed command can repair the same output. An unrelated successful
+        // invocation of the same command must never clear that failure.
+        const artifactStep=call.name==='run_command' && files.length>0;
+        const skillTarget=artifactStep?compressKey(JSON.stringify([item,files.map(f=>resolve(opts.ctx.workspace,f)).sort()])):typeof target==='string'?compressKey(target):undefined;
+        const skillFailure=isError || (artifactStep && (!methodAccepted || partial || verifiedFormats.length!==files.length));
+        const feedback = executed && learning?.observe(call.name,skillTarget,skillFailure,outputText);
         if (feedback) outputText += `\n[技能反馈] ${feedback}`;
         const tip = lessons?.record(call.name, outputText, isError, typeof target === 'string' ? compressKey(target) : undefined);
         if (isError) {
@@ -1236,7 +1143,7 @@ async function runLoop(opts: AgenticLoopOptions,policy:ReturnType<typeof persona
       if (outputText.length > 40000) outputText = outputText.slice(0, 40000) + "\n\n[结果已截断]";
       opts.onToolEnd(callId, call.name, outputText, isError);
       const remaining=pendingItems();
-      return { role: "tool", tool_call_id: callId, content: (isError ? `[工具失败] ${outputText}` : outputText)+(remaining.length?'\n[待验收] '+remaining.join('；'):'') };
+      return { role: "tool", tool_call_id: callId, content: (isError ? `[工具失败] ${outputText}` : outputText)+diagnosis+(remaining.length?'\n[待验收] '+remaining.join('；'):'') };
     };
     for (let i = 0; i < outcome.toolCalls.length;) {
       if (opts.signal?.aborted) return interrupted();

@@ -8,6 +8,46 @@ import { skillLearning } from '../plugins/agents/src/agentic/skill-learning.ts';
 import { runAgenticLoop } from '../plugins/agents/src/agentic/loop.ts';
 import { personalPolicy } from '../plugins/agents/src/agentic/personal-policy.ts';
 import { adaptation } from '../plugins/agents/src/agentic/adaptation.ts';
+import {onlineLearning} from '../plugins/agents/src/agentic/online-learning.ts';
+
+test('same-turn diagnosis follows script content across renames and unlocks corrected input',()=>{
+  const live=onlineLearning('.');
+  live.edited('a.py','first\nbroken(\n');
+  assert.match(live.diagnose('python a.py','File "a.py", line 2\nSyntaxError: invalid syntax\n[退出码 1]'),/第 2 行.*[\s\S]*broken/);
+  live.edited('b.py','first\nbroken(\n');
+  assert.ok(live.unchanged('python b.py'));
+  assert.equal(live.unchanged('python -I b.py'),false);
+  live.edited('b.py','print(1)');assert.equal(live.unchanged('python b.py'),false);
+  assert.equal(live.diagnose('python b.py','File "external.py", line 1\nSyntaxError\n[退出码 1]'),'');
+  assert.deepEqual(live.metrics(),{changes:0,repairs:0,diagnosed:1,avoided:1});
+});
+
+test('kept policies roll back after two degraded windows even without consecutive failures',t=>{
+  const {ctx,db}=fixture(t);
+  function task(ok,partial=false){const p=personalPolicy(ctx,'修改');p.observe('edit_file',!ok,'');p.adaptive.trace.partial=partial;p.finish(!ok);}
+  const state=()=>JSON.parse(db.get('SELECT state FROM li_personal_policy').state);
+  for(const ok of [false,false,true,true,true,true])task(ok);
+  assert.equal(state().phase,'kept');
+  const canceled=personalPolicy(ctx,'修改');canceled.observe('edit_file',true,'');canceled.finish(true,'中止');
+  for(let i=0;i<2;i++){
+    task(true,true);assert.equal(db.get('SELECT outcome FROM li_task_metrics ORDER BY id DESC').outcome,'未确认');
+    task(true);task(true);
+    if(!i)assert.equal(state().regressions,1);
+  }
+  assert.deepEqual(state().current,[]);assert.match(state().reason,/窗口/);
+});
+
+test('driver feedback is scoped to this user, launcher, goal and verified outcomes',t=>{
+  const {ctx,db}=fixture(t);
+  const open=(userId='u')=>personalPolicy({...ctx,userId},'绘制曲线');
+  function sample(ok){const p=open();p.methods.bindSkill('skl_test','private command','image');p.observe('run_command',!ok,'');p.methods.observe({outputs:['personal.png']},ok?['png']:[],20,true);p.finish(!ok);}
+  sample(true);assert.match(open().methods.bindSkill('skl_test','private command','image'),/1\/1/);
+  assert.equal(open('v').methods.bindSkill('skl_test','private command','image'),'');
+  assert.equal(open().methods.bindSkill('skl_test','other','image'),'');
+  assert.equal(open().methods.bindSkill('skl_test','private command','pdf'),'');
+  assert.doesNotMatch(JSON.stringify(db.all('SELECT * FROM li_methods')),/private command|personal.png/);
+  sample(false);sample(false);assert.equal(open().methods.bindSkill('skl_test','private command','image'),'');
+});
 
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'li-skill-'));
@@ -23,6 +63,43 @@ function fixture(t) {
   const start=(prompt)=>{const l=skillLearning(ctx,prompt);l.load(row());return l;};
   return {ctx,db,row,start,mirror:join(root,'skills/user/skl_test/SKILL.md'),report:join(root,'li-skill-feedback.md')};
 }
+
+test('real script failure, renamed retry and verified repair update skill feedback within one task',async t=>{
+  const {ctx,db}=fixture(t);
+  db.run("ALTER TABLE skills ADD COLUMN description TEXT DEFAULT ''");
+  db.run("ALTER TABLE skills ADD COLUMN tags_json TEXT DEFAULT '[]'");
+  db.run('UPDATE skills SET tags_json=?',JSON.stringify(['driver:node']));
+  const bad='const x = ;';
+  const calls=[['write_file',{path:'a.cjs',content:bad}],['run_command',{command:'node a.cjs',outputs:'result.json'}],
+    ['write_file',{path:'b.cjs',content:bad}],['run_command',{command:'node b.cjs',outputs:['result.json']}],
+    ['write_file',{path:'b.cjs',content:`require('fs').writeFileSync('result.json','[1]')`}],['run_command',{command:'node b.cjs',outputs:['result.json']}]];
+  const observations=[];
+  t.mock.method(globalThis,'fetch',async(_,init)=>{
+    observations.push(JSON.parse(init.body).messages.at(-1).content);
+    const next=calls.shift();return Response.json({choices:[{message:next?{tool_calls:[{function:{name:next[0],arguments:JSON.stringify(next[1])}}]}:{content:'已完成'}}]});
+  });
+  await runAgenticLoop({ctx,history:[],prompt:'使用 sample 生成 result.json',baseUrl:'https://example.invalid',model:'mock',apiKey:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+  assert.match(observations[2],/本轮脚本定位/);assert.match(observations[4],/未再次执行/);
+  const row=db.get('SELECT outcome,tools FROM li_task_metrics');assert.equal(row.outcome,'完成');
+  assert.equal(JSON.parse(row.tools)._trace.online.avoided,1);
+  assert.equal(db.get("SELECT recovered FROM li_skill_feedback WHERE tool='run_command'").recovered,1);
+  assert.doesNotMatch(row.tools,/result.json|\.cjs|const x/);
+});
+
+test('a diagnosed repair teaches the next task only after a verified rerun of the original target',async t=>{
+  const {ctx,db}=fixture(t);
+  const calls=[['write_file',{path:'check.cjs',content:'const x = ;'}],['run_command',{command:'node check.cjs',outputs:['out.json']}],
+    ['write_file',{path:'check.cjs',content:`require('fs').writeFileSync('out.json','[2]')`}],['run_command',{command:'node check.cjs',outputs:['out.json']}]];
+  t.mock.method(globalThis,'fetch',async()=>{
+    const next=calls.shift();return Response.json({choices:[{message:next?{tool_calls:[{function:{name:next[0],arguments:JSON.stringify(next[1])}}]}:{content:'已完成'}}]});
+  });
+  await runAgenticLoop({ctx,history:[],prompt:'生成 out.json',baseUrl:'https://example.invalid',model:'mock',apiKey:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+  const row=db.get('SELECT outcome,tools FROM li_task_metrics');assert.equal(row.outcome,'完成');
+  const events=JSON.parse(row.tools)._trace.transfer.events;
+  assert.ok(events.some(e=>e.state==='fault/json/run_command/语法'&&e.action==='write_file'&&e.verified),JSON.stringify(events));
+  const p=personalPolicy(ctx,'生成 other.json');p.planner.start();p.round();p.observe('run_command',true,'SyntaxError','',5,'x');
+  assert.match(p.planner.batch(true,false,false),/候选.*write_file/);
+});
 
 test('verified steps transfer across categories and names, retire after losses and respect permissions',t=>{
   const {ctx,db}=fixture(t);
