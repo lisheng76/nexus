@@ -2,6 +2,7 @@ import type { AgenticContext } from './builtin-tools.js';
 import {adaptation,type Trace} from './adaptation.js';
 import {experience,profile} from './experience.js';
 import {transfer} from './transfer.js';
+import {taskMemory} from './task-memory.js';
 import { join } from 'node:path';
 import { lstatSync,readFileSync,writeFileSync,renameSync,rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -75,6 +76,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
   const file=join(memoryRoot,'li-rsi.md');
   const marker='<!-- li-rsi:v1 -->';
   let methods:ReturnType<typeof experience>;
+  let memory:ReturnType<typeof taskMemory>;
   function report(){
     const st=lstatSync(file,{throwIfNoEntry:false});
     if (st && (!st.isFile() || st.nlink!==1 || st.size>64000 || !readFileSync(file,'utf8').startsWith(marker))) return;
@@ -87,7 +89,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         ...(s.reference?[`保留后复测参照 ${s.reference.ok}/${s.reference.n}，平均调用 ${(s.reference.calls/s.reference.n).toFixed(1)}，当前窗口 ${s.window?.n||0}/3，连续退化 ${s.regressions||0} 窗。`]:[]),
         ...s.current.map(k=>`- ${rules[k]}`),`上个稳定版本的规则：${s.backup.join('、')||'默认'}`,'');
     }
-    lines.push(...methods.report(),'','## 近期经验与失误','');
+    lines.push(...methods.report(),'','## 相似任务记忆','',...memory.report(),'','## 近期经验与失误','');
     for(const {kind:k} of db!.all<{kind:string}>('SELECT DISTINCT kind FROM li_task_metrics WHERE owner=?',userId)){
       const a=historyFor(k,read(k));
       for(const lesson of a.lessons)lines.push(`- ${k} · ${lesson}`);
@@ -108,6 +110,8 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         (trace?.delivery?` · 验收 ${trace.delivery.verified}/${trace.delivery.total}，恢复 ${trace.delivery.recovered} 项`:'')+
         (trace?.online?` · 本轮恢复 ${trace.online.repairs}，重复故障提醒 ${trace.online.changes}，脚本定位 ${trace.online.diagnosed||0}，避免重跑 ${trace.online.avoided||0}`:'')+
         (trace?.partial?' · 部分成果':'')+
+        (trace?.resources?` · 上下文记忆 ${trace.resources.memories}，技能目录 ${trace.resources.skills}，MCP 服务 ${trace.resources.servers}，MCP 工具 ${trace.resources.bindings}，模型请求 ${trace.resources.modelCalls}，故障经验 ${trace.resources.repairHints}，自动读回 ${trace.resources.diagnosticReads}，手册检索 ${trace.resources.manualSearches}`:'')+
+        (trace?.steps.filter(s=>s.repairRound!==undefined).map(s=>` · ${s.tool} 第 ${s.round} 轮失败，第 ${s.repairRound} 轮由 ${s.repairedBy} 恢复`).join('')||'')+
         (trace?.transfer?.events.filter(e=>e.offered).map(e=>e.offered===e.action?e.verified?' · 建议路径一致且校验通过':' · 建议路径一致，未验证':' · 改用其他路径').join('')||'');
       lines.push(`| ${r.at} | ${r.kind} | ${r.version} | ${r.outcome} | ${r.rounds} | ${r.calls} | ${r.errors} | ${r.repeats} | ${r.first_ms??'-'} | ${r.ms} | ${detail} |`);
     }
@@ -132,9 +136,10 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     db.run(`CREATE TABLE IF NOT EXISTS li_task_metrics(id INTEGER PRIMARY KEY,owner TEXT,kind TEXT,version INTEGER,at TEXT,
       outcome TEXT,rounds INTEGER,calls INTEGER,errors INTEGER,repeats INTEGER,first_ms INTEGER,ms INTEGER,tools TEXT)`);
     db.run('CREATE INDEX IF NOT EXISTS li_metrics_owner ON li_task_metrics(owner,id)');
+    memory=taskMemory(db,userId,kind,request,ctx.userRole==='superadmin');
     if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'")) db.run(`CREATE TRIGGER IF NOT EXISTS li_metrics_delete_user AFTER DELETE ON users BEGIN
       DELETE FROM li_task_metrics WHERE owner=OLD.id; DELETE FROM li_personal_policy WHERE owner=OLD.id; END`);
-    const save=(k:string,s:State)=>db.run('INSERT OR REPLACE INTO li_personal_policy VALUES(?,?,?)',userId,k,JSON.stringify(s));
+    const save=(k:string,s:State)=>db.run('INSERT INTO li_personal_policy VALUES(?,?,?) ON CONFLICT(owner,kind) DO UPDATE SET state=excluded.state',userId,k,JSON.stringify(s));
     function rollback(s:State,reason:string){
       const rejected=s.current.at(-1);
       delete s.reference;delete s.window;delete s.regressions;
@@ -145,6 +150,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
       try {
         const target=['快速查询','节目单','检索','执行','编辑','读取','综合','制图','分析','环境'].find(k=>q.includes(k)) || kind;
         methods.forget(target);
+        memory.forget(target);
         const s=read(target);
         rollback(s,'用户明确撤回');
         s.after=db!.get<{id:number}>('SELECT max(id) AS id FROM li_task_metrics WHERE owner=?',userId)?.id||0;
@@ -167,17 +173,18 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
     const localFailures=new Map<string,Trace['steps'][number]>();
     return {
       adaptive,methods,planner,
-      prompt:correction(request)?'':[planner.start(),methods.prompt,active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',adaptive.lessons.length?'[个人复盘，仅供参考，不自动重放] '+adaptive.lessons.join('；'):''].filter(Boolean).join('\n'),correct,
+      prompt:correction(request)?'':[memory.prompt,planner.start(),methods.prompt,active.length?'[个人工具策略 · '+kind+'] '+active.map(k=>rules[k]).join(' '):'',adaptive.lessons.length?'[个人复盘，仅供参考，不自动重放] '+adaptive.lessons.join('；'):''].filter(Boolean).join('\n'),correct,
       alternate:kind==='快速查询' && active.includes('web_search'),
       stopEarlier:active.includes('repeat'),
       round(){rounds++;},
       first(){firstMs??=Date.now()-started;},
       duplicate(){repeats++;failed.add('repeat');},
-      resolveStep(identity:string,via?:string,changedInput=false){
+      resolveStep(identity:string,via?:string,changedInput=false,round=rounds){
         unresolved.delete(identity);
         const step=localFailures.get(identity);
         if(step && via && allowed.has(via)){
           step.repairedBy=via;
+          step.repairRound=round;
           if(changedInput)planner.repaired(step,via);
         }
         localFailures.delete(identity);
@@ -186,6 +193,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         const key=knownTools.has(name)?name:name.startsWith('mcp_')?'MCP':'未知';
         const previous=adaptive.trace.steps.length;
         adaptive.observe(key,error,ms,batch,output);
+        if(adaptive.trace.steps[previous])memory.observe(adaptive.trace.steps[previous],output);
         const tool=tools[key]??={n:0,ms:0};tool.n++;tool.ms+=ms;
         calls++;cost+=output.length;
         const identity=stepId??(key==='web_search'?'web_search':name+target);
@@ -200,7 +208,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
           unresolved.delete(identity);
           const step=localFailures.get(identity);
           if(step && step.tool===key && (key==='edit_file'||key==='web_search') && allowed.has(key) && step.round<batch){
-            step.repairedBy=key;localFailures.delete(identity);
+            step.repairedBy=key;step.repairRound=batch;localFailures.delete(identity);
           }
         }
       },
@@ -224,6 +232,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
             if (!calls || correction(request) || ['中止','追加','超时','异常'].includes(reason) || (ignore && reason!=='上限' && reason!=='停滞')) return;
             const s=read(kind);
             if (initial.version!==s.version) return;
+            if(!ignore&&initial.after===s.after)memory.finish(adaptive.trace,reason==='完成');
             if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='li_skill_trials'") &&
                 db.get('SELECT 1 FROM li_skill_trials WHERE owner=? AND kind=? AND kept=0',userId,kind)) return;
             const success=!stalled && reason==='完成';

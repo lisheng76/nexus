@@ -4,12 +4,14 @@ import {device} from './experience.js';
 import {rateBackups,type Vote} from './source-rating.js';
 
 // Records contain only tool identifiers normalized by personalPolicy and numeric outcomes.
-type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string;repairedBy?:string};
+type Step={tool:string;failed:boolean;ms:number;round:number;cause?:string;repairedBy?:string;repairRound?:number};
 type Attempt=SearchTrace & {turn:number};
 type QueryShape='original'|'compact';
 export type RecoveryAction='planned'|'retry'|'alternative'|'model';
 type Recovery={family:string;turn:number;action:RecoveryAction;ok:boolean};
-export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];online?:{repairs:number;changes:number;diagnosed?:number;avoided?:number};partial?:boolean;modelFirst?:boolean;queries?:{family:string;turn:number;shape:QueryShape}[];recoveries?:Recovery[];delivery?:{total:number;verified:number;recovered:number};transfer?:import('./transfer.js').Transfer};
+export type Trace={steps:Step[];sources:Attempt[];recommendations:string[];online?:{repairs:number;changes:number;diagnosed?:number;avoided?:number};partial?:boolean;modelFirst?:boolean;queries?:{family:string;turn:number;shape:QueryShape}[];recoveries?:Recovery[];delivery?:{total:number;verified:number;recovered:number};transfer?:import('./transfer.js').Transfer;
+  resources?:{memories:number;skills:number;servers:number;bindings:number;lessons:boolean;policy:boolean;modelCalls:number;diagnosticReads:number;manualSearches:number;repairHints:number};
+};
 type Sample={outcome:string;tools:string};
 type Score={n:number;ok:number;ms:number;streak:number;calls:number};
 function sample(table:Map<string,Score>,key:string,ok:boolean,ms:number,calls=1){

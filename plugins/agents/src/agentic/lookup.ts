@@ -1,4 +1,5 @@
 import {roomRates,tripFacts,weekendDates} from './search-answer.js';
+import {forecastPlan,searchCoverage} from './search-coverage.js';
 
 export function venuePair(q:string){
   const pair=q.match(/^([\u4e00-\u9fff]{2,12}?(夜市|早市|集市|美食街|商业街|博物馆|公园|景区|动物园|游乐园|图书馆|酒店))\s*(?:和|与|、|还是|vs)\s*([\u4e00-\u9fff]{2,12}?\2)\s*(?:哪个|哪家|哪个更|哪一个)(?:更)?(?:值得去|值得逛|好玩|好吃|好|值得住|推荐)[？?。]?$/i);
@@ -46,7 +47,7 @@ export function quickLookup(text:string) {
   if (q.length>100 || /[\n;；]|文件|写入|保存|生成|制作|编写|开发|转发|发给|做成|下载|导出|上传|发送|报告|整理成|代码|脚本|执行|命令|运行|调试|部署|工作区|记忆|技能|笔记|本地|我的|之前|上面|附件|数据库|日志|工具|插件|配置|监控|持续|等待|轮询|多源|多个来源|多家|对比|比较|分析|深入|核实|核查|验证|交叉|逐条|不要|禁止|无需|别搜|朗读|改进|修复|排查|调用|订阅|翻译|表格|分别|然后|并且|MCP|report|file|script|compare|research|monitor|verify|pdf|excel|ppt|word/i.test(q)) return false;
   return /^(?:请|麻烦)?(?:帮我)?(?:搜索一下|搜一下|搜搜|搜索|联网查|网上查|上网搜|联网搜|搜一搜|web search|search the web)/i.test(q)
     || /(?:新闻|最新消息|要闻|快讯|天气|实时行情|最新进展|最新价格|latest news)(?:有哪些|是什么|怎么样|如何|情况|内容|吗)?[？?。！!]*$/i.test(q)
-    || !!venueLookup(q) || !!venuePair(q) || !!freshQuery(q) || !!bulletinDate(q) || !!placeLookup(q);
+    || !!venueLookup(q) || !!venuePair(q) || !!freshQuery(q) || !!bulletinDate(q) || !!placeLookup(q) || !!forecastPlan(q);
 }
 
 // Keep a live quote or a recent trend tied to the requested entity and time.
@@ -81,6 +82,7 @@ function cityBefore(topic:string,text:string){
   for(const length of [3,2]){
     if(index<length)continue;
     const candidate=text.slice(index-length,index);
+    if(/今天|今日|昨天|明天|后天|现在|近期|周末|最新|当前|这周|本周/.test(candidate))continue;
     if(!/^[\u4e00-\u9fff]+$/.test(candidate))continue;
     if(/[帮我请查搜看推荐附近周边在去到的了是有个这那什么哪里怎么给与和及或再还也就都只省市区县镇村街路于从向往]/.test(candidate))continue;
     return candidate;
@@ -91,6 +93,12 @@ function cityBefore(topic:string,text:string){
 // Carry a city only across a direct follow-up on a place named in the last
 // answer. The only additional query token comes from the user's own question.
 export function contextualLookup(q:string,history:{role:string;content:string}[]){
+  if(forecastPlan(q))return q;
+  if(/^(携程|美团|同程|去哪儿)\d{1,4}元票今天还能[买订]吗[？?]?$/.test(q)){
+    const prior=history.filter(m=>m.role==='user').at(-1)?.content;
+    const subject=prior?.match(/^([\u4e00-\u9fff]{2,8}?(?:温泉|景区|公园|滑雪场|乐园|博物馆))(?:今天|今日)?(?:现场|窗口)?门票/);
+    if(subject)return subject[1]+q;
+  }
   const venue=venueLookup(q);
   if(venue){
     const city=history.slice(-10).reverse().filter(m=>m.role==='user').map(m=>cityBefore(venue.topic,m.content)).find(Boolean);
@@ -172,6 +180,7 @@ export function placeLookup(q:string) {
   if(name==='hotel' && /明天|今天|后天|今晚|入住|退房/.test(q) && /价格|房价|多少钱|费用/.test(q))return;
   let prefix=q.split(pattern)[0].replace(/^(?:请问|请|麻烦|帮我|帮忙|给我|查一下|查查|查询|搜索一下|搜索|搜一下|查|推荐|看看|介绍一下|今天|今日|明天|现在|最新|附近|去|在|想去|一下|几个|一些|做一个|做个|制定|规划一下|规划|安排一下|安排|写个|写一份|整理一下|的|\s)+/g,'');
   if(name==='weather')prefix=prefix.replace(/^(?:昨天|后天)/,'');
+  if(name==='ticket')prefix=prefix.replace(/(?:(?:现在|目前|当前|最新|今天|今日|现场|窗口|线下|柜台|到店|的))+$/,'');
   if(name==='ticket')prefix=prefix.replace(/(?:是否)?(?:需不需要|需要|要不要|要|收不收|收取|收|有无|有没有|有|用不用|需购)?(?:购买|买|花钱买)?的?$/,'');
   const before=except?.[1].replace(/的$/,'')||'';
   const target=count?list![1]:excluded?(before.endsWith(excluded)?before.slice(0,-excluded.length):before):prefix.split(/具体|到底|都有哪些|有什么|有哪些|哪家|哪几家|哪些|哪个|怎么|推荐|好吃的|旅游|开放吗|营业吗|好玩吗|值得去吗|收费吗|免费吗|是否|能否|冬天|冬季|夏天|夏季|春天|春季|秋天|秋季|全年|节假日|周末|[一二两三四五六七八九十\d]+[日天]|比较|应该|游玩|住|附近|周边|景区|今天|明天|后天|昨天|这周|本周|这个周末|下个?周末|的|[，,？?\s]/)[0];
@@ -191,7 +200,7 @@ export function placeLookup(q:string) {
   const nearbyQuery=nearby?nearbyKeywords(q,topic,name):'';
   const query=count?`${topic} ${count}道特色名小吃 评选结果 公示名单`:name==='dishes'&&/(?:夜市|早市|集市|市场)$/.test(topic)?topic+' 美食':nearby?nearbyQuery:focus?target+' '+focus:weekly?topic+' 本周天气预报 每日气温':name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
   // Leave qualifiers such as exact dates, budgets, accessibility and multiple goals to the model.
-  if ((!count&&/\d{2,}/.test(q))||(!dates&&/周末|下周/.test(q))||/未来|小时|预算|以内|以下|以上|无障碍|儿童|老人|免费|营业|开放时间|评分|亲子|自驾|高铁|宠物|停车|适合|酒店.*餐厅|景点.*美食|行程.*酒店|并|以及|同时/.test(q)) return;
+  if ((!count&&/\d{2,}/.test(q))||(!dates&&/周末|下周/.test(q)&&!forecastPlan(q))||/未来|小时|预算|以内|以下|以上|无障碍|儿童|老人|免费|营业|开放时间|评分|亲子|自驾|高铁|宠物|停车|适合|酒店.*餐厅|景点.*美食|行程.*酒店|并|以及|同时/.test(q)) return;
     const retry=nearby?`${topic} 附近 ${name==='hotel'?'酒店 宾馆':'餐厅 饭店'} 推荐 地址`:topic+' '+({ticket:'门票 成人票 元',hotel:'酒店 地址 交通',dishes:'地方名吃 特色菜',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:weekly?'一周天气预报 最高 最低':(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温',bus:'交通 公交路线 下车'}[name]);
   const remaining=(s:string)=>excluded?s.replaceAll(excluded,'').replaceAll(excluded.replace('子面','儿面'),''):s;
   const needsLocation=name==='hotel'||name==='food'||name==='bus';
@@ -209,7 +218,8 @@ export function placeLookup(q:string) {
   const alternative=bargain?split+' 门票 去哪儿 成人票':quality?split+' 酒店 水质':room?split+' 酒店 标间 元/间':name==='hotel'&&split!==topic?split+' 酒店 住宿 地址':'';
   const entity=split.split(' ').at(-1)!;
   const admission=name==='ticket'&&/门票吗|需要买?门票|是否.*门票|需不需要门票/.test(q);
-  const primary=admission?`${topic} 门票 开放时间 免费`:room&&!quality&&!nearby?`${split}酒店 房价 每晚 元起${dates?' '+dates.join(' '):''}`:focus&&!nearby?split+' '+focus:query;
+  const ticketTerms=name==='ticket'?(q.match(/今天|今日|现在|当前|最新|现场|窗口|线下|柜台|到店/g)||[]).join(' '):'';
+  const primary=ticketTerms?`${topic} ${ticketTerms} 门票 成人票 价格`:admission?`${topic} 门票 开放时间 免费`:room&&!quality&&!nearby?`${split}酒店 房价 每晚 元起${dates?' '+dates.join(' '):''}`:focus&&!nearby?split+' '+focus:query;
   return {name,query:primary,topic,count,excluded,needsLocation,keepsLocation,quality,bargain,room,entity,dates,dayTrip,alternative,retry:second,match(text:string,now=Date.now()){
     const clean=text.replace(/^URL:.*$/gm,'');
     // City and landmark can occur in separate fields of the same listing, in either order.
@@ -296,6 +306,8 @@ export function hasFacts(item:string,query=''){
 
 // A dated query needs dated evidence. Avoid matching a year buried in a URL or page footer.
 export function rankResults(request:string,output:string,now=Date.now(),review=false) {
+  const coverage=searchCoverage(request,now);
+  const forecast=coverage?.forecast;
   const venue=venueLookup(request);
   const pair=venuePair(request);
   const place=placeLookup(request);
@@ -308,6 +320,9 @@ export function rankResults(request:string,output:string,now=Date.now(),review=f
   const terms=new Set(words.flatMap(w=>/^[\u4e00-\u9fff]{3,}$/.test(w)?Array.from({length:w.length-1},(_,i)=>w.slice(i,i+2)):[w]));
   const [source,...items]=output.split(/\n(?=Title: )/);
   const ranked=items.map(item=>{
+    if(forecast?.extract(item).size)return {item,score:2,timely:true};
+    if(coverage&&!forecast&&!coverage.gap(item)&&(!place||place.keepsLocation(item.replace(/^URL:.*$/gm,''))))return {item,score:2,timely:true};
+    if(forecast&&forecast.dates.length>1)return {item,score:0,timely:false};
     const text=item.replace(/^URL:.*$/gm,'').toLowerCase();
     const title=text.split('\n',1)[0];
     const fullDate=/(20\d{2})[-年/.]?(\d{1,2})[-月/.]?(\d{1,2})日?(?!\d)/;

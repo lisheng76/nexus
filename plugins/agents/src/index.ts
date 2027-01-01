@@ -912,6 +912,7 @@ export class AgentsService extends Service {
           userRole,
           unrestricted: userRole==='superadmin' && cfg.unrestricted === true,
           mcpServers: runtimeCtx.mcp,
+          resourceCounts: runtimeCtx.counts,
         };
       }
       if (adapter === "prime-agent") {
@@ -946,7 +947,7 @@ export class AgentsService extends Service {
     return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
   }
 
-  private buildRuntimeContext(userId?: string, query?: string): { text: string; mcp: any[] } {
+  private buildRuntimeContext(userId?: string, query?: string): { text: string; mcp: any[];counts?:{memories:number;skills:number} } {
     if (!userId) return { text: "", mcp: [] };
     const db = this.db;
     let user: any = null;
@@ -967,6 +968,7 @@ export class AgentsService extends Service {
     };
     const parts: string[] = [];
     const personalSkills:{name:string;tags_json?:string}[]=[];
+    const counts={memories:0,skills:0};
     try {
       const skills = query === undefined
         ? db.all<any>(`SELECT s.id,s.name,s.description,s.scope FROM skills s LEFT JOIN resource_grants g
@@ -977,6 +979,7 @@ export class AgentsService extends Service {
       if (skills.length) {
         if(query!==undefined)personalSkills.push(...skills.filter(s=>s.scope==='user'&&s.owner_user_id===userId));
         const lines = skills.map((r) => `- ${r.name}${r.description ? `: ${String(r.description).slice(0, 160)}` : ""} (${r.scope}, ${query !== undefined ? r.id : join(db.dataDir, "skills", String(r.scope), String(r.id), "SKILL.md")})`);
+        counts.skills=lines.length;
         parts.push(`[可用技能]\n${lines.join("\n")}`);
       }
     } catch { /* ignore */ }
@@ -1004,6 +1007,7 @@ export class AgentsService extends Service {
           lines.push(line);
           budget -= line.length;
         }
+        counts.memories=lines.length;
         if (lines.length) parts.push(`[记忆]\n${lines.join("\n")}`);
       }
     } catch { /* ignore */ }
@@ -1033,7 +1037,7 @@ export class AgentsService extends Service {
         }
       }
     } catch { /* ignore */ }
-    return { text: parts.join("\n\n"), mcp };
+    return { text: parts.join("\n\n"), mcp,counts };
   }
 
   /** Resolve the effective Nexus LLM provider/model currently configured for an agent (respecting user overrides and remote proxy targets). */

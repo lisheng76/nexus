@@ -12,6 +12,56 @@ import { bulletinDate,quickLookup,rankResults } from '../plugins/agents/src/agen
 
 const tool = (name, args) => ({type:'function',function:{name,arguments:JSON.stringify(args)}});
 const message = (content, ...tool_calls) => Response.json({choices:[{message:{content,tool_calls}}]});
+import {searchCoverage} from '../plugins/agents/src/agentic/search-coverage.ts';
+const sourced=(body,title='阜新天气预报',host='www.nmc.cn')=>`搜索来源：测试\nTitle: ${title}\nURL: https://${host}/info\n${body}`;
+
+test('forecast rows cross years, ignore stale dates and prefer official tables over conflicting snippets',()=>{
+  const now=Date.parse('2026-12-31T17:00Z');
+  const plan=searchCoverage('阜新这周末天气怎么样',now);
+  const sat=sourced('发布时间：01-01 08:00 01/02 周六 多云 -8℃ -19℃');
+  const sun=sourced('01/03 周日 晴 -3℃ -18℃');
+  assert.match(plan.gap(sat),/01-03/);
+  assert.ok(plan.gap(sat+'\n'+sourced('2026年1月3日 晴 8℃ 9℃')));
+  const evidence=[sourced('01/03 周日 阴 2℃ 5℃','阜新天气','other.example'),sat,sun].join('\n');
+  assert.equal(plan.gap(evidence),'');assert.match(plan.forecast.answer(evidence),/晴，-18～-3℃.*nmc.cn/s);
+  assert.ok(plan.forecast.conflict(evidence));
+});
+
+test('tomorrow keeps its date despite prior context and joins two partial weekend searches',async t=>{
+  const {run}=await fixture(t,()=>assert.fail('no model needed'));
+  const queries=[];let dates;
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(ctx,args)=>{
+    queries.push(args.query);dates=searchCoverage(ctx.searchGoal).forecast.dates;
+    return {isError:true,text:'[未核实线索]\n'+sourced(`${dates[queries.length-1]} 晴 -3℃ -18℃`)};
+  });
+  const r=await run({prompt:'阜新明天天气怎么样',history:[{role:'user',content:'今天阜新的天气'}]});
+  assert.equal(queries.length,1);assert.ok(queries[0].includes(dates[0]));assert.match(r.text,/晴/);
+  queries.length=0;const w=await run({prompt:'阜新周末有雪吗'});
+  assert.equal(queries.length,2);assert.ok(queries[1].includes(dates[1]));assert.equal(w.text.match(/未显示降雪/g).length,2);
+});
+
+test('one online starting price cannot end an onsite search or prove a named ticket is available',async t=>{
+  const {run}=await fixture(t,()=>assert.fail('no fabricated conclusion'));
+  const queries=[];
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async(ctx,args)=>{
+    queries.push(args.query);return {text:sourced('门票¥65起。成人票可订今日 ¥120','宝地温泉门票','you.ctrip.com')};
+  });
+  const prompt='宝地温泉今天现场门票多少钱？';
+  const r=await run({prompt});assert.equal(new Set(queries).size,2);assert.match(r.text,/尚未核实现场/);
+  queries.length=0;const f=await run({prompt:'携程65元票今天还能买吗？',history:[{role:'user',content:prompt}]});
+  assert.equal(new Set(queries).size,2);assert.ok(queries.every(q=>q.includes('宝地温泉')));assert.match(f.text,/尚未核实携程65/);
+});
+
+test('matching service, channel, site and ticket are required together',()=>{
+  const coach=searchCoverage('阜新滑雪需要请教练吗，教练多少钱');
+  assert.ok(coach.gap(sourced('门票80元。教练五日班1500元','阜新滑雪')));
+  assert.equal(coach.gap(sourced('教练每小时200元','阜新滑雪')),'');
+  assert.ok(searchCoverage('阜新温泉滑雪联票在哪里买').gap(sourced('单板教学套票立即购买','阜新滑雪')));
+  const offer=searchCoverage('宝地温泉携程65元票今天还能买吗');
+  const item='夜场温泉票 ¥65 今日可订';
+  assert.ok(offer.gap(sourced(item,'宝地温泉','other.example')));
+  assert.equal(offer.gap(sourced(item,'宝地温泉','you.ctrip.com')),'');
+});
 async function fixture(t, reply) {
   const workspace = await mkdtemp(join(tmpdir(),'li-test-'));
   t.after(()=>rm(workspace,{recursive:true,force:true}));

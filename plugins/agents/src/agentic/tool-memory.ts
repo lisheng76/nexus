@@ -40,7 +40,8 @@ export function classify(tool: string, error: string): Kind | undefined {
   if (/权限|沙箱|拒绝|只能修改|EACCES|EPERM|permission denied/i.test(error)) return '权限';
   if (/路径不存在|ENOENT|no such file|找不到指定的文件/i.test(error)) return '路径';
   if(/产物校验失败/.test(error))return '产物';
-  if(/shadowing|partially initialized module|模块遮蔽|(?:session-workspaces|[\\/]workspaces[\\/])[\s\S]*?(?:cannot import name|module '[^']+' has no attribute)/i.test(error))return '模块遮蔽';
+  if(/shadowing|partially initialized module|模块遮蔽|cannot import name .* from .*\([^\n]*(?:session-workspaces|[\\/]workspaces[\\/])/i.test(error))return '模块遮蔽';
+  if(/ImportError: cannot import name|NameError: name .* is not defined/i.test(error))return '接口';
   if(/not (?:been )?(?:loaded|initialized)|initialize .* first|尚未初始化/i.test(error))return '初始化';
   if(/AttributeError|has no attribute|is not a function|unknown method/i.test(error))return '接口';
   if(/DLL load failed|3221225781|shared librar(?:y|ies)|0xc0000135/i.test(error))return '运行库';

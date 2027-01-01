@@ -923,6 +923,7 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
       db: (agentic as any).db,
       memoryRoot: agentic.memoryRoot,
       originalRequest: agentic.originalRequest,
+      resourceCounts: agentic.resourceCounts,
       unrestricted: !!agentic.unrestricted,
       mcpServers: Array.isArray((agentic as any).mcpServers) ? (agentic as any).mcpServers : [],
     };

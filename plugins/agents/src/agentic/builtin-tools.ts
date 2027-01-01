@@ -39,6 +39,7 @@ export interface AgenticContext {
   originalRequest?: string;
   learning?: ReturnType<typeof skillLearning>;
   mcpServers?: any[];
+  resourceCounts?:{memories:number;skills:number};
 }
 
 const READ_MAX_CHARS = 64000;
@@ -66,7 +67,7 @@ const DANGEROUS_PATTERNS: Array<[RegExp, string]> = [
 function err(text: string): ToolExecResult { return { text, isError: true }; }
 function ok(text: string): ToolExecResult { return { text, isError: false } }
 
-export interface ToolExecResult { text: string; isError: boolean; partial?: boolean; verified?:string[]; unchecked?:boolean; checkedPaths?:string[]; deferred?:string[] }
+export interface ToolExecResult { text: string; isError: boolean; partial?: boolean; verified?:string[]; unchecked?:boolean; checkedPaths?:string[]; deferred?:string[]; editedSource?:string }
 
 function artifactPath(ctx:AgenticContext,path:unknown){
   const abs=resolveSafePath({...ctx,unrestricted:false},path);
@@ -333,8 +334,11 @@ export const BUILTIN_TOOLS: ToolDef[] = [
         if (count===1 && raw.indexOf(oldStr)!==raw.lastIndexOf(oldStr)) return err('oldString 存在重叠匹配，请加入更多上下文');
         if (count === 0) return err("oldString 在文件中未找到");
         if (count > 1) return err(`oldString 出现了 ${count} 次，请加入更多上下文使其唯一`);
-        await saveVerified(abs,raw.replace(oldStr, () => newStr));
-        return ok(`已修改 ${String(args?.path)}`);
+        const updated=raw.replace(oldStr, () => newStr);
+        await saveVerified(abs,updated);
+        const result=ok(`已修改 ${String(args?.path)}`);
+        if(updated.length<=128000&&/\.(?:py|[cm]?js|ts|ps1)$/i.test(abs))result.editedSource=updated;
+        return result;
       } catch (e) { return err(`编辑失败：${String((e as Error)?.message || e)}`); }
     },
   },

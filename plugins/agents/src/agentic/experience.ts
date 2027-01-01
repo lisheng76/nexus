@@ -9,7 +9,7 @@ const launchers=['python','node','matlab','powershell','pwsh','Rscript','julia',
 export const device=createHash('sha256').update([hostname(),process.arch,process.platform,release(),process.versions.node].join('/')).digest('hex').slice(0,20);
 const formats=['png','jpg','shp','json','pdf','csv','text'];
 export function profile(q:string){
-  if(/画图|绘制|绘图|画.{0,10}(?:图|曲线)|制图|可视化|plot\b|chart\b/i.test(q))return '制图';
+  if(/画图|绘制|绘图|画.{0,10}(?:图|曲线)|制图|可视化|(?:生成|渲染|导出).{0,32}(?:图片文件|为图片|为图像)|plot\b|chart\b/i.test(q))return '制图';
   if(/本机|本地环境|硬件|内存|cpu\b|gpu\b|是否安装|是否可调用|系统资源/i.test(q))return '环境';
   if(/统计|计算|分析数据|数据分析|数据处理|换算|拟合|求解|模拟/i.test(q))return '分析';
   return '';

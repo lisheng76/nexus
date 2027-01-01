@@ -1,6 +1,7 @@
 // Resolve relative dates once per task, including Sunday and year boundaries.
 export function weekendDates(request:string,now=Date.now()){
-  const match=request.match(/(下|本|这个|这)(?:个)?周末/);
+  const match=request.match(/(下|本|这个|这)?(?:个)?周末/);
+  if(/上个?周末|每个?周末|周末通常|平时和周末|平日和周末/.test(request))return;
   if(!match)return;
   const local=new Date(now+8*3600000);
   const offset=5-(local.getUTCDay()+6)%7+(match[1]==='下'?7:0);

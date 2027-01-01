@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { hasFacts,placeLookup,rankResults,venueLookup,venuePair } from './lookup.js';
 import {listedRows} from './search-recovery.js';
 import {datedRate,roomRates,tripFacts} from './search-answer.js';
+import {searchCoverage} from './search-coverage.js';
 
 type Source = { name: string; kind?: SearchSourceType; run: (query: string, count: number,signal?:AbortSignal,goal?:string) => Promise<string> };
 class Throttled extends Error {
@@ -84,7 +85,7 @@ function matchingRows(text:string,query:string,searxng=true){
   });
 }
 
-function restrictResults(query:string,text:string){
+function restrictResults(query:string,text:string,relativeDate=false){
   const sites=[...query.matchAll(/(?:^|\s)site:([\w.-]+)/gi)].map(m=>m[1].toLowerCase());
   const phrases=[...query.matchAll(/["“]([^"”]+)["”]/g)].map(m=>m[1].toLowerCase());
   const subject=query.replace(/\bsite:\S+/gi,'');
@@ -98,7 +99,7 @@ function restrictResults(query:string,text:string){
     let host:string;
     try{host=new URL(url).hostname;}catch{return false;}
     const body=row.replace(/^URL:.*$/gm,'').toLowerCase();
-    if(year.length===1&&!body.includes(year[0]))return false;
+    if(!relativeDate&&year.length===1&&!body.includes(year[0]))return false;
     if(pricing&&!/\bpric(?:ing|es?)\b|\bcosts?\b|报价|价格|房价|票价|收费|定价|免费|[¥￥$€£]\s*\d|\d\s*(?:元|美元|usd)/i.test(body.split('\n').slice(2).join('')))return false;
     if(hours&&!/(?:\d{1,2}[:：]\d{2}|\d{1,2}\s*点|24\s*小时|全天营业|歇业)/.test(body.split('\n').slice(2).join('')))return false;
     if(comparison&&!/\b(?:compar\w+|vs|versus|benchmarks?|rankings?)\b|比较|对比|评测|测评|基准|排行|排名/.test(body))return false;
@@ -253,6 +254,11 @@ async function publicPage(url:string,deadline:number){
   if(!r||r.status!==200||r.body.length>512*1024||!/^text\/html\b/i.test(r.headers['content-type']||''))return '';
   if(/<title[^>]*>[^<]*(?:captcha|验证码|安全验证|访问异常)|anomaly-modal|challenge-form/i.test(r.body.slice(0,8000)))return '';
   const body=r.body;
+  if(current.hostname==='www.nmc.cn'&&current.pathname.startsWith('/publish/forecast/')){
+    const compact=plain(body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ');
+    const table=compact.match(/发布时间[：:]\s*\d\d-\d\d\s+\d\d:\d\d\s+\d\d\/\d\d\s+周.{1,660}/)?.[0];
+    if(table)return compact.split(' ')[0]+' '+table;
+  }
   const article=body.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1];
   const blockStart=body.search(/<(?:div|section)\b[^>]*(?:class|id)=["'][^"']*(?:post[_-]?body|article[_-]?(?:body|content)|rich_media_content|entry[_-]?content|main[_-]?content)[^"']*["'][^>]*>/i);
   let bodyBlock=blockStart>=0?body.slice(blockStart):'';
@@ -351,6 +357,8 @@ export function searxngSource(base:string,name='SearXNG'):Source{
   return {name,kind:'searxng',async run(query,count,signal,goal=''){
     if(signal?.aborted)throw Error('aborted');
     const limit=Math.min(100,Math.max(count*3,15));
+    const coverage=goal?searchCoverage(goal):undefined;
+    const forecast=coverage?.forecast;
     const fetchQuery=async(q:string,page=1)=>{
       const url=base.replace(/\/+$/,'')+'/search?q='+encodeURIComponent(q)+'&format=json&language=zh-CN&safesearch=0&pageno='+page;
       // Self-hosted SearXNG is always contacted directly; never route it through a proxy.
@@ -361,10 +369,10 @@ export function searxngSource(base:string,name='SearXNG'):Source{
       if(/<html\b|challenge|captcha/i.test(res.body.slice(0,300)))throw new Throttled('60');
       // SearXNG aggregates results from several engines; fetch a wider candidate set
       // before evidence filtering so relevant items beyond the first N are not lost.
-      return restrictResults(query,parseSearxng(res.body,limit));
+      return restrictResults(query,parseSearxng(res.body,limit),!!coverage);
     };
     const nearby=nearbyPlan(query);
-    const primary=nearby?.query||normalizeSearchQuery(query);
+    const primary=forecast&&!/site:|[“"]/.test(query)?forecast.topic+(query.includes('七天')?'七天天气预报':'天气预报'):nearby?.query||normalizeSearchQuery(query);
     const pair=venuePair(goal);
     if(pair&&query===pair.query){
       const results=await Promise.allSettled(pair.parts.map(q=>fetchQuery(q)));
@@ -373,11 +381,23 @@ export function searxngSource(base:string,name='SearXNG'):Source{
       return mergeSearxng(pages[0]||'',pages[1]||'');
     }
     let text=await fetchQuery(primary);
+    if(forecast){
+      const link=text.split(/\n(?=Title: )/).find(row=>row.split('\n')[0].includes(forecast.topic)&&/^URL: https?:\/\/(?:www\.)?nmc\.cn\/publish\/forecast\/[\w-]+\/[\w-]+\.html(?:\?|$)/m.test(row));
+      if(link){
+        const url=link.split('\n')[1].slice(5).replace(/^https?:\/\/(?:www\.)?nmc\.cn\//,'https://www.nmc.cn/');
+        const full=await publicPage(url,Date.now()+1200).catch(()=>'');
+        const page=`${link.split('\n')[0]}\nURL: ${url}\n${full}`;
+        if(!coverage!.gap(page))return mergeSearxng(page,text);
+      }
+    }
     const target=goal|| (nearby?query:'');
     const hits=target?(rankResults(target,`source\n${text}`).match(/^Title: /gm)||[]).length:matchingRows(text,query).length;
     if(hits<count&&!signal?.aborted){
       const venue=venueLookup(goal);
-      const fallback=hits<3?(venue&&primary===venue.query?venue.retry:simplifySearchQuery(primary)):primary;
+      const focus=placeLookup(goal);
+      const suffix=focus&&({weather:'天气预报一周',ticket:'门票',hotel:'酒店房价'} as Record<string,string>)[focus.name];
+      const compact=coverage&&focus&&suffix&&!/site:|[“"]/.test(primary)?focus.topic+suffix:'';
+      const fallback=hits<3?(compact|| (venue&&primary===venue.query?venue.retry:simplifySearchQuery(primary))):primary;
       // A productive first page can justify two parallel pages. Keep weak
       // queries to a single retry and preserve successes on partial failure.
       const pages=hits>=4&&count>=20&&count-hits>=4?[2,3]:[fallback===primary?2:1];
@@ -470,17 +490,19 @@ export function createSearch(sources: Source[], now = Date.now) {
     const failures: string[] = [];
     const leads=new Map<string,string>();
     const place=goal?placeLookup(goal):undefined;
+    const coverage=goal?searchCoverage(goal,now()):undefined;
     const requestedRows=place?.count;
     const dynamic=timeSensitive(goal||query);
     const evidenceKey=place&&place.topic.length>=4&&!dynamic?user+'|'+place.topic:'';
     const checkEvidence=(source:string,text:string)=>{
-      const eligible=restrictResults(query,text);
+      const eligible=restrictResults(query,text,!!coverage);
       const result=rankResults(goal||query,`搜索来源：近期已验证资料（${source}）\n${eligible}`,now());
-      if(!result)return '';
+      if(!result||coverage?.gap(result))return '';
       const hasList=!requestedRows||result.split(/\n(?=Title: )/).some(page=>listedRows(page,requestedRows).length || /^Title: .*?(?:评选结果|公示|获评名单).*\nURL: https?:\/\/(?:www|m)\.sohu\.com\/a\//m.test(page));
       return hasList?result:'';
     };
     const recall=()=>{
+      if(coverage&&dynamic)return '';
       if(evidenceKey){
         const saved=topicEvidence.get(evidenceKey);
         if(saved&&saved.expires>now()){const result=checkEvidence(saved.source,saved.text);if(result)return result;}
@@ -545,7 +567,7 @@ export function createSearch(sources: Source[], now = Date.now) {
         const raw = await source.run(source.kind==='qunar'?sightQuery:query, count,controller.signal,evidenceGoal);
         if(winner||controller.signal.aborted)return;
         candidates=(raw.match(/^Title: /gm)||[]).length;
-        const text=candidates?restrictResults(query,raw):raw;
+        const text=candidates?restrictResults(query,raw,!!coverage):raw;
         if(cooldown.get(source.name)===backoff)cooldown.delete(source.name);
         if (!text.trim()) { record('weak');failures.push(`${source.name} 未返回有效结果`); return; }
         const usable=!goal && /^Title:/m.test(text)?text.split(/\n(?=Title: )/).filter(item=>/^URL: https?:\/\//m.test(item)&&hasFacts(item,query)).join('\n'):text;
@@ -573,7 +595,7 @@ export function createSearch(sources: Source[], now = Date.now) {
             return;
           }
           const facts=place?.dayTrip?tripFacts(useful.replace(/^(?:URL|Title):.*$/gm,'')):undefined;
-          if((place?.dates && !roomRates(useful,place.entity).some(r=>datedRate(r.line,place.dates!)))||
+          if(coverage?.gap([useful,...partial].join('\n')) || (coverage?.forecast && source===primary && local && coverage.forecast.conflict(useful)) || (place?.dates && !roomRates(useful,place.entity).some(r=>datedRate(r.line,place.dates!)))||
              (facts?.hours&&!facts.activities.length&&!facts.duration)){
             record('weak');partial.push(useful);return;
           }
@@ -627,7 +649,7 @@ export function createSearch(sources: Source[], now = Date.now) {
       }finally{clearTimeout(timer);clearTimeout(deadline);}
     }
     if(winner){
-      if(winnerKind==='searxng'&&winner.includes('\n')){
+      if(winnerKind==='searxng'&&!coverage?.forecast&&winner.includes('\n')){
         const cut=winner.indexOf('\n')+1;
         const expanded=await expandSearxng(winner.slice(cut).split(/\n(?=Title: )/).slice(0,count).join('\n'));
         if(expanded)return winner.slice(0,cut)+expanded;

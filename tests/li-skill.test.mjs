@@ -8,7 +8,68 @@ import { skillLearning } from '../plugins/agents/src/agentic/skill-learning.ts';
 import { runAgenticLoop } from '../plugins/agents/src/agentic/loop.ts';
 import { personalPolicy } from '../plugins/agents/src/agentic/personal-policy.ts';
 import { adaptation } from '../plugins/agents/src/agentic/adaptation.ts';
-import {onlineLearning} from '../plugins/agents/src/agentic/online-learning.ts';
+import {failureAdvice,onlineLearning} from '../plugins/agents/src/agentic/online-learning.ts';
+import {repairContext} from '../plugins/agents/src/agentic/context-selection.ts';
+import {classify} from '../plugins/agents/src/agentic/tool-memory.ts';
+
+test('repair after a local edit uses the new line and the exact input even with an absolute command',()=>{
+  assert.match(failureAdvice('AssertionError: Choose a fresh output stem'),/未占用/);
+  assert.match(failureAdvice('指定下一点或 [圆弧]'),/结束空行/);
+  const live=onlineLearning(tmpdir()),path=join(tmpdir(),'map.py');
+  const error=`File "${path}", line 2\nImportError: cannot import name 'BadSymbol' from 'qgis.core' (/apps/qgis/core/__init__.py)\n[退出码 1]`;
+  assert.equal(classify('run_command','File "/session-workspaces/x.py"\n'+error),'接口');
+  live.edited('map.py','first\nold');live.edited('map.py','first\nnewLine',true);
+  assert.match(live.diagnose(`python "${path}"`,error,'x'),/只读检查模块.*newLine/s);
+  live.edited('map.py','first\nfixed',true);assert.ok(live.changedInput('x','python map.py'));
+  assert.equal(live.diagnose('python map.py',error.replace(path,join(tmpdir(),'other','map.py'))),'');
+});
+
+test('verified recovery after edit immediately feeds the next request without storing content',async t=>{
+  const {ctx,db}=fixture(t);
+  const calls=[['write_file',{path:'repair.cjs',content:'const a = ;'}],['run_command',{command:'node repair.cjs',outputs:['out.json']}],
+    ['edit_file',{path:'repair.cjs',oldString:'const a = ;',newString:`require('fs').writeFileSync('out.json','[7]')`}],['run_command',{command:'node repair.cjs',outputs:['out.json']}]];
+  const inputs=[];
+  t.mock.method(globalThis,'fetch',async(_,init)=>{
+    inputs.push(JSON.parse(init.body).messages.at(-1).content);
+    const next=calls.shift();return Response.json({choices:[{message:next?{tool_calls:[{function:{name:next[0],arguments:JSON.stringify(next[1])}}]}:{content:'已完成'}}]});
+  });
+  await runAgenticLoop({ctx,history:[],prompt:'生成 out.json',baseUrl:'https://example.invalid',model:'mock',apiKey:'',onToolStart(){},onToolEnd(){},onTextDelta(){},onThinkingDelta(){}});
+  assert.match(inputs[2],/本轮脚本定位/);
+  const row=db.get('SELECT outcome,tools FROM li_task_metrics');assert.equal(row.outcome,'完成');
+  const trace=JSON.parse(row.tools)._trace;
+  assert.equal(trace.steps[1].repairRound,4);assert.ok(trace.transfer.events.some(e=>e.action==='edit_file'&&e.verified));
+  const p=personalPolicy(ctx,'生成 different.json');p.planner.start();p.round();p.observe('run_command',true,'SyntaxError','',5,'x');
+  assert.match(p.planner.batch(true,false,false),/候选.*edit_file/);
+  assert.doesNotMatch(row.tools,/repair.cjs|out.json|writeFileSync/);
+});
+
+test('first failure recalls only matching own resources once, no shared or cross-user recall',t=>{
+  const {ctx,db}=fixture(t);
+  db.run('ALTER TABLE skills ADD COLUMN description TEXT');
+  db.run('CREATE TABLE memories(id,title,content,scope,owner_user_id,enabled,updated_at)');
+  db.run("INSERT INTO memories VALUES ('id1','QGIS ImportError','verified hint','user','u',1,1),('id2','QGIS ImportError','private other','user','other',1,1)");
+  const error="ImportError: cannot import name 'BadSymbol'";
+  const read=repairContext(ctx,'QGIS 绘图','');const hint=read(error);
+  assert.match(hint,/verified hint/);assert.doesNotMatch(hint,/private other/);assert.equal(read(error),'');
+  assert.equal(repairContext({...ctx,shared:true},'QGIS 绘图','')(error),'');
+  assert.equal(repairContext(ctx,'QGIS 绘图','[id1]')(error),'');
+});
+
+test('task memory separates pitfalls from verified repairs, scopes by goal, and retires regressions',t=>{
+  const {ctx,db}=fixture(t),q='QGIS 绘制地图保存为图片文件';
+  const trial=(ok)=>{
+    const p=personalPolicy(ctx,q);p.round();p.observe('run_command',true,"ImportError: cannot import name 'SecretName'",'',1,'key');
+    if(ok){p.round();p.observe('run_command',false,'ok','',1,'changed');p.resolveStep('key','run_command',true);}
+    p.adaptive.trace.delivery={total:1,verified:Number(ok),recovered:Number(ok)};p.finish(!ok,ok?'完成':'未确认');
+  };
+  trial(false);assert.match(personalPolicy(ctx,q).prompt,/易错点，尚无验证修复/);
+  trial(true);assert.match(personalPolicy(ctx,q).prompt,/已验证恢复 1 次/);
+  assert.doesNotMatch(personalPolicy(ctx,q.replace('QGIS','AutoCAD')).prompt,/相似任务记忆/);
+  assert.doesNotMatch(personalPolicy({...ctx,userId:'second'},q).prompt,/相似任务记忆/);
+  assert.doesNotMatch(JSON.stringify(db.all('SELECT * FROM li_task_memory')),/SecretName/);
+  trial(false);trial(false);assert.doesNotMatch(personalPolicy(ctx,q).prompt,/相似任务记忆/);
+  personalPolicy(ctx,'回退个人策略 制图');assert.equal(db.get('SELECT count(*) AS n FROM li_task_memory').n,0);
+});
 
 test('same-turn diagnosis follows script content across renames and unlocks corrected input',()=>{
   const live=onlineLearning('.');
@@ -82,6 +143,9 @@ test('real script failure, renamed retry and verified repair update skill feedba
   assert.match(observations[2],/本轮脚本定位/);assert.match(observations[4],/未再次执行/);
   const row=db.get('SELECT outcome,tools FROM li_task_metrics');assert.equal(row.outcome,'完成');
   assert.equal(JSON.parse(row.tools)._trace.online.avoided,1);
+  const trace=JSON.parse(row.tools)._trace;
+  assert.equal(trace.resources.modelCalls,observations.length);
+  assert.ok(trace.steps.some(s=>s.repairRound>s.round));
   assert.equal(db.get("SELECT recovered FROM li_skill_feedback WHERE tool='run_command'").recovered,1);
   assert.doesNotMatch(row.tools,/result.json|\.cjs|const x/);
 });
