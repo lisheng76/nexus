@@ -882,7 +882,8 @@ export class ChatService extends Service {
       if(liOwner&&r.user_id===liOwner&&r.agent_id===agentId&&r.role==='assistant'&&r.status==='done'&&!out.length){
         const files=blocks.flatMap(b=>b.type==='file'&&b.id?.startsWith('ws:')&&b.path&&/^[-\w.\u4e00-\u9fff]{1,96}$/.test(b.path)?[b.path]:[]);
         if(files.length&&files.length<=16){
-          const checked=new Set<string>(),sources=new Map<string,string>(),used=new Map<string,string>();
+          const checked=new Set<string>(),sources=new Map<string,string>(),used=new Map<string,string>(),digests:Record<string,string>={};
+          let raster:{path:string;output:string;labels:boolean;color:string;digest?:string}|undefined;
           for(const b of blocks){
             if(b.type!=='toolCall'||!isRecord(b.args))continue;
             const {path,content,outputs}=b.args;
@@ -892,11 +893,17 @@ export class ChatService extends Service {
             }
             if(b.name==='run_command'&&Array.isArray(outputs))for(const p of outputs){
               if(typeof p!=='string'||!files.includes(p))continue;
-              sources.delete(p);checked.delete(p);
-              if(b.isError===false&&b.output?.includes('[结构校验通过] '+p+' ')){
+              sources.delete(p);checked.delete(p);delete digests[p];
+              if(raster?.output===p)raster=undefined;
+              const checkedPair=b.isError===true&&outputs.length===2&&p.endsWith('.png')&&outputs.includes(p.slice(0,-4)+'.gpkg')&&b.output?.includes('[未做结构检查] '+p.slice(0,-4)+'.gpkg ')&&blocks.slice(blocks.indexOf(b)+1).some(v=>v.type==='toolCall'&&v.name==='verify_artifact'&&v.isError===false&&isRecord(v.args)&&v.args.path===p&&v.output?.startsWith('png '));
+              if((b.isError===false||checkedPair)&&b.output?.includes('[结构校验通过] '+p+' ')){
                 checked.add(p);
+                const hash=b.output.match(/\nPNG_SHA256 ([a-f0-9]{64})$/)?.[1];
+                if(hash&&outputs.length===1&&/^[a-z0-9_-]+\.png$/i.test(p))digests[p]=hash;
                 const cmd=b.args.command;
                 if(typeof cmd==='string'&&!/[;&|<>\n\r]/.test(cmd)){
+                  const dem=cmd.match(/gis_job\.py" ([-\w]+\.tiff?) ([-\w]+\.png)(?: (#[a-f0-9]{6}))?(?: [\d.]+)?( --labels)?$/i);
+                  if(dem&&dem[2]===p&&/^DEM range .* interval [\d.]+ contours [1-9]\d*/m.test(b.output))raster={path:dem[1],output:p,labels:!!dem[4],color:dem[3]||'#2266aa',digest:b.output.match(/\nRASTER_SHA256 ([a-f0-9]{64})\r?\nPNG_SHA256 /)?.[1]};
                   const tokens=cmd.split(/\s+/).map(t=>t.replace(/^"|"$/g,''));
                   for(const path of sources.keys()){
                     const script=/^sine_[a-f0-9]{16}\.m$/.test(path)&&p===path.slice(0,-2)+'.png'&&cmd.endsWith(` -batch "run('${path}')"`);
@@ -906,7 +913,7 @@ export class ChatService extends Service {
               }
             }
           }
-          turn.turnFiles={files,checked:[...checked],sources:[...sources].map(([path,digest])=>({path,digest,usedFor:used.get(path)}))};
+          turn.turnFiles={files,checked:[...checked],...(raster?{raster}:{}),...(Object.keys(digests).length?{digests}:{}),sources:[...sources].map(([path,digest])=>({path,digest,usedFor:used.get(path)}))};
         }
       }
       out.push(turn);

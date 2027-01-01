@@ -221,7 +221,7 @@ export class SkillsService extends Service {
       await this.requireUser(rc);
       const {createZipBuffer}=await import('../../files/src/index.js');
       const root=new URL('../../../skills/agent-self-improvement/',import.meta.url);
-      const files=['SKILL.md','scripts/review.mjs','scripts/review.d.mts','scripts/learn.mjs','examples/portable.json','examples/task.json'];
+      const files=['SKILL.md','scripts/review.mjs','scripts/review.d.mts','scripts/learn.mjs','scripts/live.mjs','scripts/live.d.mts','examples/portable.json','examples/task.json'];
       const archive=createZipBuffer(files.map(path=>({name:learningId+'/'+path,data:readFileSync(new URL(path,root))})));
       rc.res.writeHead(200,{'content-type':'application/zip','content-disposition':`attachment; filename="${learningId}.zip"`,'cache-control':'no-store','content-length':archive.length});
       rc.res.end(archive);

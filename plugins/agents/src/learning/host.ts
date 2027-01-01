@@ -152,6 +152,14 @@ export class LearningHost {
     return {...this.settings(owner,agent),...this.preferences(owner,agent),pending,budget:this.budget(owner,agent),usage:this.db.get('SELECT used,cost FROM learning_budget WHERE owner=? AND agent=? AND day=?',owner,agent,new Date().toISOString().slice(0,10)),jobs:jobs.map(j=>({id:j.id,manual:j.manual,at:j.at,...JSON.parse(j.payload),result:j.result&&JSON.parse(j.result)})),
       mcpNotes,rules:rules.map(r=>({topic:r.topic,...JSON.parse(r.state),canRestore:!!this.db.get('SELECT 1 FROM learning_versions WHERE owner=? AND agent=? AND topic=?',owner,agent,r.topic),hint:this.module?.guidance(r.topic,JSON.parse(r.state))}))};
   }
+  method(owner:string,agent:string,topic:Topic){
+    try{
+      if(this.settings(owner,agent).mode==='off'||!this.allowed(owner,agent))return;
+      const row=this.db.get<{state:string}>('SELECT state FROM learning_rules WHERE owner=? AND agent=? AND topic=?',owner,agent,topic);
+      const s=row&&JSON.parse(row.state);
+      if(s&&!s.custom&&!s.lesson&&['trial','active'].includes(s.phase))return s.method;
+    }catch{/* Optional recommendation. */}
+  }
   hints(owner:string,agent:string,query:string){
     try{
       const mod=this.module;

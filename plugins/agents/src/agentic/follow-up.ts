@@ -1,7 +1,7 @@
 import {forecastPlan} from './search-coverage.js';
 import {outputGoal} from './delivery.js';
 
-export type TurnFiles={files:string[];checked:string[];sources:{path:string;digest:string;usedFor?:string}[]};
+export type TurnFiles={files:string[];checked:string[];digests?:Record<string,string>;raster?:{path:string;output:string;labels:boolean;color:string;digest?:string};sources:{path:string;digest:string;usedFor?:string}[]};
 type Turn={role:string;content:string;turnFiles?:TurnFiles};
 const edit=/^(?:请|帮我|请帮我|再|继续|只|把|将|给|对此|对上|在上|在原|沿用|用上|上一个|上一|刚才|之前|这个|那个|它|原来|改|换|增加|添加|加上|调整|修改|放大|缩小|去掉|补充|重新|导出|另存|make it|change |update |add |remove )|.{1,14}(?:改成|改为|换成|添加|加上|调成)/i;
 const change=/改|换|增加|添加|加上|标注|调整|放大|缩小|去掉|补充|重新|导出|另存|继续|沿用|make it|change |update |add |remove /i;

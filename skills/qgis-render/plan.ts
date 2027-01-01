@@ -3,6 +3,20 @@ import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import type {followUp} from '../../plugins/agents/src/agentic/follow-up.js';
 import {shapePlan} from './shapes.js';
+import type {TurnFiles} from '../../plugins/agents/src/agentic/follow-up.js';
+
+import {intervalChange} from '../agent-self-improvement/scripts/review.mjs';
+export {intervalChange};
+export function contourEdit(workspace:string,q:string,prefix:string,files?:TurnFiles){
+  const interval=intervalChange(q),src=files?.raster;
+  if(process.platform!=='win32'||prefix!==installed||!interval||+interval<=0||!src||files?.checked.length!==1||files.checked[0]!==src.output||!/^[-\w]+\.tiff?$/i.test(src.path)||!/^#[\da-f]{6}$/i.test(src.color))return;
+  const file=join(workspace,src.path),st=lstatSync(file,{throwIfNoEntry:false});
+  if(!st?.isFile()||st.nlink!==1||st.size>64000000||src.digest&&createHash('sha256').update(readFileSync(file)).digest('hex')!==src.digest)return;
+  const path='render_'+randomUUID().slice(0,12)+'.png';
+  return {hint:'沿用上一轮的高程源文件与标注选项。',prepare:undefined,args:{command:`${installed} ${src.path} ${path} ${src.color} ${interval}${src.labels?' --labels':''}`,outputs:[path],timeoutSeconds:120,finalOutput:true},confirm(output:string){
+    return renderReceipt(`QGIS绘制${interval}米等高线${src.labels?'并标注高程':''}，保存为图片文件`,'QGIS',`${installed} ${src.path} ${path} ${src.color} ${interval}${src.labels?' --labels':''}`,[path],output);
+  }};
+}
 
 const installed=String.raw`"D:\Program Files\QGIS 4.4.0\bin\python-qgis.bat" "D:\lisheng\software\nexus\data\li-drivers\gis_job.py"`;
 

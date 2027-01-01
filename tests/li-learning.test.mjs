@@ -10,6 +10,66 @@ import {followUp} from '../plugins/agents/src/agentic/follow-up.ts';
 import {shapePlan} from '../skills/qgis-render/shapes.ts';
 import {observe,review,evolve} from '../skills/agent-self-improvement/scripts/review.mjs';
 import {learn,recall} from '../skills/agent-self-improvement/scripts/learn.mjs';
+import {liveReview} from '../skills/agent-self-improvement/scripts/live.mjs';
+
+test('verified method survives restart and rephrasing but cannot cross owners, agents or print contracts',async t=>{
+  const {db,add}=fixture(t),host=new LearningHost(db);await host.ready();
+  host.configure('u','li','manual',0,60);
+  const blocks=[{type:'toolCall',name:'run_command',args:{command:'private'},output:'PDF_PIXELS_OK '+'a'.repeat(64)},{type:'file',path:'private.pdf'}];
+  for(const id of ['unknown','verified']){
+    add(id);
+    db.run('UPDATE chat_messages SET content_json=? WHERE id=?',JSON.stringify([{type:'text',text:'把圆台保存为PDF文件'}]),id+'q');
+    db.run('UPDATE chat_messages SET content_json=? WHERE id=?',JSON.stringify(blocks),id);
+    if(id==='verified')db.run('INSERT INTO learning_verified VALUES(?)',id);
+    await host.manual('u','li',id,'inspect');await host.tick();
+    if(id==='unknown')assert.equal(host.method('u','li','imagePdf'),undefined);
+  }
+  const next=new LearningHost(db);await next.ready();
+  assert.equal(next.method('u','li','imagePdf'),'png-page-v1');
+  assert.match(next.hints('u','li','请将图片转成 PDF'),/回读像素/);
+  assert.doesNotMatch(next.hints('u','li','转PDF'),/private/);
+  assert.equal(next.method('v','li','imagePdf'),undefined);assert.equal(next.method('u','other','imagePdf'),undefined);
+  for(const q of ['保存成矢量PDF','请按1:100打印PDF','生成财务报告 PDF','把上图转成SVG'])assert.equal(next.hints('u','li',q),'');
+  next.configure('u','li','off',0,60);assert.equal(next.method('u','li','imagePdf'),undefined);
+});
+
+test('live skill reacts to renamed failing scripts, duplicate content and fresh proof',()=>{
+  const c=liveReview('导出PDF');
+  for(const path of ['a.py','b.py']){
+    c.observe('write_file',{path,content:'AutoCAD.Application'},'',false,1);
+    c.observe('run_command',{command:'python '+path},'ErrorStatus=76',true,1000);
+  }
+  assert.ok(c.before('run_command',{command:'python b.py'}).reason);
+  assert.ok(!c.before('run_command',{command:'python convert.py'}).reason);
+  c.checkpoint(true);assert.ok(!c.before('run_command',{command:'python b.py'}).reason);
+  c.artifact('b'.repeat(64));c.artifact('b'.repeat(64));assert.match(c.checkpoint(false).hint,/相同内容/);
+  assert.equal(liveReview('导出PDF').metrics().duplicates,0);
+});
+
+test('mobile tasks use distinct location attempts and bounded public evidence, exempt explicit research',()=>{
+  const c=liveReview('我的当前位置');
+  for(const p of ['gps','network']){
+    const args={command:`timeout 110 termux-location -p ${p}`};
+    assert.equal(c.before('run_command',args).limit,8);c.observe('run_command',args,'命令超时被终止',true,8000);
+    assert.equal(c.checkpoint(false).stop,p==='network');
+  }
+  const food=liveReview('阜新美食');
+  for(let i=0;i<2;i++)food.observe('web_search',{},'URL: https://example.org/'+i,false,1);
+  assert.match(food.checkpoint(false).hint,/同一网站/);
+  assert.ok(food.checkAnswer('当地特色美食有玛瑙宴。'));
+  assert.equal(food.checkAnswer('当地小吃有荞面。'),'');
+  const bus=liveReview('帽盔山公园怎么走？从振兴区坐几路公交');
+  assert.ok(bus.before('run_command',{command:'curl example.org'}).reason);
+  for(const q of ['多源研究公交线路','写一个公交线路脚本','我的美食笔记','离线查询特色菜'])assert.equal(liveReview(q).lookup,false);
+});
+
+test('different contour interval values share the method only after matching independent checks',()=>{
+  const task=(request,n)=>learn({task:{request,status:'done',verified:true,files:['plot.png'],tools:[{name:'shell',error:`DEM range 0 200 interval ${n} contours 28\nRASTER_SHA256 ${'e'.repeat(64)}`}]}});
+  const a=task('等高距能改小一点吗，比如10米',10),b=task('等高距改成5米重新生成',5);
+  assert.equal(a.state.method,'dem-interval-v1');assert.equal(a.pattern,b.pattern);
+  assert.equal(task('等高距改为5米',10).state.method,undefined);
+  assert.equal(recall({rules:[a],query:'等高距改为5米并删除源文件'}),'');
+});
 
 test('portable host accepts other agent events, produces four drafts and filters unrelated recall',()=>{
   const item=learn({task:{request:'Fix code',tools:[{name:'shell',failed:true}],status:'error',correction:'Run isolated tests first'}});

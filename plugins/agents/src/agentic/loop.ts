@@ -3,6 +3,9 @@ import {searchCoverage} from './search-coverage.js';
 import {repairContext} from './context-selection.js';
 import {factChecklist} from './fact-checklist.js';
 import {freshDestination,renderPlan,renderReceipt} from './render-plan.js';
+import {cadTask} from '../../../../skills/autocad-render/plan.js';
+import {intervalChange,contourEdit} from '../../../../skills/qgis-render/plan.js';
+import {liveReview} from '../../../../skills/agent-self-improvement/scripts/live.mjs';
 // Agentic loop for the built-in general-purpose LLM agent: streaming chat completions
 // with tool calls, in-process tool execution, history compression, image input with
 // graceful degradation, and recursive delegation (RLM-style sub-tasks).
@@ -236,6 +239,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     ? { ...result, stopReason: 'error', error: '执行超时' } : { ...result, stopReason: 'aborted', error: '已中止' };
   if (opts.signal?.aborted) return interrupted();
   const original=(opts.ctx.originalRequest ?? opts.prompt).trim();
+  let coach=liveReview(opts.images?.length||opts.ctx.shared||opts.ctx.childMode?'':original);
   const edit=follow?.kind==='edit'?follow:undefined;
   if(follow&&policy)policy.adaptive.trace.follow={kind:follow.kind,sources:edit?.files?.sources.length||0,checked:edit?.files?.checked.length||0,method:false};
   const request=follow?.query||(opts.ctx.shared||opts.ctx.childMode||edit?original:contextualLookup(original,opts.history));
@@ -411,12 +415,15 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   for (const m of history) messages.push({ role: m.role, content: m.content });
   if(edit&&messages.at(-1)?.role==='assistant')messages.at(-1)!.content+='\n[会话线索，仅供核对] '+JSON.stringify({原目标:edit.base,已请求的调整:edit.steps,上轮文件:edit.files?.files,上轮通过结构检查:edit.files?.checked,上轮写入的源文件:edit.files?.sources.map(s=>[s.path,s.usedFor])});
   messages.push({ role: "user", content: buildUserContent(useImages) });
-  const contourFollow=/^等高(?:线|距)(?:改成|改为|加上|添加|标注)/.test(request)&&opts.history.filter(m=>m.role==='user').slice(-3).some(m=>/qgis.{0,12}等高线/i.test(m.content));
+  const raster=opts.history.at(-1)?.role==='assistant'?opts.history.at(-1)?.turnFiles:undefined;
+  const contourFollow=!!(intervalChange(request)&&raster?.raster)||/^等高(?:线|距)(?:改成|改为|加上|添加|标注)/.test(request)&&opts.history.filter(m=>m.role==='user').slice(-3).some(m=>/qgis.{0,12}等高线/i.test(m.content));
   const skillRequest=edit?.method?edit.method+' '+request:contourFollow?'QGIS '+request:request;
-  const namedSkill=!quick && !readTarget && follow?.kind!=='transform' && requestedSkill(opts.ctx,skillRequest);
-  const driver=(namedSkill?skillDriver(opts.ctx,namedSkill,skillRequest):undefined)??(!quick&&!readTarget?runtimeRequest(edit?.method?edit.base:request):undefined);
+  const cad=!live?.pending&&!opts.images?.length&&!quick&&!readTarget?cadTask(opts.ctx,original,opts.history):undefined;
+  if(cad?.question){live?.close();opts.onTextDelta(cad.question);return {...result,text:cad.question};}
+  const namedSkill=cad?.id||(!quick && !readTarget && follow?.kind!=='transform' && requestedSkill(opts.ctx,skillRequest));
+  const driver=cad?.driver??(namedSkill?skillDriver(opts.ctx,namedSkill,skillRequest):undefined)??(!quick&&!readTarget?runtimeRequest(edit?.method?edit.base:request):undefined);
   if(edit?.method&&driver&&policy?.adaptive.trace.follow)policy.adaptive.trace.follow.method=true;
-  let render:ReturnType<typeof renderPlan>;
+  let render:ReturnType<typeof renderPlan>=cad?.reuse?cad.plan:undefined;
   const inheritedFormat=edit?.goal==='image'?'，保存为图片文件':edit?.goal&&/^(png|jpg|pdf|csv|json|shp)$/.test(edit.goal)?'，导出为'+edit.goal:'';
   let prepared=false;
   let evidencePlan=delivery(opts.ctx.workspace,request+inheritedFormat,driver),budget=reviewBudget();
@@ -434,7 +441,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     policy?.planner.prepared();
     if(!loaded.isError&&canRun&&!child&&!opts.images?.length&&driver&&!('executable' in driver)){
       const last=opts.history.at(-1);
-      render=renderPlan(opts.ctx.workspace,request,driver,contourFollow&&last?.role==='assistant'?last.content:'',edit);
+      render=cad?.plan??contourEdit(opts.ctx.workspace,request,driver.prefix,raster)??renderPlan(opts.ctx.workspace,request,driver,contourFollow&&last?.role==='assistant'?last.content:'',edit);
     }
     const skillHint=!loaded.isError && driver && !('executable' in driver) && evidencePlan.requiresDriver
       ? `\n保留技能入口的完整路径和参数前缀 ${JSON.stringify(driver.prefix)}。单独调用生成命令，outputs 使用文件名数组，仅登记最终产物。满足全部条件且只需文件时设 finalOutput=true。${policy?.methods.bindSkill(namedSkill,driver.prefix,outputGoal(request))||''}`:'';
@@ -541,6 +548,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     if (opts.signal?.aborted) return interrupted();
     if (live?.pending) {
       state.steered=true;
+      coach=liveReview('');
       nextSearchAt=0;retryQuery='';diagnostics.clear();
       faults.clear();online=onlineLearning(opts.ctx.workspace);scripts.clear();series.length=0;revised=false;citations.clear();
       review.clear();
@@ -611,10 +619,11 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     const readyForExcerpt=quick && satisfied && !!fallback && !steered && !supporting.length;
     const requestTimeout = AbortSignal.timeout(readyForExcerpt?25_000:300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
-    const planned=!steered&&!finishOnly&&!noSearch&&(retryQuery || (platform&&!simpleCalls)||((venue||pair)&&!searches) || (facts||coverage?.first)&&iteration===1 || quick && (!!coverage&&!searches || (place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
+    if(iteration===1&&!steered&&coach.advice)messages[0].content+='\n'+coach.advice;
+    const planned=!steered&&!finishOnly&&!noSearch&&(retryQuery || (platform&&!simpleCalls)||((venue||pair)&&!searches) || (facts||coverage?.first||publicLookup&&coach.direct)&&iteration===1 || quick && (!!coverage&&!searches || (place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
     const directRead=readTarget && !finishOnly;
-    const guarded=quick || !!weekend || !!coverage || ((factualLookup||simpleSearch)&&searchEvidence.length>0) || state.uncertain.size>0 || pendingItems().length>0 || series.length===1 || citations.pending;
+    const guarded=quick || !!weekend || !!coverage || coach.lookup || ((factualLookup||simpleSearch)&&searchEvidence.length>0) || state.uncertain.size>0 || pendingItems().length>0 || series.length===1 || citations.pending;
     const skillPlan=render&&'prepare' in render?render:undefined;
     const preparing=iteration===1&&skillPlan?.prepare;
     if(iteration===2&&prepared&&skillPlan?.prepare&&!steered){
@@ -817,6 +826,15 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
         if(policy)policy.adaptive.trace.partial=true;
         result.text=`尚未核实${coverageGap}。以下资料仅供参考。\n\n`+result.text;
       }
+      const concern=coach.checkAnswer(result.text,searchEvidence);
+      if(concern&&!steered&&!live?.pending){
+        if(!revised&&iteration<maxIterations){
+          revised=true;finishOnly=true;result.text='';messages[0].content+='\n'+concern;continue;
+        }
+        state.uncertain.set('evidence','来源核实');
+        result.text=result.text.split('\n').filter(line=>!coach.checkAnswer(line,searchEvidence,true)).join('\n').trim();
+        result.text+=(result.text?'\n\n':'')+(coach.dining?'部分菜品和供应门店缺少可靠依据，暂未确认。':coach.transit?'请告诉我出发地附近的公交站，方便确认乘车方向。':'部分信息缺少来源，已省略。');
+      }
       if (guarded) opts.onTextDelta(result.text);
     }
     result.thinking += outcome.thinking;
@@ -910,6 +928,14 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
       let unchecked=false,verifiedFormats:string[]=[],methodAccepted=true,checkedPaths:string[]=[];
       let executed = false;
       const builtin = builtins.find((t) => t.name === call.name);
+      if(!steered&&!invalid){
+        const rule=coach.before(call.name,args);
+        if(rule.limit&&(args.timeoutSeconds===undefined||typeof args.timeoutSeconds==='number'&&(!args.timeoutSeconds||args.timeoutSeconds>rule.limit)))args.timeoutSeconds=rule.limit;
+        if(rule.reason){
+          opts.onToolStart(callId,call.name,args);opts.onToolEnd(callId,call.name,rule.reason,true);
+          return {role:'tool',tool_call_id:callId,content:rule.reason};
+        }
+      }
       const binding = mcpBindings.find((b) => b.def.name === call.name);
       const schema=builtin?.inputSchema??binding?.def.inputSchema;
       let item:number|undefined;
@@ -917,7 +943,10 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
       const finalOutput=mayFinish && args.finalOutput===true && outcome.toolCalls.at(-1)===call;
       if(mayFinish)delete args.finalOutput;
       if(schema && canTrack(schema)){
-        if(Array.isArray(args.taskItems) && !checklist.length && args.taskItems.length<=24 && args.taskItems.every(s=>typeof s==='string' && s.trim() && s.length<=120))checklist.push(...args.taskItems);
+        if(Array.isArray(args.taskItems) && !checklist.length && args.taskItems.length<=24 && args.taskItems.every(s=>typeof s==='string' && s.trim() && s.length<=120)){
+          checklist.push(...args.taskItems);
+          while(checklist.length&&/^(?:交付汇总|总结答复|最终答复|回复用户)$/.test(checklist.at(-1)!.trim()))checklist.pop();
+        }
         if(typeof args.taskItem==='number' && Number.isSafeInteger(args.taskItem) && args.taskItem>0 && args.taskItem<=checklist.length)item=args.taskItem;
         delete args.taskItems;delete args.taskItem;
       }
@@ -1282,6 +1311,21 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
       }
       outputText = maybeOffload(opts.ctx, call.name.replace(/[^a-zA-Z0-9_]/g, "_"), outputText);
       if (outputText.length > 40000) outputText = outputText.slice(0, 40000) + "\n\n[结果已截断]";
+      if(!steered&&executed)coach.observe(call.name,args,outputText,isError,Date.now()-started);
+      if(!isError&&!partial&&!unchecked&&call.name==='run_command'&&checkedPaths.length===1&&/^[a-zA-Z0-9_-]+\.png$/.test(checkedPaths[0])){
+        try{
+          const path=resolve(opts.ctx.workspace,checkedPaths[0]),stat=lstatSync(path);
+          if(stat.isFile()&&stat.nlink===1&&stat.size<=16000000){
+            const digest=createHash('sha256').update(readFileSync(path)).digest('hex');
+            const input=String(args.command).match(/gis_job\.py" ([-\w]+\.tiff?) /i)?.[1];
+            if(input){
+              const source=resolve(opts.ctx.workspace,input),st=lstatSync(source);
+              if(st.isFile()&&st.nlink===1&&st.size<=64000000)outputText+='\nRASTER_SHA256 '+createHash('sha256').update(readFileSync(source)).digest('hex');
+            }
+            coach.artifact(digest);outputText+='\nPNG_SHA256 '+digest;
+          }
+        }catch{/* A missing digest prevents reuse. */}
+      }
       opts.onToolEnd(callId, call.name, outputText, isError);
       const remaining=pendingItems();
       return { role: "tool", tool_call_id: callId, content: (isError ? `[工具失败] ${outputText}` : outputText)+diagnosis+(remaining.length?'\n[待验收] '+remaining.join('；'):'') };
@@ -1337,6 +1381,9 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     }
     resources.toolBatchMs+=Date.now()-batchStart;
     const cycle=track(proofs,observations,Date.now()-modelStart,exempt||quick||!!readTarget);
+    const correction=coach.checkpoint(cycle.gained);
+    Object.assign(resources,{liveReview:coach.metrics(),methodReuse:!!cad?.reuse});
+    if(!steered&&!live?.pending&&correction.stop){finishOnly=true;if(!receipt&&(batchError||pendingItems().length))state.stalled=true;}
     if(cycle.gained){lastMilestone=iteration;cycles.gains++;progress=true;}
     if(cycle.repeated)cycles.repeated++;
     if(cycle.review||cycle.pivot)cycles.reviews++;
@@ -1344,7 +1391,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     if(policy)policy.adaptive.trace.online=online.metrics();
     if(!steered && !quick && !readTarget && !live?.pending){
       const hint=policy?.planner.batch(!!pendingItems().length,progress&&!cycle.repeated,cycle.gained) || (progress&&!cycle.repeated?policy?.adaptive.continuation():'');
-      messages[0].content=[...systemParts,hint?'[个人轨迹建议] '+hint:'',online.prompt()].filter(Boolean).join('\n\n');
+      messages[0].content=[...systemParts,hint?'[个人轨迹建议] '+hint:'',online.prompt(),correction.hint].filter(Boolean).join('\n\n');
     }
     const confirmSearch=()=>{
       state.uncertain.delete('web_search');
