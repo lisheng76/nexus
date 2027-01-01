@@ -8,9 +8,10 @@ export function requestKey(q){
   return q.trim()?createHash('sha256').update(q.trim().normalize('NFC')).digest('hex'):'';
 }
 export function compareRuns(rows){
-  const groups=new Map(),pairs=[],baseline=[],after=[],historical=[];
+  const groups=new Map(),pairs=[],baseline=[],after=[],historical=[],all=[];
   for(const r of rows){
     if(!Number.isSafeInteger(r.tools)||r.tools<0)continue;
+    all.push(r);
     if(r.used==null){historical.push(r);continue;}
     if(!r.key)continue;
     const g=groups.get(r.key)??{before:[],after:[]};groups.set(r.key,g);
@@ -29,7 +30,8 @@ export function compareRuns(rows){
   }
   const timed=pairs.filter(p=>p.every(r=>Number.isSafeInteger(r.ms)&&r.ms>=0));
   const side=i=>({...stats(pairs.map(p=>p[i])),ms:stats(timed.map(p=>p[i])).ms,timed:timed.length});
-  return {before:side(0),after:side(1),baseline:stats(baseline),used:stats(after),historical:stats(historical),
+  return {overall:stats(all),tasks:all.reverse().map(r=>({topic:r.topic,ms:r.ms,tools:r.tools,used:r.used,status:r.signal==='verified'?'verified':r.failed?'failed':'unknown'})),
+    before:side(0),after:side(1),baseline:stats(baseline),used:stats(after),historical:stats(historical),
     pairs:pairs.map(([a,b])=>({topic:b.topic,before:stats([a]),after:stats([b])}))};
 }
 export function intervalChange(q){

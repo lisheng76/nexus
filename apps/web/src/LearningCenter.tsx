@@ -6,7 +6,7 @@ type Agent={id:string;name:string;alias?:string;enabled:boolean};
 type Mode='manual'|'auto';
 type Stats={n:number;timed:number;ms:number|null;tools:number|null;passed:number;failed:number;unknown:number};
 type Pair={before:Stats;after:Stats};
-type Comparison=Pair&{baseline:Stats;used:Stats;historical:Stats;pairs:(Pair&{topic:string})[]};
+type Comparison=Pair&{overall?:Stats;tasks?:{topic:string;ms:number|null;tools:number;used:number|null;status:string}[];baseline:Stats;used:Stats;historical:Stats;pairs:(Pair&{topic:string})[]};
 type View={mode:Mode|'off';recent:number;threshold:number;minutes:number;pending:number;
   comparison?:Comparison;
   mcpNotes?:{name:string;note:string}[];
@@ -18,14 +18,26 @@ names.imagePdf='图片转 PDF';names.contourEdit='修改等高距';
 function Scorecard({data,recent}:{data:Comparison;recent:number}){
   const paired=data.before.n>0;
   const a=paired?data.before:data.baseline,b=paired?data.after:data.used;
-  const time=(s:Stats)=>s.ms==null?'—':s.ms<1000?`${Math.round(s.ms)} 毫秒`:`${(s.ms/1000).toFixed(2)} 秒`;
+  const time=(s:{ms:number|null})=>s.ms==null?'无计时':s.ms<1000?`${Math.round(s.ms)} 毫秒`:`${(s.ms/1000).toFixed(2)} 秒`;
+  const total=data.overall??data.historical;
   const calls=(s:Stats)=>s.tools==null?'—':`${+s.tools.toFixed(2)} 次`;
   const done=(s:Stats)=>s.n?`${s.passed}/${s.n} 已验收`:'—';
   const delta=(x:number|null,y:number|null)=>!paired||x==null||y==null||!x?'':`（${y>x?'+':''}${((y/x-1)*100).toFixed(1)}%）`;
   return <section className="stack" aria-label="手动复盘考核">
+    <strong>复盘实测 · {total.n} 项任务</strong>
+    {total.n>0?<>
+      <table aria-label="复盘实测" style={{width:'100%',textAlign:'left',lineHeight:1.9,fontVariantNumeric:'tabular-nums'}}><tbody>
+        <tr><th>平均完成时间</th><td>{time(total)}{total.timed<total.n&&`（${total.timed} 项有计时）`}</td></tr>
+        <tr><th>平均工具调用</th><td>{calls(total)}（共 {Math.round((total.tools??0)*total.n)} 次）</td></tr>
+        <tr><th>任务完成度</th><td>{total.unknown===total.n?'全部待验收':done(total)}</td></tr>
+        <tr><th>失败 / 待验收</th><td>{total.failed} / {total.unknown}</td></tr>
+      </tbody></table>
+      {!!data.tasks?.length&&<details><summary>逐项实测（最近优先）</summary>{data.tasks.map((t,i)=><p key={i}>{i+1}. {names[t.topic]||t.topic} · {time(t)} · {t.tools} 次 · {t.status==='verified'?'已验收':t.status==='failed'?'失败':'待验收'} · {t.used==null?'经验使用情况未知':t.used?'已提供经验':'未提供经验'}</p>)}</details>}
+    </>:<small>所选会话暂无已复盘任务。可扩大最近会话数后再复盘。</small>}
     <strong>学习前后对比 · {paired?`${a.n} 对相同请求`:'待配对'}</strong>
-    <small className="muted">最近 {recent} 个私有会话，最多保留 200 项复盘。{paired?'按请求原文一对一匹配，文件和运行环境可能不同。':'下方为各组记录。再次执行相同请求并复盘后可配对。'}</small>
-    <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left',lineHeight:1.9,fontVariantNumeric:'tabular-nums'}}>
+    <small className="muted">最近 {recent} 个私有会话，最多保留 200 项复盘。{paired?'按请求原文一对一匹配，文件和运行环境可能不同。':'同一请求先有未提供经验的记录，之后有提供经验的记录，才计算变化。'}</small>
+    {!paired&&<small>未提供经验 {a.n} 项 · 已提供经验 {b.n} 项 · 使用情况未知 {data.historical.n} 项</small>}
+    {paired&&<><div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left',lineHeight:1.9,fontVariantNumeric:'tabular-nums'}}>
       <thead><tr><th>考核指标</th><th>学习前 · {a.n} 项</th><th>学习后 · {b.n} 项</th></tr></thead>
       <tbody><tr><th>平均完成时间</th><td>{time(a)}</td><td>{time(b)}{delta(a.ms,b.ms)}</td></tr>
       <tr><th>平均工具调用</th><td>{calls(a)}</td><td>{calls(b)}{delta(a.tools,b.tools)}</td></tr>
@@ -33,7 +45,7 @@ function Scorecard({data,recent}:{data:Comparison;recent:number}){
       <tr><th>失败 / 待验收</th><td>{a.failed} / {a.unknown}</td><td>{b.failed} / {b.unknown}</td></tr></tbody>
     </table></div>
     <small className="muted">学习后指实际提供了个人经验或复用了方法。耗时含失败任务，计时样本 {a.timed} / {b.timed}。缺少验收不判为失败。复盘不会重跑命令。</small>
-    {!!data.historical.n&&<small>历史记录未标明经验使用情况，单列 {data.historical.n} 项 · {time(data.historical)} · {calls(data.historical)} · {done(data.historical)}，待验收 {data.historical.unknown} 项</small>}
+    </>}
     {paired&&<details><summary>逐项对比</summary>{data.pairs.map((p,i)=><p key={i}>{i+1}. {names[p.topic]||p.topic} · {time(p.before)} → {time(p.after)} · {calls(p.before)} → {calls(p.after)} · {[p.before,p.after].map(s=>s.passed?'已验收':s.failed?'失败':'待验收').join(' → ')}</p>)}</details>}
   </section>;
 }

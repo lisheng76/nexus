@@ -159,7 +159,8 @@ export class LearningHost {
       LEFT JOIN learning_exposure x ON x.id=m.id WHERE j.owner=? AND j.agent=? AND m.user_id=j.owner AND m.agent_id=j.agent AND m.active=1 AND j.result IS NOT NULL ORDER BY m.rowid`,owner,owner,agent,this.preferences(owner,agent).recent,owner,agent);
     return this.module.compareRuns(rows.map(row=>{
       const e=JSON.parse(row.payload),result=JSON.parse(row.result);
-      return {key:e.requestKey,topic:e.topic,ms:e.timed?e.ms:null,tools:e.tools,used:row.used,signal:result.signal,failed:e.outcome==='failed'};
+      // Legacy payloads recorded elapsed milliseconds but used zero for missing end events.
+      return {key:e.requestKey,topic:e.topic,ms:e.timed===true||(e.timed==null&&e.ms>0)?e.ms:null,tools:e.tools,used:row.used,signal:result.signal,failed:e.outcome==='failed'};
     }));
   }
   snapshot(owner:string,agent:string){

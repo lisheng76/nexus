@@ -6,7 +6,7 @@ export const defaultThreshold:number;
 export function requestKey(q:string):string;
 export type Sample={key:string;topic:string;used:number|null;ms:number|null;tools:number;signal:string;failed:boolean};
 type Stats={n:number;ms:number|null;timed:number;tools:number|null;passed:number;failed:number;unknown:number};
-export function compareRuns(rows:Sample[]):{before:Stats;after:Stats;baseline:Stats;used:Stats;historical:Stats;pairs:{topic:string;before:Stats;after:Stats}[]};
+export function compareRuns(rows:Sample[]):{overall:Stats;tasks:(Pick<Sample,'topic'|'ms'|'tools'|'used'>&{status:string})[];before:Stats;after:Stats;baseline:Stats;used:Stats;historical:Stats;pairs:{topic:string;before:Stats;after:Stats}[]};
 export function pattern(question:string,e:Evidence):string;
 export function improvements(e:Evidence,occurrences:number,threshold:number):{kind:'skill'|'memory';title:string;content:string}[];
 export function mcpAdvice(failures:number,verified:boolean):string;

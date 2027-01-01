@@ -33,10 +33,19 @@ test('manual review compares private matched requests, preserving missing times 
   host.update('u','li','manual',5,3,true);
   for(let i=0;i<8;i++)await host.tick();
   const c=host.snapshot('u','li').comparison;
+  assert.equal(c.overall.n,3);assert.equal(c.overall.ms,3000);assert.equal(c.overall.timed,2);
+  db.run("UPDATE learning_jobs SET payload=json_set(json_remove(payload,'$.timed','$.requestKey'),'$.ms',1234) WHERE id='legacy'");
+  assert.equal(host.snapshot('u','li').comparison.historical.ms,1234);
   assert.equal(c.before.ms,5000);assert.equal(c.after.ms,1000);assert.equal(c.before.unknown,1);assert.equal(c.after.passed,1);assert.equal(c.after.tools,2);assert.equal(c.historical.ms,null);assert.equal(c.historical.n,1);
   assert.equal(host.snapshot('u','other').comparison.before.n,0);
   db.run("UPDATE chat_sessions SET share_token='public'");assert.equal(host.snapshot('u','li').comparison.before.n,0);
   assert.equal(compareRuns([{key:requestKey('10米'),used:0,tools:0},{key:requestKey('5米'),used:1,tools:1}]).before.n,0);
+});
+test('seven historical mobile tasks remain visible without exposure or verified delivery',()=>{
+  const rows=[4022,396044,3082,2121,3201,49060,45143].map((ms,i)=>({topic:'other',ms,tools:[1,11,1,1,1,9,11][i],used:null,signal:'unknown'}));
+  const c=compareRuns(rows);
+  assert.equal(c.overall.ms.toFixed(2),'71810.43');assert.equal(c.overall.tools,5);assert.equal(c.overall.unknown,7);
+  assert.equal(c.tasks.length,7);assert.equal(c.tasks[0].ms,45143);assert.equal(c.pairs.length,0);
 });
 
 test('verified method survives restart and rephrasing but cannot cross owners, agents or print contracts',async t=>{
