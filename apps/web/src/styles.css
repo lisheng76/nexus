@@ -117,6 +117,14 @@ button.skill-link:hover { text-decoration: underline; }
 .providers-table .provider-models, .providers-table .provider-meta { font-size: 0.72rem; white-space: nowrap; }
 .providers-table .provider-actions { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .providers-table .provider-actions button.small-btn { padding: 3px 6px; font-size: 0.72rem; line-height: 1.2; }
+.users-table th, .users-table td { padding: 5px 4px; vertical-align: middle; }
+.users-table th { font-size: 0.72rem; }
+.users-table td { font-size: 0.78rem; min-width: 0; overflow-wrap: anywhere; }
+.users-table select { max-width: 100%; padding: 3px 4px; font-size: 0.75rem; }
+.users-table td[data-label="Agent 授权"] { max-width: 160px; }
+.users-table td[data-label="Agent 授权"] .tag { display: inline-block; max-width: 100%; margin: 1px 2px 1px 0; overflow-wrap: anywhere; }
+.users-table td.actions { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 4px; white-space: nowrap; }
+.users-table td.actions button.small-btn { padding: 3px 6px; font-size: 0.72rem; line-height: 1.2; }
 .providers-table .provider-row-status { margin-top: 2px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.68rem; line-height: 1.25; }
 
 /* App shell */
@@ -549,6 +557,23 @@ button.skill-link:hover { text-decoration: underline; }
   .agents-table select, .agents-table input:not([type="checkbox"]) { font-size: 14px; padding: 3px 6px; }
   .agents-table code.ellipsis { display: block; max-width: 100%; white-space: normal; word-break: break-all; }
   .agents-table input[type="checkbox"] { width: 18px; height: 18px; }
+  /* User management table: one compact card row per user, all fields visible without horizontal scrolling */
+  .table.users-table { display: block; overflow: visible; white-space: normal; font-size: 0.78rem; width: 100%; }
+  .users-table thead { display: none; }
+  .users-table tbody { display: flex; flex-direction: column; gap: 6px; }
+  .users-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3px 8px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+  .users-table td { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .users-table td::before { content: attr(data-label); font-size: 0.62rem; line-height: 1.2; color: var(--muted); font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+  .users-table td[data-label="角色"], .users-table td[data-label="状态"], .users-table td[data-label="运行命令"] { flex-direction: row; align-items: center; gap: 5px; }
+  .users-table td[data-label="Agent 授权"] { grid-column: 1 / -1; flex-direction: row; align-items: flex-start; gap: 6px; max-width: none; }
+  .users-table td[data-label="Agent 授权"] .tag { margin: 0 3px 2px 0; }
+  .users-table td.actions { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 5px; grid-column: 1 / -1; }
+  .users-table td.actions::before { content: none; }
+  .users-table td.actions button.small-btn { padding: 4px 7px; font-size: 0.74rem; line-height: 1.2; }
+  .users-table td[data-label=""] { grid-column: 1 / -1; }
+  .users-table td[data-label=""]::before { content: none; }
+  .users-table select, .users-table input:not([type="checkbox"]) { font-size: 14px; padding: 3px 6px; }
+  .users-table input[type="checkbox"] { width: 18px; height: 18px; }
   .ellipsis { max-width: 150px; }
   .checkbox-list { max-height: 45dvh; }
   .modal-backdrop { padding: 10px; }

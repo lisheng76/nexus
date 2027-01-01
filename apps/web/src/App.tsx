@@ -468,25 +468,25 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
       )}
       <section className="card">
         <h3>用户列表</h3>
-        <table className="table">
+        <table className="table users-table">
           <thead><tr><th>设备名称</th><th>用户名</th><th>显示名称</th><th>角色</th><th>状态</th><th>运行命令</th><th>Agent 授权</th><th>操作</th></tr></thead>
           <tbody>
             {users.map((u) => (
               <tr key={`${u.deviceId || "local"}:${u.id}`}>
-                <td>{u.deviceName || "本机"}{u.remote ? <span className="tag">远程</span> : null}</td>
-                <td>{u.username}{!u.remote && u.id === currentUser.id && <span className="tag">我</span>}</td>
-                <td>{u.displayName}</td>
-                <td>
+                <td data-label="设备">{u.deviceName || "本机"}{u.remote ? <span className="tag">远程</span> : null}</td>
+                <td data-label="用户名">{u.username}{!u.remote && u.id === currentUser.id && <span className="tag">我</span>}</td>
+                <td data-label="显示名称">{u.displayName}</td>
+                <td data-label="角色">
                   <select value={u.role} onChange={(e) => void patchUser(u, { role: e.target.value })} disabled={!canManageUsers || (!u.remote && u.id === currentUser.id)}>
                     <option value="user">user</option><option value="admin">admin</option><option value="superadmin">superadmin</option>
                   </select>
                 </td>
-                <td>
+                <td data-label="状态">
                   <select value={u.status} onChange={(e) => void patchUser(u, { status: e.target.value })} disabled={!canManageUsers || (!u.remote && u.id === currentUser.id)}>
                     <option value="active">启用</option><option value="disabled">禁用</option>
                   </select>
                 </td>
-                <td>
+                <td data-label="运行命令">
                   <input
                     type="checkbox"
                     aria-label={`${u.username} 允许运行命令`}
@@ -496,15 +496,15 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
                     onChange={(e) => void patchUser(u, { canRunCommands: e.target.checked })}
                   />
                 </td>
-                <td>{(u.agentIds || []).length ? (u.agentIds || []).map((id) => <span className="tag" key={id}>{id}</span>) : <span className="muted">无</span>}</td>
-                <td className="actions">
+                <td data-label="Agent 授权">{(u.agentIds || []).length ? (u.agentIds || []).map((id) => <span className="tag" key={id}>{id}</span>) : <span className="muted">无</span>}</td>
+                <td className="actions" data-label="操作">
                   {(canManageUsers || (u.role === "user" && !u.remote)) && <button className="small-btn" type="button" onClick={() => { setResetting(u); setResetPwd(""); setErr(""); setMsg(""); }}>重置密码</button>}
                   {(canManageUsers || u.role === "user") && <button className="small-btn" type="button" onClick={() => void openGrants(u)} disabled={grantBusy}>授权</button>}
                   {canManageUsers && <button className="danger small-btn" type="button" onClick={() => void deleteUser(u)} disabled={!u.remote && u.id === currentUser.id}>删除</button>}
                 </td>
               </tr>
             ))}
-            {!users.length && <tr><td colSpan={8} className="muted">暂无用户</td></tr>}
+            {!users.length && <tr><td colSpan={8} className="muted" data-label="">暂无用户</td></tr>}
           </tbody>
         </table>
       </section>
