@@ -1,11 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {maintenancePass} from './skill-maintenance.js';
-import {webSearch,resolveSearchConfig,searchCount} from './web-search.js';
-import type {AgenticContext} from './builtin-tools.js';
+import type {SqliteDatabase} from '@nexus/plugin-storage-sqlite';
 import type {Evidence,Rule,Topic} from '../../../../skills/agent-self-improvement/scripts/review.mjs';
-type DB=NonNullable<AgenticContext['db']>;
+export type LearningStore=Pick<SqliteDatabase,'dataDir'|'all'|'get'|'run'|'transaction'>;
+type DB=LearningStore;
+type Services={maintain?:(owner:string,now:number)=>()=>boolean;search?:(owner:string,term:string)=>Promise<string>};
 type Job={id:string;owner:string;agent:string;payload:string;attempts:number;manual:number};
 type Settings={mode:'off'|'manual'|'auto';start:number;minutes:number;next:number;cursor:number};
 export type Budget={model:string;daily:number;online:boolean;maxCost:number;unitCost:number};
@@ -16,11 +16,11 @@ const load=()=>import('../../../../skills/agent-self-improvement/scripts/review.
 export class LearningHost {
   private module?:Awaited<ReturnType<typeof load>>;
   private active=0;
-  private maintenance=new Map<string,()=>boolean>();
+  private maintenance=new Map<string,{agent:string;step:()=>boolean}>();
   private busy=false;
   private db:DB;
   private controller?:AbortController;
-  constructor(db:DB,private resolve?:Resolve,private allowed:(owner:string,agent:string)=>boolean=()=>true){
+  constructor(db:DB,private resolve?:Resolve,private allowed:(owner:string,agent:string)=>boolean=()=>true,private services:Services={}){
     this.db=db;
     db.run(`CREATE TABLE IF NOT EXISTS learning_settings(owner TEXT,agent TEXT,mode TEXT,start INTEGER,minutes INTEGER,next INTEGER,cursor INTEGER,PRIMARY KEY(owner,agent))`);
     db.run(`CREATE TABLE IF NOT EXISTS learning_jobs(id TEXT PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE,owner TEXT,agent TEXT,at INTEGER,manual INTEGER,payload TEXT,attempts INTEGER DEFAULT 0,result TEXT)`);
@@ -66,6 +66,19 @@ export class LearningHost {
     this.db.run('UPDATE learning_wait SET due=0 WHERE id IN (SELECT id FROM learning_jobs WHERE owner=? AND agent=?)',owner,agent);
   }
   stop(){this.controller?.abort();}
+  async editRule(owner:string,agent:string,topic:string,version:unknown,text:string){
+    this.module??=await load();
+    if(!Object.hasOwn(this.module.advice,topic)||!text.trim()||text.length>600||/Bearer |api[_-]?key|password|token|密钥|密码|[a-z0-9_-]{32,}/i.test(text))return false;
+    const row=this.db.get<{state:string}>('SELECT state FROM learning_rules WHERE owner=? AND agent=? AND topic=?',owner,agent,topic);
+    if(!row)return false;
+    const state=JSON.parse(row.state);
+    if(state.version!==version)return false;
+    this.db.transaction!(()=>{
+      this.db.run('INSERT INTO learning_versions VALUES(?,?,?,?,?)',owner,agent,topic,row.state,Date.now());
+      this.db.run('DELETE FROM learning_versions WHERE rowid IN (SELECT rowid FROM learning_versions WHERE owner=? AND agent=? AND topic=? ORDER BY rowid DESC LIMIT -1 OFFSET 5)',owner,agent,topic);
+      this.db.run('UPDATE learning_rules SET state=? WHERE owner=? AND agent=? AND topic=?',JSON.stringify({...state,custom:text.trim(),phase:'trial',wins:0,misses:0,version:state.version+1}),owner,agent,topic);
+    });return true;
+  }
   remove(owner:string,agent:string,topic:string){
     this.controller?.abort();
     this.db.transaction!(()=>{
@@ -98,8 +111,9 @@ export class LearningHost {
     }
     return true;
   }
+  async ready(){this.module??=await load();}
   snapshot(owner:string,agent:string){
-    const jobs=this.db.all<Job&{result:string;at:number}>('SELECT * FROM learning_jobs WHERE owner=? AND agent=? ORDER BY at DESC,rowid DESC LIMIT 30',owner,agent);
+    const jobs=this.db.all<Job&{result:string;at:number}>('SELECT * FROM learning_jobs WHERE owner=? AND agent=? ORDER BY at DESC,rowid DESC LIMIT 50',owner,agent);
     const rules=this.db.all<{topic:Topic;state:string}>('SELECT topic,state FROM learning_rules WHERE owner=? AND agent=?',owner,agent);
     return {...this.settings(owner,agent),budget:this.budget(owner,agent),usage:this.db.get('SELECT used,cost FROM learning_budget WHERE owner=? AND agent=? AND day=?',owner,agent,new Date().toISOString().slice(0,10)),jobs:jobs.map(j=>({id:j.id,manual:j.manual,at:j.at,...JSON.parse(j.payload),result:j.result&&JSON.parse(j.result)})),
       rules:rules.map(r=>({topic:r.topic,...JSON.parse(r.state),canRestore:!!this.db.get('SELECT 1 FROM learning_versions WHERE owner=? AND agent=? AND topic=?',owner,agent,r.topic),hint:this.module?.guidance(r.topic,JSON.parse(r.state))}))};
@@ -121,6 +135,17 @@ export class LearningHost {
       closed=true;this.active--;
     }};
   }
+  async manualBatch(owner:string,agent:string,ids:unknown[]){
+    if(!ids.length||ids.length>20||ids.some(id=>typeof id!=='string'||!id||id.length>160))return false;
+    this.module??=await load();
+    if(this.settings(owner,agent).mode==='off'||!this.allowed(owner,agent))return false;
+    const invalid=new Error('Unavailable task');
+    try{
+      this.db.transaction!(()=>{
+        for(const id of new Set(ids as string[]))if(!this.enqueue(owner,agent,id,true))throw invalid;
+      });return true;
+    }catch(e){if(e===invalid)return false;throw e;}
+  }
   async manual(owner:string,agent:string,id:string,feedback:string,lesson=''){
     this.module??=await load();
     if(this.settings(owner,agent).mode==='off'||!['inspect','pass','fail'].includes(feedback)||!this.allowed(owner,agent))return false;
@@ -133,14 +158,16 @@ export class LearningHost {
       (SELECT u.content_json FROM chat_messages u WHERE u.session_id=m.session_id AND u.user_id=m.user_id AND u.role='user' AND u.active=1 AND u.rowid<m.rowid ORDER BY u.rowid DESC LIMIT 1) question,
       (SELECT round((julianday(e.created_at)-julianday(m.created_at))*86400000) FROM chat_events e WHERE e.session_id=m.session_id AND e.run_id=m.run_id AND e.type='run_end' LIMIT 1) ms
       FROM chat_messages m JOIN chat_sessions s ON s.id=m.session_id WHERE m.id=? AND m.user_id=? AND s.user_id=? AND coalesce(s.share_token,'')='' AND m.agent_id=? AND m.role='assistant' AND m.active=1 AND m.status IN ('done','error') AND length(m.content_json)<4000000`,id,owner,owner,agent);
-    if(!row?.question)return false;
+    if(!row?.question||feedback==='pass'&&row.status!=='done')return false;
     const q=JSON.parse(row.question).filter((x:any)=>x.type==='text').map((x:any)=>x.text).join(' ');
     const validated=feedback==='inspect'&&!!db.get('SELECT 1 FROM learning_verified WHERE id=?',id);
     const e=this.module!.observe(q,JSON.parse(row.content_json),row.status,Math.max(0,row.ms||0),validated?'pass':feedback);
     const payload=JSON.stringify({...e,lesson:lesson||undefined});
     if(manual&&(feedback!=='inspect'||lesson)){
-      const old=db.get<{payload:string}>('SELECT payload FROM learning_jobs WHERE id=? AND owner=? AND agent=?',id,owner,agent);
+      const old=db.get<{payload:string;result:string|null}>('SELECT payload,result FROM learning_jobs WHERE id=? AND owner=? AND agent=?',id,owner,agent);
       if(old&&old.payload!==payload){
+        const previous=JSON.parse(old.payload);
+        if(old.result&&!lesson&&((previous.verified&&feedback==='pass')||(previous.feedback==='fail'&&feedback==='fail')))return true;
         this.controller?.abort();
         db.run('UPDATE learning_jobs SET manual=1,payload=?,at=?,result=NULL,attempts=0 WHERE id=?',payload,Date.now(),id);
         return true;
@@ -154,8 +181,8 @@ export class LearningHost {
     const s=db.get<Settings&{owner:string;agent:string}>(`SELECT * FROM learning_settings WHERE mode='auto' AND next<=? ORDER BY next LIMIT 1`,now);
     if(!s)return;
     const {owner,agent}=s,period=s.minutes*60000;
-    if(agent==='li'&&this.allowed(owner,agent)&&!this.maintenance.has(owner)){
-      try{this.maintenance.set(owner,maintenancePass(db,now,owner));}catch{console.warn('Personal library maintenance unavailable');}
+    if(this.services.maintain&&this.allowed(owner,agent)&&!this.maintenance.has(owner)){
+      try{this.maintenance.set(owner,{agent,step:this.services.maintain(owner,now)});}catch{console.warn('Personal library maintenance unavailable');}
     }
     const rows=this.allowed(owner,agent)?db.all<{id:string;n:number}>(`SELECT rowid n,id FROM chat_messages WHERE rowid>? AND user_id=? AND agent_id=? AND active=1 AND role='assistant' AND status IN ('done','error') ORDER BY rowid LIMIT 16`,s.cursor,owner,agent):[];
     db.transaction!(()=>{
@@ -184,9 +211,8 @@ export class LearningHost {
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]);
     try{
       let references='';
-      if(b.online&&e.outcome!=='ok'){
-        const term={geometry:'circle validation',labels:'map label extent validation',runtime:'python import isolation',outputs:'output validation',edit:'incremental editing context',artifact:'artifact validation',search:'source verification',other:'tool error recovery'}[e.topic];
-        references=(await webSearch('site:github.com agent skills '+term,searchCount({db:this.db,userId:owner}),owner,false,'',undefined,resolveSearchConfig(this.db,owner))).slice(0,1800);
+      if(b.online&&e.outcome!=='ok'&&this.services.search){
+        references=(await this.services.search(owner,this.module!.researchTerm(e.topic))).slice(0,1800);
       }
       if(signal.aborted||this.active)return {wait:true};
       const url=llm.baseUrl.replace(/\/+$/,'').replace(/\/chat\/completions$/,'')+'/chat/completions';
@@ -213,9 +239,9 @@ export class LearningHost {
       const job=db.get<Job&{result:string|null}>(`SELECT j.* FROM learning_jobs j LEFT JOIN learning_settings s ON s.owner=j.owner AND s.agent=j.agent LEFT JOIN learning_wait w ON j.id=w.id
         WHERE (j.result IS NULL OR w.due<=?) AND (s.mode='auto' OR (j.manual=1 AND coalesce(s.mode,'manual')='manual')) ORDER BY (j.result IS NULL) DESC,j.manual DESC,j.at,j.rowid LIMIT 1`,now);
       if(!job){
-        for(const [owner,step] of this.maintenance){
+        for(const [owner,{agent,step}] of this.maintenance){
           this.maintenance.delete(owner);
-          if(this.settings(owner,'li').mode==='auto'&&this.allowed(owner,'li')&&step())this.maintenance.set(owner,step);
+          if(this.settings(owner,agent).mode==='auto'&&this.allowed(owner,agent)&&step())this.maintenance.set(owner,{agent,step});
           break;
         }
         return;

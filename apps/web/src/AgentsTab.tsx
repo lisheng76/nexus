@@ -496,7 +496,7 @@ export default function AgentsTab({ users, onChanged, isAdmin, isSuperadmin = is
                       {canDelete && <button className="danger small-btn" onClick={() => void remove(a)} type="button">删除</button>}
                     </td>
                   </tr>
-                  {reviewId===a.id&&<tr className="agent-settings-row"><td colSpan={9}><LearningCenter key={a.id} id={a.id} providers={providers}/></td></tr>}
+                  {reviewId===a.id&&<tr className="agent-settings-row"><td colSpan={9}><LearningCenter key={a.id} id={a.id} providers={providers} onPublish={load}/></td></tr>}
                   {isOpen && !isAdmin && (
                     <tr className="agent-settings-row">
                       <td colSpan={9}>

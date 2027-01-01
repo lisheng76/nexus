@@ -45,6 +45,26 @@ export function renderPlan(workspace:string,request:string,driver?:{name:string;
   const m=request.trim().match(/^(?:请|帮我)?(?:用|使用)?\s*QGIS\s*(?:绘制|生成|画出)(?:(\d{1,3}(?:\.\d+)?)米(?:间距)?)?等高线(?:图)?(并标注高程)?[，, ]*(?:保存为图片文件|导出为PNG)?[。！!]?$/i);
   if(!gis||process.platform!=='win32'||driver.prefix!==installed)return {hint};
   const path=stem+'.png';
+  if(edit?.kind==='edit'&&edit.method?.toLowerCase()==='qgis'&&!edit.steps.length&&edit.files&&
+    /^qgis\s*绘制(?:多段线|折线)[，, ]*保存为图片文件[。！!]?$/i.test(edit.base)&&
+    /^(?:请)?(?:把|将|给|为)?(?:多段线|折线)(?:的)?(?:各个|每个|所有)?(?:坐标点|折点坐标|顶点坐标|坐标)标注(?:在图上|出来)?[。！!]?$/.test(request.trim())){
+    const {checked,sources}=edit.files,src=sources[0];
+    if(sources.length===1&&checked.length===1&&src.usedFor===checked[0]&&/\.png$/i.test(checked[0])&&/^[\w][\w-]*\.geojson$/i.test(src.path)&&input.includes(src.path)){
+      try{
+        const file=join(workspace,src.path),st=lstatSync(file);
+        if(!st.isFile()||st.nlink!==1||st.size>128000)return {hint};
+        const raw=readFileSync(file),digest=createHash('sha256').update(raw).digest('hex');
+        if(digest!==src.digest)return {hint};
+        const data=JSON.parse(raw.toString()),lines=data.features;
+        if(data.type!=='FeatureCollection'||data.crs||!Array.isArray(lines)||!lines.every(f=>f.geometry.type==='LineString'))return {hint};
+        const pts=lines.flatMap(f=>f.geometry.coordinates);
+        if(pts.length<2||pts.length>16||!pts.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)&&Math.abs(p[0])<=180&&Math.abs(p[1])<=90))return {hint};
+        // This plan has an existing verified source, so skip the preparation write.
+        return {hint,prepare:undefined,args:{command:`${installed} ${src.path} ${path} --check-shapes ${digest}`,outputs:[path],timeoutSeconds:120,finalOutput:true},
+          confirm(output:string){return output.split(/\r?\n/).includes(`verified vertices ${digest} ${pts.length}`)?`![折点坐标](${path})\n\nQGIS 已沿用 \`${src.path}\`，核对 ${pts.length} 个折点和坐标标注，按经度、纬度显示（保留六位小数）。`:'';}};
+      }catch{return {hint};}
+    }
+  }
   const shape=shapePlan(workspace,request,edit,stem,installed);
   if(shape)return {hint,...shape};
   const color=recolor(request);

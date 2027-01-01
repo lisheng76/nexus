@@ -84,6 +84,7 @@ export function SkillsTab({ role }: { role: string }) {
           <button className="primary small-btn" type="button" aria-expanded={learningOpen} onClick={()=>setLearningOpen(!learningOpen)}>{learningOpen?'收起设置':'自学习设置'}</button></div>
           <button type="button" className="skill-link" onClick={()=>setLearningOpen(!learningOpen)}>agent-self-improvement</button><p className="muted small">按智能体设置手动复盘、定时学习、模型与预算。</p>
           {learningOpen&&<LearningSettings onPublish={load}/>}
+          <a href="/api/v1/skills/agent-self-improvement/download" download>下载通用自学习技能 ZIP</a>
           <details><summary>查看技能说明</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{learning.content}</pre></details>
       </section>}
       <SkillInstaller onChange={load}/>

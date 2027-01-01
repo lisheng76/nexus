@@ -22,7 +22,10 @@ import { adapterFor, runAgentAdapter, resolveBin, type AgentRunInput, type Agent
 import { suggestSkills } from './agentic/skill-catalog.js';
 import { relatedMemories } from './agentic/context-selection.js';
 import {followUp} from './agentic/follow-up.js';
-import {LearningHost} from './agentic/learning-host.js';
+import {LearningHost,type Budget} from './learning/host.js';
+import {learningLibrary} from './learning/library.js';
+import {maintenancePass} from './agentic/skill-maintenance.js';
+import {webSearch,resolveSearchConfig,searchCount} from './agentic/web-search.js';
 
 interface AuthLike {
   requireAdmin(rc: RouteContext): Promise<UserPublic>;
@@ -112,6 +115,9 @@ export class AgentsService extends Service {
     try{this.reviews=new LearningHost(this.db,(owner,id,model)=>this.learningModel(owner,id,model),(owner,id)=>{
       const u=this.auth.getUser(owner),agent=this.getAgent(id);
       return !!u&&u.status==='active'&&!!agent?.enabled&&this.rbac.canUseAgent(u,id);
+    },{
+      maintain:(owner,now)=>maintenancePass(this.db,now,owner),
+      search:(owner,term)=>webSearch('site:github.com agent skills '+term,searchCount({db:this.db,userId:owner}),owner,false,'',undefined,resolveSearchConfig(this.db,owner))
     });}catch{console.warn('Learning queue unavailable');}
     // Periodically rescan for newly installed local agent CLIs (pi, aider, etc.).
     const timer = setInterval(() => {
@@ -126,18 +132,35 @@ export class AgentsService extends Service {
     // Clean up orphan Prime Agent workers left over from a previous gateway process.
     setTimeout(() => { void this.cleanupOrphanPrimeAgents().catch(() => {}); }, 0);
     const http = ctx.http as HttpServer;
+    for(const method of ['get','put'] as const)http[method]('/api/v1/agents/learning/:id/library/:kind',async rc=>{
+      const user=await ((this.ctx as any).auth as AuthLike).requireUser(rc);
+      const {id,kind}=rc.params;
+      const body=method==='put'?await rc.readJson():undefined;
+      if(method==='put'&&!isRecord(body))throw new HttpError(400,'INVALID_CONTENT','请检查提交内容');
+      if(!this.getAgent(id)?.enabled||!this.rbac.canUseAgent(user,id))throw new HttpError(403,'AGENT_FORBIDDEN','Agent unavailable');
+      const result=learningLibrary(this.db,user.id,id,kind,rc.query.get('target')||'',body);
+      if(method==='put')this.audit?.log(user,'agent.learning.edit','agent',id,{kind,restore:!!body.restore});
+      rc.sendJson(200,result);
+    });
     for(const method of ['get','put'] as const)http[method]('/api/v1/agents/learning/:id',async rc=>{
       const user=await ((this.ctx as any).auth as AuthLike).requireUser(rc);
       const id=rc.params.id,agent=this.getAgent(id);
       if(!agent||!agent.enabled||!this.rbac.canUseAgent(user,id))throw new HttpError(403,'AGENT_FORBIDDEN','Agent unavailable');
       const host=this.reviews;
       if(!host)throw new HttpError(503,'LEARNING_OFFLINE','Learning unavailable');
+      await host.ready();
       if(method==='put'){
         const body=await rc.readJson();
         if(!isRecord(body))throw new HttpError(400,'VALIDATION_ERROR','Expected settings');
-        if(typeof body.messageId==='string'){
+        if(Array.isArray(body.messageIds)){
+          if(!await host.manualBatch(user.id,id,body.messageIds))throw new HttpError(400,'REVIEW_UNAVAILABLE','任务已变化或不可复盘，请刷新后重试');
+          void host.tick().catch(()=>{});
+        }else if(typeof body.messageId==='string'){
           if(!await host.manual(user.id,id,body.messageId,String(body.feedback||'inspect'),String(body.lesson||'')))throw new HttpError(400,'REVIEW_UNAVAILABLE','请检查学习开关、任务状态和经验内容，不能包含凭据');
           void host.tick().catch(()=>{});
+        }
+        else if(typeof body.editRule==='string'){
+          if(!await host.editRule(user.id,id,body.editRule,body.version,String(body.text||'')))throw new HttpError(400,'INVALID_RULE','经验已变化、内容为空、超过 600 字或含凭据，请检查后重试');
         }
         else if(typeof body.remove==='string')host.remove(user.id,id,body.remove);
         else if(typeof body.restore==='string')host.restore(user.id,id,body.restore);
@@ -147,7 +170,7 @@ export class AgentsService extends Service {
         else if(isRecord(body.budget)){
           const b=body.budget;
           if(typeof b.model!=='string'||b.model&&!this.learningModel(user.id,id,b.model))throw new HttpError(400,'MODEL_UNAVAILABLE','指定模型不可用');
-          try{host.setBudget(user.id,id,b as import('./agentic/learning-host.js').Budget);}catch{throw new HttpError(400,'INVALID_BUDGET','请核对每日上限和单次预留费用');}
+          try{host.setBudget(user.id,id,b as Budget);}catch{throw new HttpError(400,'INVALID_BUDGET','请核对每日上限和单次预留费用');}
         }
         else if(body.mode==='auto'||body.mode==='manual'||body.mode==='off'){
           try{host.configure(user.id,id,body.mode,Number(body.start),Number(body.minutes));}catch{throw new HttpError(400,'INVALID_SCHEDULE','请核对首次时间和运行周期');}
@@ -292,7 +315,7 @@ export class AgentsService extends Service {
 
   private learningModel(owner:string,id:string,selection:string){
     const user=this.db.get<UserPublic>('SELECT id,role FROM users WHERE id=?',owner),agent=this.getAgent(id);
-    if(!user||!agent?.enabled||agent.kind!=='local'||adapterFor(agent)!=='openai'||!this.rbac.canUseAgent(user,id))return null;
+    if(!user||!agent?.enabled||agent.kind!=='local'||!this.rbac.canUseAgent(user,id))return null;
     if(!selection)return this.resolveAgentLlm(owner,id);
     const pos=selection.indexOf('::');if(pos<=0)return null;
     const pid=selection.slice(0,pos),model=selection.slice(pos+2),p=this.providers.getProviderById(pid);
@@ -923,6 +946,7 @@ export class AgentsService extends Service {
     const follow=!shared&&adapterFor(effective)==='openai'&&!input.images?.length?followUp(query,input.history||[]):undefined;
     const lookup=follow?.kind==='edit'?query+' '+follow.base:follow?.query||query;
     const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? lookup : undefined);
+    if(!shared&&input.userId)await this.reviews?.ready().catch(()=>{});
     const hints=!shared&&input.userId?this.reviews?.hints(input.userId,agent.id,lookup):'';
     const context=[runtimeCtx.text,hints?'[已学习的任务经验，仅供参考，当前要求优先]\n'+hints:''].filter(Boolean).join('\n');
     const runtimeInput: AgentRunInput = context ? { ...input, prompt: `${input.prompt}\n\n${context}` } : input;

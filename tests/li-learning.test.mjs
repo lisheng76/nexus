@@ -5,10 +5,19 @@ import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {LearningHost} from '../plugins/agents/src/agentic/learning-host.ts';
+import {LearningHost} from '../plugins/agents/src/learning/host.ts';
 import {followUp} from '../plugins/agents/src/agentic/follow-up.ts';
 import {shapePlan} from '../skills/qgis-render/shapes.ts';
 import {observe,review,evolve} from '../skills/agent-self-improvement/scripts/review.mjs';
+import {learn,recall} from '../skills/agent-self-improvement/scripts/learn.mjs';
+
+test('portable host accepts other agent events, produces four drafts and filters unrelated recall',()=>{
+  const item=learn({task:{request:'Fix code',tools:[{name:'shell',failed:true}],status:'error',correction:'Run isolated tests first'}});
+  assert.equal(item.topic,'code');assert.equal(item.state.phase,'trial');assert.equal(Object.keys(item.drafts).length,4);
+  assert.match(recall({rules:[item],query:'Debug code'}),/isolated tests/);
+  assert.equal(recall({rules:[item],query:'Translate a letter'}),'');
+  assert.throws(()=>learn({task:{status:'done',request:'hello',shared:true}}));
+});
 
 function fixture(t){
   const sql=new DatabaseSync(':memory:'),dataDir=mkdtempSync(join(tmpdir(),'nexus-review-'));
@@ -25,6 +34,29 @@ function fixture(t){
   };
   return {db,add};
 }
+test('only complete verified sequences can replace a slower approach',()=>{
+  const run=(ms,n,verified=true)=>review(observe('test code',Array.from({length:n},()=>({type:'toolCall',name:'run_command'})),'done',ms,verified?'pass':'inspect'));
+  const initial=evolve(undefined,run(2000,3));assert.equal(initial.sequence.length,3);
+  assert.equal(evolve(initial,run(100,1,false)).sequence.length,3);
+  assert.equal(evolve(initial,run(3000,1)).sequence.length,3);
+  assert.equal(evolve(initial,run(1000,2)).sequence.length,2);
+  assert.equal(evolve(undefined,run(1000,13)).sequence,undefined);
+});
+test('manual history batch is scoped, atomic, idempotent and learns repeated tool failures',async t=>{
+  const {db,add}=fixture(t),host=new LearningHost(db);
+  add('old');add('failed');add('foreign','other');
+  const failure={type:'toolCall',name:'run_command',isError:true,args:{command:'gis_job.py a.geojson a.png --labels'},output:'elevation field required'};
+  db.run('update chat_messages set content_json=? where id=?',JSON.stringify([failure,failure]),'failed');
+  assert.equal(await host.manualBatch('u','li',['failed','foreign']),false);
+  assert.equal(host.snapshot('u','li').jobs.length,0);
+  assert.equal(await host.manualBatch('u','li',Array(21).fill('old')),false);
+  for(let i=0;i<2;i++){
+    assert.ok(await host.manualBatch('u','li',['old','failed','failed']));await host.tick();await host.tick();
+    const view=host.snapshot('u','li');assert.equal(view.jobs.length,2);assert.equal(view.rules[0].gaps,1);
+    assert.match(host.hints('u','li','标注坐标'),/elevation/);assert.equal(host.hints('v','li','标注坐标'),'');
+  }
+  host.configure('u','li','off',0,60);assert.equal(await host.manualBatch('u','li',['old']),false);
+});
 test('one manual lesson changes later hints without modifying agent code and can be rolled back',async t=>{
   const {db,add}=fixture(t),host=new LearningHost(db);
   const agent=()=>readFileSync(new URL('../plugins/agents/src/index.ts',import.meta.url),'utf8');
@@ -53,6 +85,8 @@ test('scheduled review respects start, cycle, foreground priority, agent scope a
   assert.deepEqual(snapshot.jobs.map(j=>j.id),['new']);assert.equal(snapshot.next,301000);assert.equal(snapshot.jobs[0].result.signal,'unknown');
   add('verified','other','streaming');next.verified('u','other','verified');db.run("update chat_messages set status='done' where id='verified'");
   await next.tick(301001);assert.match(next.hints('u','other','标注'),/skill_load/);assert.equal(next.hints('u','li','标注'),'');
+  assert.ok(await next.editRule('u','other','labels',1,'核实标注坐标'));assert.equal(next.hints('u','other','标注'),'核实标注坐标');
+  next.restore('u','other','labels');assert.match(next.hints('u','other','标注'),/skill_load/);
   next.remove('u','other','labels');assert.equal(next.hints('u','other','标注'),'');
 });
 test('the configured review model cannot be replaced by response text, and budget is reserved before calls',async t=>{

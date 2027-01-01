@@ -77,6 +77,11 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .agent-personal-panel input[type="checkbox"] { width: auto; }
 .agent-personal-panel fieldset, .agent-personal-panel select { min-width: 0; max-width: 100%; }
 .agent-personal-panel fieldset { grid-template-columns: minmax(0, 1fr); }
+.agent-personal-panel { min-width: 0; overflow-wrap: anywhere; }
+.learning-editor, .learning-summary { border: 1px solid var(--border); padding: 12px; border-radius: 10px; display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.learning-editor pre, .learning-editor textarea { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; }
+.learning-editor p { margin: 0; }
+.learning-editor button, .table td .learning-editor button { white-space: normal; }
 .skill-panel { min-width: 0; scroll-margin-top: 12px; overflow-wrap: anywhere; }
 .skill-panel fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .skill-panel .inline-form input { flex: 1; min-width: 0; }

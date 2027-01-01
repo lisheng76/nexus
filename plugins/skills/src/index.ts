@@ -190,17 +190,28 @@ export class SkillsService extends Service {
       rc.sendJson(200, { skill: rowToSkill(row, user, grant) });
     });
 
+    http.get('/api/v1/skills/agent-self-improvement/download',async rc=>{
+      await this.requireUser(rc);
+      const {createZipBuffer}=await import('../../files/src/index.js');
+      const root=new URL('../../../skills/agent-self-improvement/',import.meta.url);
+      const files=['SKILL.md','scripts/review.mjs','scripts/review.d.mts','scripts/learn.mjs','examples/portable.json','examples/task.json'];
+      const archive=createZipBuffer(files.map(path=>({name:learningId+'/'+path,data:readFileSync(new URL(path,root))})));
+      rc.res.writeHead(200,{'content-type':'application/zip','content-disposition':`attachment; filename="${learningId}.zip"`,'cache-control':'no-store','content-length':archive.length});
+      rc.res.end(archive);
+    });
     http.get('/api/v1/skills/agent-self-improvement/tasks', async rc => {
       const user = await this.requireUser(rc);
       const id = rc.query.get('agentId') || '';
       if (!(this.ctx as any).rbac?.canUseAgent(user, id)) throw new HttpError(403, 'AGENT_FORBIDDEN', 'Agent unavailable');
       const tasks = db.all(`SELECT m.id, m.created_at AS createdAt, m.status, s.title,
+        EXISTS(SELECT 1 FROM learning_jobs j WHERE j.id=m.id AND j.owner=m.user_id AND j.agent=m.agent_id) AS reviewed,
         (SELECT substr(json_extract(u.content_json, '$[0].text'),1,80) FROM chat_messages u
           WHERE u.session_id=m.session_id AND u.user_id=m.user_id AND u.role='user' AND u.active=1 AND u.rowid<m.rowid
           ORDER BY u.rowid DESC LIMIT 1) AS question
         FROM chat_messages m JOIN chat_sessions s ON s.id=m.session_id
         WHERE m.user_id=? AND s.user_id=? AND coalesce(s.share_token,'')='' AND m.agent_id=?
           AND m.active=1 AND m.role='assistant' AND m.status IN ('done','error') AND length(m.content_json)<4000000
+        AND EXISTS(SELECT 1 FROM chat_messages u WHERE u.session_id=m.session_id AND u.user_id=m.user_id AND u.role='user' AND u.active=1 AND u.rowid<m.rowid)
         ORDER BY m.rowid DESC LIMIT 50`, user.id, user.id, id);
       rc.sendJson(200, { tasks });
     });

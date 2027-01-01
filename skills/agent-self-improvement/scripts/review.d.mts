@@ -1,4 +1,5 @@
-export type Topic='edit'|'artifact'|'search'|'other'|'geometry'|'labels'|'runtime'|'outputs';
+export type Topic='edit'|'artifact'|'search'|'other'|'geometry'|'labels'|'runtime'|'outputs'|'code'|'writing'|'analysis'|'answer';
+export function researchTerm(topic:Topic):string;
 export type Evidence={topic:Topic;verified:boolean;outcome:'ok'|'unconfirmed'|'failed';tools:number;errors:number;ms:number;sequence:string[];feedback:string};
 export const titles:Record<Topic,string>;
 export function relevant(topic:Topic,q:string):boolean;

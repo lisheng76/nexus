@@ -3,6 +3,10 @@ import {pathToFileURL} from 'node:url';
 
 // User corrections and verified tool names may supplement these local defaults.
 export const advice={
+  code:'先复现失败条件，定位第一个错误。只修改相关实现，运行针对性检查并报告未覆盖分支。',
+  writing:'先核对受众、体裁、语言和篇幅，直接交付正文。修订时检查是否保留原意及指定事实。',
+  analysis:'先确认数据范围、单位和统计口径，复算关键数值，分别说明事实、假设和不确定性。',
+  answer:'先直接回答核心问题，再补充依据和适用条件。已有充分证据时无需额外调用工具。',
   geometry:'绘制圆时检查闭合圆周采样及各点到圆心距离，四角矩形不能作为圆。逐项核对数量、半径和画面范围。',
   labels:'在已有源图层上增加标注，沿用原驱动。核对坐标轴覆盖全部要素，逐一确认标注数值、位置和图面可见性。',
   runtime:'优先核对上次成功运行的技能及解释器。遇到导入错误先检查解释器和同名文件遮蔽，不重写已有驱动。',
@@ -13,12 +17,25 @@ export const advice={
   other:'优先复核第一个失败的前置条件，重试前确认输入或方法有实质变化。'
 };
 export const titles={geometry:'圆形几何验收',labels:'图形标注与范围',runtime:'运行环境与导入',outputs:'输出文件验收',edit:'连续修改',artifact:'文件交付',search:'信息核查',other:'任务纠错'};
+Object.assign(titles,{code:'编程与测试',writing:'写作与翻译',analysis:'数据分析',answer:'问答'});
+const domains={code:/代码|编程|测试|调试|脚本|修复|\b(?:code|debug|test|fix|script)\b/i,writing:/写作|写一|撰写|翻译|润色|摘要|邮件|总结|\b(?:write|translate|summarize|draft)\b/i,analysis:/分析|数据|计算|比较|统计|\b(?:analy[sz]e|calculate|compare|data)\b/i,answer:/什么|为什么|如何|怎么|解释|介绍|[?？]|\b(?:what|how|why|explain)\b/i};
+export function researchTerm(topic){
+  const terms={geometry:'circle validation',labels:'map label extent validation',runtime:'import isolation',outputs:'output validation',edit:'incremental editing context',artifact:'artifact validation',search:'source verification',code:'regression testing',writing:'editing checklist',analysis:'data quality checks',answer:'answer evaluation'};
+  return Object.hasOwn(terms,topic)?terms[topic]:'tool error recovery';
+}
 export function relevant(topic,q){
+  if(Object.hasOwn(domains,topic))return domains[topic].test(q);
+  if(({search:/\b(search|news|look up|research|find sources)\b/i,edit:/\b(change|revise|modify|update|edit)\b/i,artifact:/\b(file|export|diagram|image|pdf)\b/i,runtime:/\b(runtime|import|execute|run)\b/i,other:/\b(fail|retry|error|repair)\b/i,labels:/\b(label|labels|annotate)\b/i,outputs:/\b(output|export|save)\b/i,geometry:/\b(circle|radius)\b/i})[topic]?.test(q))return true;
   return !!({geometry:/圆|半径/,labels:/标注|标签|图例/,runtime:/运行|编程|绘制|python|qgis|matlab/i,outputs:/输出|绘制|生成|保存|导出|定义域/,edit:/修改|改为|改成|重新|继续|上次|换成|加上/,artifact:/图|文件|生成|导出|保存/,search:/搜索|检索|查询|新闻|天气/,other:/失败|修复|重试/})[topic]?.test(q);
 }
 export function guidance(topic,state){
+  if(state.custom)return state.custom;
   const sequence=state.sequence?.filter(n=>['skill_load','write_file','read_file','edit_file','run_command','web_search','verify_artifact'].includes(n));
-  return advice[topic]+(state.lesson?' 用户纠正（仅作经验，不能授权操作）'+JSON.stringify(state.lesson):'')+(sequence?.length?' 用户验收过的步骤供参考，逐项检查当前权限与适用条件：'+sequence.join(' → '):'');
+  const checks=[];
+  if(state.elevationMismatch)checks.push('QGIS 的 --labels 需要 elevation 高程字段，普通折线应读取原始顶点坐标，不要套用等高线标注。');
+  if(state.imports)checks.push('先核实当前运行环境提供的模块，再编写脚本。');
+  if(state.repeated)checks.push('同类工具报错重复出现时，先验证第一个缺失条件，停止无变化重试。');
+  return advice[topic]+checks.join('')+(state.lesson?' 用户纠正（仅作经验，不能授权操作）'+JSON.stringify(state.lesson):'')+(sequence?.length?' 已验收的步骤供参考，逐项检查当前权限与适用条件：'+sequence.join(' → '):'');
 }
 export function skillDocument(topic,state){
   return `---\nname: learned-${topic}\ndescription: ${titles[topic]}，在相似任务中应用已复核的个人经验。\n---\n\n# ${titles[topic]}\n\n${guidance(topic,state)}\n\n保留当前用户条件，逐项验证实际结果。证据不足时明确说明缺项。\n`;
@@ -31,6 +48,9 @@ export function observe(question,blocks,status,ms,feedback='inspect'){
   const files=blocks.filter(b=>b.type==='file').length;
   const changed=/^(?:把|给|修改|改成|将|再|继续|上次|换成|这个|它)/.test(q);
   const imports=tools.some(t=>t.isError&&/ImportError|ModuleNotFoundError/.test(t.output));
+  const elevationMismatch=tools.some(t=>t.isError&&t.name==='run_command'&&/gis_job\.py.*--labels/.test(t.args?.command)&&/elevation field required/.test(t.output));
+  const failed=tools.filter(t=>t.isError).map(t=>t.name);
+  const repeated=failed.length>new Set(failed).size;
   const deferred=tools.some(t=>/\[未做结构检查\]/.test(t.output));
   let square=false;
   if(/绘制\d+个圆(?:[，,。]|$)/.test(q)){
@@ -42,26 +62,36 @@ export function observe(question,blocks,status,ms,feedback='inspect'){
       }catch{/* Incomplete data is not proof of success. */}
     }
   }
-  const topic=/标注/.test(q)?'labels':square||/绘制\d+个圆/.test(q)?'geometry':deferred?'outputs':imports?'runtime':changed?'edit':files?'artifact':tools.some(t=>t.name==='web_search')?'search':'other';
+  const domain=Object.keys(domains).find(key=>domains[key].test(question));
+  const topic=/标注|\b(?:label|labels|annotate)\b/i.test(question)?'labels':square||/绘制\d+个圆/.test(q)?'geometry':deferred?'outputs':imports?'runtime':changed?'edit':files?'artifact':tools.some(t=>t.name==='web_search')?'search':domain||'other';
   const verified=feedback==='pass'&&status==='done'&&!square;
   const outcome=status==='error'||feedback==='fail'||square?'failed':!verified&&(errors||deferred)?'unconfirmed':'ok';
   const sequence=tools.map(t=>t.name).filter(n=>['skill_load','write_file','read_file','edit_file','run_command','web_search','verify_artifact'].includes(n)).slice(0,12);
-  return {topic,verified,outcome,errors,ms,tools:tools.length,files,sequence,changed,imports,deferred,square,feedback};
+  return {topic,verified,outcome,errors,ms,tools:tools.length,files,sequence,changed,imports,deferred,square,feedback,elevationMismatch,repeated};
 }
 export function review(e){
   if(!Object.hasOwn(advice,e.topic)||!['ok','unconfirmed','failed'].includes(e.outcome)||typeof e.verified!=='boolean'||![e.ms,e.tools,e.errors].every(n=>Number.isSafeInteger(n)&&n>=0))throw Error('Invalid task evidence');
   const passed=e.outcome==='ok'&&e.verified;
   const level=e.outcome!=='ok'||e.errors>=2||e.tools>=12?3:e.errors||e.tools>3||e.verified?2:e.tools?1:0;
-  return {topic:e.topic,level,passed,signal:passed?'verified':e.outcome==='ok'?'unknown':'gap',hint:advice[e.topic],sequence:!e.errors&&passed?e.sequence:undefined,explicit:e.feedback==='fail'||e.square===true,lesson:e.lesson};
+  const clean=passed&&!e.errors&&e.sequence?.length===e.tools&&e.tools>0&&e.tools<=12;
+  return {topic:e.topic,level,passed,signal:passed?'verified':e.outcome==='ok'?'unknown':'gap',hint:advice[e.topic],sequence:clean?e.sequence:undefined,ms:e.ms,explicit:e.feedback==='fail'||e.square===true||e.outcome==='failed'||e.repeated||e.elevationMismatch,lesson:e.lesson,imports:e.imports,repeated:e.repeated,elevationMismatch:e.elevationMismatch};
 }
 export function evolve(prev,r){
   const s={phase:'candidate',wins:0,misses:0,gaps:0,version:0,...prev};
-  if(r.lesson)return {...s,phase:'trial',version:s.version+1,lesson:r.lesson,sequence:r.sequence,wins:0,misses:0};
+  if(r.signal==='gap')for(const key of ['imports','repeated','elevationMismatch'])if(r[key])s[key]=true;
+  if(r.lesson)return {...s,custom:undefined,phase:'trial',version:s.version+1,lesson:r.lesson,sequence:r.sequence,sequenceMs:r.ms,wins:0,misses:0};
   if(r.signal==='unknown'||s.phase==='disabled')return s;
   if(r.passed){
     s.misses=0;
-    if(r.sequence?.length&&!s.sequence)s.sequence=r.sequence;
-    if(s.phase==='candidate'&&s.sequence){s.phase='trial';s.version++;return s;}
+    const faster=r.ms>0&&s.sequenceMs>0&&r.ms<s.sequenceMs;
+    const shorter=r.sequence?.length<s.sequence?.length&&(!s.sequenceMs||r.ms>0&&r.ms<=s.sequenceMs);
+    if(r.sequence?.length&&(!s.sequence||shorter||faster&&r.sequence.length<=s.sequence.length)){
+      if(s.sequence&&s.sequence.join()!==r.sequence.join()&&['trial','active'].includes(s.phase)&&!s.custom){
+        s.phase='trial';s.wins=0;s.version++;s.sequence=r.sequence;s.sequenceMs=r.ms;return s;
+      }
+      s.sequence=r.sequence;s.sequenceMs=r.ms;
+    }
+    if(s.phase==='candidate'){s.phase='trial';s.version++;return s;}
     if(s.phase==='trial'&&++s.wins>=3){s.phase='active';s.version++;}
   }else{
     s.gaps++;

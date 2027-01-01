@@ -130,6 +130,9 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
   assert.equal(recent.data.tasks[0].question,'请介绍一下地球');
   assert.deepEqual((await api('GET',skillPath+'/tasks?agentId=li')).data.tasks,[]);
   assert.equal((await api('PUT',center,{messageId})).status,400);
+  assert.equal((await api('PUT',center,{messageIds:[messageId]})).status,400);
+  assert.equal((await api('PUT','/api/v1/agents/learning/echo',{messageIds:[messageId]})).status,200);
+  assert.equal((await api('GET',skillPath+'/tasks?agentId=echo')).data.tasks[0].reviewed,1);
   const review=await api('PUT','/api/v1/agents/learning/echo',{messageId,feedback:'fail'});
   assert.equal(review.status,200);assert.equal(review.data.jobs[0].id,messageId);
   assert.equal(fallback.status, 200);
@@ -142,6 +145,21 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
   assert.equal((await api('GET',`/api/v1/chat/sessions/${sid}/suggestions`)).data.source,'fallback');
   assert.equal(calls.length,0);
   assert.equal((await api('PUT','/api/v1/agents/settings/echo',{llmProviderId:prov.data.provider.id,llmModel:'model-a'})).status,200);
+  for(const kind of ['prompt','memory','skill']){
+    const library='/api/v1/agents/learning/echo/library/'+kind;
+    const first=await api('GET',library);assert.equal(first.status,200,JSON.stringify(first.data));
+    const draft={version:first.data.version,title:'learning test',content:'first version',llmModel:'ignored'};
+    const created=await api('PUT',library,draft);assert.equal(created.status,200,JSON.stringify(created.data));
+    const url=library+'?target='+created.data.id;
+    const one=(await api('GET',url)).data;assert.equal(one.current.content,draft.content);
+    assert.equal((await api('PUT',url,{...draft,version:one.version,content:'updated'})).status,200);
+    assert.equal((await api('PUT',url,{...draft,version:one.version})).status,409);
+    const two=(await api('GET',url)).data;assert.equal(two.restore.content,draft.content);
+    assert.equal((await api('PUT',url,{version:two.version,restore:true})).status,200);
+    assert.equal((await api('GET',url)).data.current.content,draft.content);
+  }
+  const echo=(await api('GET','/api/v1/agents/settings')).data.agents.find(a=>a.id==='echo');
+  assert.equal(echo.settings.llmModel,'model-a');assert.equal(echo.settings.customInstruction,'first version');
   const llm = await api("GET", `/api/v1/chat/sessions/${sid}/suggestions`);
   assert.equal(llm.status, 200);
   assert.equal(llm.data.source, "llm");
@@ -153,8 +171,8 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
   assert.equal(call.stream, false);
   assert.ok(call.messages.some((m) => String(m.content || "").includes("请介绍一下地球")), "suggestion prompt should include conversation context");
   assert.equal((await api('PUT','/api/v1/agents/settings/li',{llmProviderId:prov.data.provider.id,llmModel:'model-a'})).status,200);
-  async function ask(){
-    const id=(await api('POST','/api/v1/chat/sessions',{agentId:'li'})).data.session.id;
+  async function ask(agentId='li'){
+    const id=(await api('POST','/api/v1/chat/sessions',{agentId})).data.session.id;
     const n=calls.length;
     assert.equal((await api('POST',`/api/v1/chat/sessions/${id}/messages`,{content:'介绍一下地图标注的常见原则'})).status,201);
     for(let i=0;i<80;i++){
@@ -171,6 +189,14 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
   assert.equal((await api('PUT',center,{messageId:first.messageId,feedback:'fail',lesson})).status,200);
   for(let i=0;i<30&&!(await api('GET',center)).data.rules.length;i++)await sleep(100);
   assert.ok((await ask()).prompt.includes(lesson));
+  const second='review-agent';
+  const create=await api('POST','/api/v1/admin/agents',{id:second,name:'Review Agent',kind:'local',config:{adapter:'openai',llmProviderId:prov.data.provider.id,llmModel:'model-a'}});
+  assert.equal(create.status,201,JSON.stringify(create.data));
+  const next=await ask(second);assert.ok(!next.prompt.includes(lesson));
+  const otherCenter='/api/v1/agents/learning/'+second,otherLesson='逐个核对每个标签是否可见';
+  assert.equal((await api('PUT',otherCenter,{messageId:next.messageId,feedback:'fail',lesson:otherLesson})).status,200);
+  for(let i=0;i<30&&!(await api('GET',otherCenter)).data.rules.length;i++)await sleep(100);
+  assert.ok((await ask(second)).prompt.includes(otherLesson));assert.ok(!(await ask()).prompt.includes(otherLesson));
   assert.equal((await api('PUT',center,{mode:'off',start:0,minutes:60})).status,200);
   assert.ok(!(await ask()).prompt.includes(lesson));
 });

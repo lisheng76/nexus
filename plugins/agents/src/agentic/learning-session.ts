@@ -2,7 +2,7 @@ import type {AgenticContext} from './builtin-tools.js';
 import {personalPolicy} from './personal-policy.js';
 import {toolMemory} from './tool-memory.js';
 import {skillLearning} from './skill-learning.js';
-import type {LearningHost} from './learning-host.js';
+import type {LearningHost} from '../learning/host.js';
 import type {followUp} from './follow-up.js';
 
 export function startLearning(ctx:AgenticContext,original:string,follow:ReturnType<typeof followUp>){
