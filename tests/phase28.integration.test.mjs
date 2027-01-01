@@ -105,6 +105,18 @@ test("Phase 28: three-tier permissions, skills/MCP/memory resources, plugin scop
   assert.equal((await user.api("POST", "/api/v1/auth/login", { username: "usr", password: "usr123456" })).status, 200);
   // Grant echo agent to user
   assert.equal((await admin.api("PUT", `/api/v1/users/${usrId}/agents`, { agentIds: ["echo"] })).status, 200);
+  // Command permission is granted only by superadmin and does not change the role
+  assert.equal((await manager.api("PATCH", `/api/v1/users/${usrId}`, { canRunCommands: true })).status, 403);
+  assert.equal((await user.api("PATCH", `/api/v1/users/${usrId}`, { canRunCommands: true })).status, 403);
+  const cmdOn = await admin.api("PATCH", `/api/v1/users/${usrId}`, { canRunCommands: true });
+  assert.equal(cmdOn.status, 200, JSON.stringify(cmdOn.data));
+  assert.equal(cmdOn.data.user.canRunCommands, true);
+  assert.equal(cmdOn.data.user.role, "user");
+  assert.equal((await admin.api("PATCH", `/api/v1/users/${usrId}`, { canRunCommands: "yes" })).status, 400);
+  const listed = await admin.api("GET", "/api/v1/users");
+  assert.equal(listed.data.users.find((u) => u.id === usrId).canRunCommands, true);
+  const cmdOff = await admin.api("PATCH", `/api/v1/users/${usrId}`, { canRunCommands: false });
+  assert.equal(cmdOff.data.user.canRunCommands, false);
 
   // ---- Skills scopes ----
   const sysSkill = await admin.api("POST", "/api/v1/skills", { name: "SystemSkill", description: "sys", content: "# sys", scope: "system" });

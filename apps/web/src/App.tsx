@@ -21,6 +21,7 @@ type User = {
   username: string;
   displayName: string;
   role: Role;
+  canRunCommands?: boolean;
   status: "active" | "disabled";
   createdAt: string;
   updatedAt: string;
@@ -341,7 +342,7 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
   const [users, setUsers] = useState<User[]>([]);
   const [devices, setDevices] = useState<UserDevice[]>([]);
   const [targetDevice, setTargetDevice] = useState("");
-  const [form, setForm] = useState({ username: "", password: "", displayName: "", role: "user" as Role });
+  const [form, setForm] = useState({ username: "", password: "", displayName: "", role: "user" as Role, canRunCommands: false });
   const [editingGrants, setEditingGrants] = useState<User | null>(null);
   const [grantAgents, setGrantAgents] = useState<Agent[]>([]);
   const [grantDraft, setGrantDraft] = useState<string[]>([]);
@@ -378,7 +379,7 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
       const remoteTarget = canManageUsers && targetDevice && localId && targetDevice !== localId;
       const url = remoteTarget ? `/api/v1/federation/devices/${encodeURIComponent(targetDevice)}/users` : "/api/v1/users";
       await api(url, { method: "POST", body: JSON.stringify(form) });
-      setForm({ username: "", password: "", displayName: "", role: "user" });
+      setForm({ username: "", password: "", displayName: "", role: "user", canRunCommands: false });
       setMsg("用户已创建");
       await load(); await onChanged();
     } catch (e) { setErr(errMessage(e)); }
@@ -444,6 +445,7 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
             <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
               <option value="user">普通用户</option><option value="admin">管理员</option><option value="superadmin">系统管理员</option>
             </select>
+            <label className="check-row" title="允许通过 li 执行本地命令；仍受工作区与危险命令策略限制"><input type="checkbox" checked={form.canRunCommands} onChange={(e) => setForm({ ...form, canRunCommands: e.target.checked })} /><span>允许运行命令</span></label>
             <button className="primary" type="submit">创建</button>
           </form>
         </section>
@@ -451,7 +453,7 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
       <section className="card">
         <h3>用户列表</h3>
         <table className="table">
-          <thead><tr><th>设备名称</th><th>用户名</th><th>显示名称</th><th>角色</th><th>状态</th><th>Agent 授权</th><th>操作</th></tr></thead>
+          <thead><tr><th>设备名称</th><th>用户名</th><th>显示名称</th><th>角色</th><th>状态</th><th>运行命令</th><th>Agent 授权</th><th>操作</th></tr></thead>
           <tbody>
             {users.map((u) => (
               <tr key={`${u.deviceId || "local"}:${u.id}`}>
@@ -468,6 +470,16 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
                     <option value="active">启用</option><option value="disabled">禁用</option>
                   </select>
                 </td>
+                <td>
+                  <input
+                    type="checkbox"
+                    aria-label={`${u.username} 允许运行命令`}
+                    title="允许通过 li 执行本地命令；仍受工作区与危险命令策略限制"
+                    checked={u.role === "superadmin" || !!u.canRunCommands}
+                    disabled={!canManageUsers || u.role === "superadmin"}
+                    onChange={(e) => void patchUser(u, { canRunCommands: e.target.checked })}
+                  />
+                </td>
                 <td>{(u.agentIds || []).length ? (u.agentIds || []).map((id) => <span className="tag" key={id}>{id}</span>) : <span className="muted">无</span>}</td>
                 <td className="actions">
                   {(canManageUsers || u.role === "user") && <button className="small-btn" type="button" onClick={() => void openGrants(u)} disabled={grantBusy}>授权</button>}
@@ -475,7 +487,7 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
                 </td>
               </tr>
             ))}
-            {!users.length && <tr><td colSpan={7} className="muted">暂无用户</td></tr>}
+            {!users.length && <tr><td colSpan={8} className="muted">暂无用户</td></tr>}
           </tbody>
         </table>
       </section>

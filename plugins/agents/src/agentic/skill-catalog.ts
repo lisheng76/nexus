@@ -1,4 +1,5 @@
 import type { AgenticContext } from './builtin-tools.js';
+import {canRunHostCommands} from './permissions.js';
 import { prepareStats, quality, recentUses } from './skill-stats.js';
 
 type DB = NonNullable<AgenticContext['db']>;
@@ -171,7 +172,7 @@ export function requestedSkill(ctx:AgenticContext,request:string){
         if(row.scope!=='user'||row.owner_user_id!==ctx.userId||row.archived)return false;
         const tags:unknown=JSON.parse(row.tags_json||'[]');
         const matches=(v:string)=>v.length>=3 && (/^[a-z0-9_]+$/.test(v)?tokens(text).has(v):text.includes(v));
-        if(ctx.userRole==='superadmin' && matches(row.name.trim().toLowerCase()) && Array.isArray(tags) && tags.some(t=>typeof t==='string'&&t.startsWith('driver:')))return true;
+        if(canRunHostCommands(ctx) && matches(row.name.trim().toLowerCase()) && Array.isArray(tags) && tags.some(t=>typeof t==='string'&&t.startsWith('driver:')))return true;
         if(!(row.passed>=3)||row.failed>0||!(row.last_used>=Date.now()-30*86400000))return false;
         return matches(row.name.trim().toLowerCase())||(Array.isArray(tags)&&new Set(tags.filter(t=>typeof t==='string').map(t=>t.trim().toLowerCase()).filter(matches)).size>=2);
       },2);

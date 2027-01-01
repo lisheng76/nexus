@@ -9,6 +9,7 @@ export interface UserPublic {
   username: string;
   displayName: string;
   role: Role;
+  canRunCommands?: boolean;
   status: UserStatus;
   createdAt: string;
   updatedAt: string;

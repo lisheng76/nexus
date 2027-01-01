@@ -14,6 +14,7 @@ import { findSkill } from './skill-catalog.js';
 import { formatOf,inspectArtifact } from './artifacts.js';
 import {hostSnapshot} from './result-checks.js';
 import {isolatedLauncher} from './command-plan.js';
+import {canRunHostCommands} from './permissions.js';
 
 export interface AgenticContext {
   reviews?:import('../learning/host.js').LearningHost;
@@ -26,6 +27,7 @@ export interface AgenticContext {
   workspace: string;
   userId?: string;
   userRole?: string;
+  canRunCommands?: boolean;
   shared?: boolean;
   signal?: AbortSignal;
   db?: {
@@ -142,7 +144,7 @@ function newId(prefix: string): string {
 function nowIso(): string { return new Date().toISOString(); }
 
 async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec: number,localImports=false): Promise<ToolExecResult> {
-  if (ctx.shared || (ctx.childMode ? ctx.childMode!=='run' : ctx.userRole!=='superadmin')) return err('当前任务未授权执行宿主命令');
+  if (ctx.shared || (ctx.childMode ? ctx.childMode!=='run' : !canRunHostCommands(ctx))) return err('当前任务未授权执行宿主命令');
   const trimmed = String(command || "").trim();
   if (!trimmed) throw new Error("command is required");
   if (/(?:^|[;&|\n(]|\s)(?:del|erase|rm|move|mv|ren|rename|Remove-Item|Move-Item|Rename-Item)\b[^;&|\n]*\.py\b|(?:os|shutil|pathlib)\.(?:rename|move|remove|replace)\([^\n]*\.py\b/i.test(trimmed) && !/删除|移动|重命名|移除|\b(?:delete|remove|rename|move)\b/i.test(ctx.originalRequest||''))
@@ -470,7 +472,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
       localImports:{type:'boolean',description:'仅受信任项目明确依赖本地模块时允许 Python 自动加入脚本目录，默认关闭。'} }, required: ["command"] },
     exec: async (ctx, args) => {
       try {
-        if(ctx.shared || (ctx.childMode?ctx.childMode!=='run':ctx.userRole!=='superadmin'))return err('当前任务未授权执行宿主命令');
+        if(ctx.shared || (ctx.childMode?ctx.childMode!=='run':!canRunHostCommands(ctx)))return err('当前任务未授权执行宿主命令');
         const paths:unknown[]=args.outputs??[];
         if(!Array.isArray(paths)||paths.length>6||paths.some(p=>typeof p!=='string'))return err('参数 outputs 必须是最多 6 个路径');
         const before=paths.map(p=>revision(artifactPath(ctx,p)));

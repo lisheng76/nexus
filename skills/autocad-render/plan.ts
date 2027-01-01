@@ -5,13 +5,14 @@ import {fileURLToPath} from 'node:url';
 import {imagePdf} from '../agent-self-improvement/scripts/review.mjs';
 import {parameterEdit} from '../agent-self-improvement/scripts/live.mjs';
 import type {AgenticContext} from '../../plugins/agents/src/agentic/builtin-tools.js';
+import {canRunHostCommands} from '../../plugins/agents/src/agentic/permissions.js';
 import type {TurnFiles} from '../../plugins/agents/src/agentic/follow-up.js';
 const script=fileURLToPath(new URL('./render.py',import.meta.url));
 const prefix=`python -I "${script}"`;
 const draw=/^(?:请|帮我)?(?:用|使用)?AutoCAD(?:绘制|画出|画)(多段线|折线|圆台|等高线图|(?:[1-9]|1[0-2])个多边形)[，,]?(?:并)?(?:保存为|导出为)(?:图片|PNG)(?:文件)?[。！!]?$/i;
 type Turn={role:string;content:string;turnFiles?:TurnFiles};
 export function cadTask(ctx:AgenticContext,q:string,history:Turn[]){
-  if(process.platform!=='win32'||ctx.userRole!=='superadmin'||ctx.shared||ctx.childMode||!ctx.userId||!ctx.db||/[&|%!^]/.test(script))return;
+  if(process.platform!=='win32'||!canRunHostCommands(ctx)||ctx.shared||ctx.childMode||!ctx.userId||!ctx.db||/[&|%!^]/.test(script))return;
   const clean=q.replace(/\s/g,'');
   let match=clean.match(draw);
   const edit=!match&&parameterEdit(q,history);

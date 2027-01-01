@@ -3,6 +3,7 @@ import {readdirSync,lstatSync} from 'node:fs';
 import {formatOf} from './artifacts.js';
 import {requestedOutputs} from './result-checks.js';
 import type {AgenticContext,ToolExecResult} from './builtin-tools.js';
+import {canRunHostCommands} from './permissions.js';
 
 // Target types, never task-specific filenames. Only classify requests for new outputs.
 export function outputKind(q:string){
@@ -30,7 +31,7 @@ export function immediateReceipt(request:string,paths:string[],driver?:string){
 // A private skill may describe the launcher it expects. This only checks an
 // observed invocation and never constructs or authorizes a command.
 export function skillDriver(ctx:AgenticContext,id:string,request:string){
-  if(!ctx.db||!ctx.userId||ctx.shared||ctx.childMode||ctx.userRole!=='superadmin')return;
+  if(!ctx.db||!ctx.userId||ctx.shared||ctx.childMode||!canRunHostCommands(ctx))return;
   try{
     const row=ctx.db.get<{name:string;tags_json:string}>(`SELECT name,tags_json FROM skills WHERE id=? AND enabled=1 AND scope='user' AND owner_user_id=?
       AND NOT EXISTS(SELECT 1 FROM resource_grants WHERE resource_type='skill' AND resource_id=? AND granted=1 AND user_id<>?)`,id,ctx.userId,id,ctx.userId);

@@ -191,6 +191,7 @@ test('verified steps transfer across categories and names, retire after losses a
   assert.match(start(other).prompt,/步骤候选.*run_command/);
   assert.doesNotMatch(start('新建文件 inventory.csv').prompt,/个人步骤/);
   assert.doesNotMatch(personalPolicy({...ctx,userRole:'user'},other).prompt,/run_command/);
+  assert.match(personalPolicy({...ctx,userRole:'user',canRunCommands:true},other).prompt,/run_command/);
   assert.doesNotMatch(personalPolicy({...ctx,userId:'other'},other).prompt,/个人步骤/);
   sample('run_command');sample('run_command');assert.match(start(other).prompt,/步骤多次验证/);
   sample('run_command',false);sample('run_command',false);assert.doesNotMatch(start(other).prompt,/个人步骤/);

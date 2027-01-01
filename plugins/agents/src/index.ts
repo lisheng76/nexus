@@ -983,10 +983,12 @@ export class AgentsService extends Service {
         // Enable the in-process agentic loop (tools/files/commands/MCP/memory/skills/
         // delegate/images/compression) for the built-in general-purpose agent.
         let userRole = "user";
+        let canRunCommands = false;
         try {
           if (!shared && input.userId && agent.id==='li') {
-            const u = this.db.get<any>("SELECT role FROM users WHERE id = ?", input.userId);
+            const u = this.db.get<any>("SELECT * FROM users WHERE id = ?", input.userId);
             userRole = String(u?.role || "user");
+            canRunCommands = u?.can_run_commands === 1 || u?.can_run_commands === true;
           }
         } catch { /* keep default role */ }
         cfg._agentic = {
@@ -995,6 +997,7 @@ export class AgentsService extends Service {
           memoryRoot: !shared && agent.id === 'li' && input.userId ? this.db.workspaceDir(input.userId) : undefined,
           originalRequest: input.triggerText ?? input.prompt,
           userRole,
+          canRunCommands,
           unrestricted: userRole==='superadmin' && cfg.unrestricted === true,
           mcpServers: runtimeCtx.mcp,
           resourceCounts: runtimeCtx.counts,

@@ -49,6 +49,7 @@ export function sanitizeUser(row: any): UserPublic {
     username: String(row.username),
     displayName: String(row.display_name ?? row.username),
     role: row.role as Role,
+    canRunCommands: row.can_run_commands === 1 || row.can_run_commands === true || row.canRunCommands === true,
     status: row.status,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),

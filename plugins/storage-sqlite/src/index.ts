@@ -407,6 +407,9 @@ const MIGRATIONS: string[] = [
   `,
   `
   ALTER TABLE llm_providers ADD COLUMN federation_device_id TEXT NOT NULL DEFAULT '';
+  `,
+  `
+  ALTER TABLE users ADD COLUMN can_run_commands INTEGER NOT NULL DEFAULT 0;
   `
 ];
 

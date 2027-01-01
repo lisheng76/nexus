@@ -110,7 +110,7 @@ export class AuthService extends Service {
     return row.value === "true" || row.value === "1";
   }
 
-  async createUser(input: { username: unknown; password: unknown; displayName?: unknown; role?: unknown; status?: unknown }): Promise<UserPublic> {
+  async createUser(input: { username: unknown; password: unknown; displayName?: unknown; role?: unknown; status?: unknown; canRunCommands?: unknown }): Promise<UserPublic> {
     const username = asString(input.username, "username", { min: 3, max: 32, pattern: USERNAME_RE });
     const password = asString(input.password, "password", { min: 8, max: 200 });
     const displayName = input.displayName === undefined || input.displayName === null || input.displayName === ""
@@ -120,6 +120,10 @@ export class AuthService extends Service {
     if (input.role !== undefined && input.role !== "user" && input.role !== "superadmin" && input.role !== "admin") {
       throw new HttpError(400, "VALIDATION_ERROR", "role must be user, admin or superadmin");
     }
+    if (input.canRunCommands !== undefined && typeof input.canRunCommands !== "boolean") {
+      throw new HttpError(400, "VALIDATION_ERROR", "canRunCommands must be a boolean");
+    }
+    const canRunCommands = input.canRunCommands === true;
     const status: UserStatus = input.status === "disabled" ? "disabled" : "active";
     const dup = this.db.get<any>("SELECT id FROM users WHERE username = ? COLLATE NOCASE", username);
     if (dup) throw new HttpError(409, "USERNAME_TAKEN", "Username is already taken");
@@ -127,8 +131,8 @@ export class AuthService extends Service {
     const now = nowIso();
     const passwordHash = await hashPassword(password);
     this.db.run(
-      "INSERT INTO users (id, username, display_name, password_hash, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      id, username, displayName, passwordHash, role, status, now, now,
+      "INSERT INTO users (id, username, display_name, password_hash, role, status, can_run_commands, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      id, username, displayName, passwordHash, role, status, canRunCommands ? 1 : 0, now, now,
     );
     // li agent is the built-in default agent on every Nexus system.
     try {
@@ -175,6 +179,12 @@ export class AuthService extends Service {
       }
       sets.push("role = ?");
       params.push(patch.role);
+    }
+    if (patch.canRunCommands !== undefined) {
+      if (actor.role !== "superadmin") throw new HttpError(403, "FORBIDDEN", "Only superadmin can change command permission");
+      if (typeof patch.canRunCommands !== "boolean") throw new HttpError(400, "VALIDATION_ERROR", "canRunCommands must be a boolean");
+      sets.push("can_run_commands = ?");
+      params.push(patch.canRunCommands ? 1 : 0);
     }
     if (patch.status !== undefined) {
       if (patch.status !== "active" && patch.status !== "disabled") throw new HttpError(400, "VALIDATION_ERROR", "status must be active or disabled");
@@ -504,7 +514,7 @@ export class AuthService extends Service {
       const actor = await this.requireAdmin(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
-      const user = await this.createUser({ username: body.username, password: body.password, displayName: body.displayName, role: body.role, status: body.status });
+      const user = await this.createUser({ username: body.username, password: body.password, displayName: body.displayName, role: body.role, status: body.status, canRunCommands: body.canRunCommands });
       this.auditLog(actor, "user.create", "user", user.id, { username: user.username, role: user.role });
       rc.sendJson(201, { user: this.getUserWithGrants(user.id) || user });
     });

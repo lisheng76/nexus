@@ -1028,3 +1028,22 @@ test('failed local searches return a practical answer and a retry time instead o
   const county=await run({prompt:'阜新蒙古族自治县有什么推荐的餐馆'});
   assert.match(county.text,/阜新蒙古族自治县.*餐馆/);assert.match(county.text,/地图/);assert.doesNotMatch(county.text,/自治县县|请补充所在城市/);
 });
+
+test('explicit command permission enables run_command for a normal user without host_info or admin shortcuts',async t=>{
+  let seenTools=null;
+  const {run,events,workspace}=await fixture(t,({tools})=>{
+    if(tools){seenTools=tools;return message('',tool('run_command',{command:'node -v'}));}
+    return message('done');
+  });
+  const r=await run({prompt:'测试命令执行权限',ctx:{workspace,userRole:'user',canRunCommands:true},maxIterations:3});
+  assert.ok(seenTools?.some(t=>t.function.name==='run_command'));
+  assert.ok(!seenTools?.some(t=>t.function.name==='host_info'));
+  const ran=events.find(e=>e[1]==='run_command');
+  assert.ok(ran);assert.equal(ran[3],false);assert.match(ran[2],/v\d+/);
+  const host=await BUILTIN_TOOLS.find(t=>t.name==='host_info').exec({workspace,userRole:'user',canRunCommands:true},{});
+  assert.equal(host.isError,true);
+  let normalTools=null;
+  const {run:runNormal}=await fixture(t,({tools})=>{normalTools=tools;return message('done');});
+  await runNormal({prompt:'测试命令执行权限',ctx:{workspace,userRole:'user'}});
+  assert.ok(!normalTools?.some(t=>t.function.name==='run_command'));
+});

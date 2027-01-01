@@ -922,6 +922,7 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
       userId: agentic.shared ? undefined : input.userId,
       shared: agentic.shared,
       userRole: String((agentic as any).userRole || "user"),
+      canRunCommands: !!(agentic as any).canRunCommands,
       db: (agentic as any).db,
       memoryRoot: agentic.memoryRoot,
       reviews:agentic.reviews,agentId:agentic.agentId,

@@ -1,4 +1,5 @@
 import type { AgenticContext } from './builtin-tools.js';
+import {canRunHostCommands} from './permissions.js';
 import {adaptation,type Trace} from './adaptation.js';
 import {experience,profile} from './experience.js';
 import {transfer} from './transfer.js';
@@ -122,7 +123,9 @@ export function personalPolicy(ctx:AgenticContext,request:string,topic=request) 
     try {writeFileSync(tmp,lines.join('\n'),{flag:'wx',mode:0o600});renameSync(tmp,file);} finally {rmSync(tmp,{force:true});}
   }
   const allowed=new Set(knownTools);
-  if(ctx.userRole!=='superadmin'){allowed.delete('run_command');allowed.delete('host_info');}
+  const canRun=canRunHostCommands(ctx);
+  if(ctx.userRole!=='superadmin')allowed.delete('host_info');
+  if(!canRun)allowed.delete('run_command');
   const historyFor=(k:string,s:State)=>{
     type Sample={tools:string;outcome:string};
     const rows=db.all<Sample>('SELECT tools,outcome FROM li_task_metrics WHERE owner=? AND kind=? AND id>? ORDER BY id DESC LIMIT 30',userId,k,s.after||0);
@@ -134,12 +137,12 @@ export function personalPolicy(ctx:AgenticContext,request:string,topic=request) 
   };
   const read=(k:string):State=>JSON.parse(db.get<{state:string}>('SELECT state FROM li_personal_policy WHERE owner=? AND kind=?',userId,k)?.state||'null') || fresh();
   try {
-    methods=experience(db,userId,kind,ctx.userRole==='superadmin',request);
+    methods=experience(db,userId,kind,canRun,request);
     db.run('CREATE TABLE IF NOT EXISTS li_personal_policy(owner TEXT,kind TEXT,state TEXT NOT NULL,PRIMARY KEY(owner,kind))');
     db.run(`CREATE TABLE IF NOT EXISTS li_task_metrics(id INTEGER PRIMARY KEY,owner TEXT,kind TEXT,version INTEGER,at TEXT,
       outcome TEXT,rounds INTEGER,calls INTEGER,errors INTEGER,repeats INTEGER,first_ms INTEGER,ms INTEGER,tools TEXT)`);
     db.run('CREATE INDEX IF NOT EXISTS li_metrics_owner ON li_task_metrics(owner,id)');
-    memory=taskMemory(db,userId,kind,request,ctx.userRole==='superadmin');
+    memory=taskMemory(db,userId,kind,request,canRun);
     if (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'")) db.run(`CREATE TRIGGER IF NOT EXISTS li_metrics_delete_user AFTER DELETE ON users BEGIN
       DELETE FROM li_task_metrics WHERE owner=OLD.id; DELETE FROM li_personal_policy WHERE owner=OLD.id; END`);
     const save=(k:string,s:State)=>db.run('INSERT INTO li_personal_policy VALUES(?,?,?) ON CONFLICT(owner,kind) DO UPDATE SET state=excluded.state',userId,k,JSON.stringify(s));
@@ -167,7 +170,7 @@ export function personalPolicy(ctx:AgenticContext,request:string,topic=request) 
       LEFT JOIN li_personal_policy p ON p.owner=m.owner AND p.kind=m.kind
       WHERE m.owner=? AND m.id>max(?,coalesce(json_extract(p.state,'$.after'),0)) AND m.calls>0 AND m.at>?
       AND m.tools LIKE '%"transfer":%' ORDER BY m.id DESC LIMIT 60`,userId,initial.after||0,new Date(Date.now()-30*86400000).toISOString()),allowed,kind,request,adaptive.trace);
-    const active=initial.current.filter(k=>Object.hasOwn(rules,k) && (k!=='run_command'||ctx.userRole==='superadmin'));
+    const active=initial.current.filter(k=>Object.hasOwn(rules,k) && (k!=='run_command'||canRun));
     const failed=new Set<Rule>();
     let calls=0,cost=0,ignore=correction(request),finished=false;
     let errors=0,repeats=0,rounds=0,firstMs:number|null=null;
@@ -259,7 +262,7 @@ export function personalPolicy(ctx:AgenticContext,request:string,topic=request) 
             } else if (m.n>=3) {
               const next=(Object.keys(rules) as Rule[]).filter(k=>!s.current.includes(k) && k!==s.rejected && (s.misses[k]||0)>=2)
                 .sort((a,b)=>s.misses[b]!-s.misses[a]!)[0];
-              if (next && !s.regressions && rules[next].length<=100 && (next!=='run_command'||ctx.userRole==='superadmin')) {
+              if (next && !s.regressions && rules[next].length<=100 && (next!=='run_command'||canRun)) {
                 s.backup=s.current;s.current=[...s.current.slice(-1),next];s.version++;s.phase='trial';
                 delete s.reference;delete s.window;delete s.regressions;
                 s.reason=`${next} 在 ${s.misses[next]} 次同类任务出现低效或错误，试用一项修正`;s.streak=0;
