@@ -2,8 +2,9 @@
 // memory read/write, skill load/save, and recursive delegation.
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {fileAt,inventory} from '../../../skills/src/packages.js';
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { getMcpPool } from "./mcp-client.js";
 import { webSearch,resolveSearchConfig,searchCount } from "./web-search.js";
@@ -234,10 +235,36 @@ function memoryUpdate(ctx: AgenticContext, id: string, title: string | undefined
   return `记忆已更新：${row.id}「${nextTitle}」`;
 }
 
+const loadedResources=new WeakMap<AgenticContext,Map<string,string>>();
+export async function releaseSkillResources(ctx:AgenticContext){
+  const dirs=loadedResources.get(ctx);
+  if(!dirs)return;
+  loadedResources.delete(ctx);
+  for(const path of dirs.values())await rm(path,{recursive:true,force:true}).catch(()=>{});
+}
 function skillLoad(ctx: AgenticContext, nameOrId: string): string {
   const row = findSkill(ctx,nameOrId);
   const notes=ctx.learning?.load(row) || '';
-  return `# 技能：${row.name} (${row.id})${notes}\n\n${String(row.content || row.description || "").slice(0, 30000)}`;
+  let resources='';
+  if(ctx.db?.dataDir&&!ctx.shared&&!ctx.childMode&&/^[\w-]+$/.test(row.id)&&['user','admin','system'].includes(row.scope)){
+    const dir=join(ctx.db.dataDir,'skills',row.scope,row.id);
+    const files=inventory(dir).filter(f=>f.path.toLowerCase()!=='skill.md');
+    if(files.length){
+      const cache=loadedResources.get(ctx)??new Map<string,string>();
+      let local=cache.get(row.id);
+      if(!local){
+        local=mkdtempSync(join(ctx.workspace,'.nexus-skill-'));
+        cache.set(row.id,local);loadedResources.set(ctx,cache);
+        for(const f of files){
+          const dest=join(local,f.path);mkdirSync(dirname(dest),{recursive:true});
+          writeFileSync(dest,readFileSync(fileAt(dir,f.path)),{flag:'wx'});
+        }
+        writeFileSync(join(local,'SKILL.md'),row.content,{flag:'wx'});
+      }
+      resources=`\n临时技能目录 ${JSON.stringify(local)}，相对路径以此为准，交付物须保存到该目录外的工作区。先检查脚本，遵守当前请求和执行权限。资源 ${JSON.stringify(files.map(f=>f.path)).slice(0,5000)}\n`;
+    }
+  }
+  return `# 技能：${row.name} (${row.id})${notes}${resources}\n\n${String(row.content || row.description || "").slice(0, 30000)}`;
 }
 
 function skillSave(ctx: AgenticContext, name: string, description: string, content: string, tags: string[]): string {

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import SkillFiles,{SkillInstaller} from './SkillFiles';
 import { ApiError, api } from "./api";
 import LearningCenter from './LearningCenter';
 
@@ -39,6 +40,8 @@ function LearningSettings({onPublish}:{onPublish:()=>Promise<void>}) {
 }
 
 export function SkillsTab({ role }: { role: string }) {
+  const editor=useRef<HTMLElement>(null);
+  const [filter,setFilter]=useState('');
   const [learningOpen,setLearningOpen]=useState(false);
   const [items, setItems] = useState<any[]>([]);
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
@@ -52,7 +55,8 @@ export function SkillsTab({ role }: { role: string }) {
   function startEdit(s: any) {
     setErr(""); setMsg("");
     setShowForm(true);
-    if (!s) { setEditing(null); setForm({ name: "", description: "", content: "", tags: "", scope: role === "superadmin" ? "system" : role === "admin" ? "admin" : "user", enabled: true }); return; }
+    requestAnimationFrame(()=>editor.current?.scrollIntoView({block:'start'}));
+    if (!s) { setEditing(null); setForm({ name: "", description: "", content: "", tags: "", scope: "user", enabled: true }); return; }
     setEditing(s);
     setForm({ name: s.name, description: s.description || "", content: s.content || "", tags: (s.tags || []).join(", "), scope: s.scope, enabled: s.enabled });
   }
@@ -60,36 +64,38 @@ export function SkillsTab({ role }: { role: string }) {
     e.preventDefault(); setErr(""); setMsg("");
     try {
       const body = { ...form, tags: form.tags };
-      if (editing) { await api(`/api/v1/skills/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) }); setMsg("技能已更新"); }
-      else { await api("/api/v1/skills", { method: "POST", body: JSON.stringify(body) }); setMsg("技能已创建"); }
-      setShowForm(false); setEditing(null); await load();
+      const result=await api<{skill:any}>(editing?`/api/v1/skills/${editing.id}`:'/api/v1/skills',{method:editing?'PATCH':'POST',body:JSON.stringify(body)});
+      setEditing(result.skill);setMsg(editing?'技能已更新':'技能已创建，可继续添加脚本和资源文件');await load();
     } catch (e) { setErr(errMessage(e)); }
   }
   async function remove(s: any) {
     if (!confirm(`删除技能 ${s.name}？`)) return;
-    try { await api(`/api/v1/skills/${s.id}`, { method: "DELETE" }); setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
+    try { await api(`/api/v1/skills/${s.id}`, { method: "DELETE" }); if(editing?.id===s.id){setEditing(null);setShowForm(false);} setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
   }
   const learning=items.find(s=>s.builtin&&s.id==='agent-self-improvement');
-  const regular=items.filter(s=>s!==learning);
+  const regular=items.filter(s=>s!==learning&&[s.name,s.description,...s.tags].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  const readonly=!!editing&&!editing.canManage;
   return (
     <div className="stack">
-      {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
-      {msg && <div className="banner ok">{msg}</div>}
+      {!showForm&&err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
+      {!showForm&&msg && <div className="banner ok">{msg}</div>}
       {learning&&<section className="card">
         <div className="card-head"><h3>自学习技能 <span className="badge">内置</span></h3>
           <button className="primary small-btn" type="button" aria-expanded={learningOpen} onClick={()=>setLearningOpen(!learningOpen)}>{learningOpen?'收起设置':'自学习设置'}</button></div>
-          <b>agent-self-improvement</b><p className="muted small">按智能体设置手动复盘、定时学习、模型与预算。</p>
+          <button type="button" className="skill-link" onClick={()=>setLearningOpen(!learningOpen)}>agent-self-improvement</button><p className="muted small">按智能体设置手动复盘、定时学习、模型与预算。</p>
           {learningOpen&&<LearningSettings onPublish={load}/>}
           <details><summary>查看技能说明</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{learning.content}</pre></details>
       </section>}
+      <SkillInstaller onChange={load}/>
       <section className="card">
-        <div className="card-head"><h3>其他技能（{regular.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建技能</button></div>
+        <div className="card-head"><h3>技能列表（{regular.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建技能</button></div>
+        <div className="inline-form"><input type="search" placeholder="搜索名称、说明或标签" value={filter} onChange={e=>setFilter(e.target.value)}/><button type="button" onClick={()=>void load()}>刷新</button></div>
         <table className="table">
           <thead><tr><th>名称</th><th>级别</th><th>标签</th><th>状态</th><th></th></tr></thead>
           <tbody>
             {regular.map((s) => (
               <tr key={s.id}>
-                <td><b>{s.name}</b><div className="muted small">{s.description}</div></td>
+                <td><button type="button" className="skill-link" onClick={()=>startEdit(s)}>{s.name}</button><div className="muted small">{s.description}</div></td>
                 <td>{SCOPE_LABEL[s.scope] || s.scope}</td>
                 <td className="muted small">{(s.tags || []).join(", ") || "-"}</td>
                 <td>{s.enabled ? "启用" : "禁用"}</td>
@@ -101,17 +107,27 @@ export function SkillsTab({ role }: { role: string }) {
         </table>
       </section>
       {showForm && (
-        <section className="card">
-          <h3>{editing ? `编辑技能：${editing.name}` : "新建技能"}</h3>
-          <form className="form" onSubmit={save}>
+        <section className="card skill-panel" ref={editor}>
+          <div className="card-head"><h3>{editing ? `${readonly?'查看':'编辑'}技能：${editing.name}` : "新建技能"}</h3><button type="button" onClick={()=>{setShowForm(false);setEditing(null);}}>关闭</button></div>
+          {err&&<div role="alert" className="banner error">{err}</div>}{msg&&<div className="banner ok">{msg}</div>}
+          {readonly&&<button type="button" onClick={async()=>{
+            try{
+              const {installed}=await api<{installed:string[]}>(`/api/v1/skills/${editing.id}/copy`,{method:'POST'});
+              const {skills}=await api<{skills:any[]}>('/api/v1/skills');setItems(skills);
+              const copy=skills.find(s=>s.scope==='user'&&s.name===installed[0]&&s.canManage);
+              if(copy)startEdit(copy);
+            }catch(e){setErr(errMessage(e));}
+          }}>复制为个人技能并编辑</button>}
+          <form onSubmit={save}><fieldset disabled={readonly} className="form">
             <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
             <label>描述<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
-            <label>级别<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>{SCOPES.filter((s) => canUseScope(role, s)).map((s) => <option key={s} value={s}>{SCOPE_LABEL[s]}</option>)}</select></label>
+            <label>级别<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>{SCOPES.filter((s) => s===form.scope||canUseScope(role, s)).map((s) => <option key={s} value={s}>{SCOPE_LABEL[s]}</option>)}</select></label>
             <label>标签（逗号分隔）<input value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} /></label>
             <label>SKILL.md 内容<textarea rows={8} value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} /></label>
             <label className="check-row"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />启用</label>
-            <div className="form-actions"><button className="primary" type="submit">{editing ? "保存" : "创建"}</button><button type="button" onClick={() => { setShowForm(false); setEditing(null); }}>取消</button></div>
-          </form>
+            {!readonly&&<div className="form-actions"><button className="primary" type="submit">{editing ? "保存技能说明" : "创建并添加文件"}</button><button type="button" onClick={() => { setShowForm(false); setEditing(null); }}>取消</button></div>}
+          </fieldset></form>
+          {editing&&<SkillFiles key={editing.id} id={editing.id} editable={!readonly}/>}
         </section>
       )}
     </div>

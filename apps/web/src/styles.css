@@ -77,6 +77,16 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .agent-personal-panel input[type="checkbox"] { width: auto; }
 .agent-personal-panel fieldset, .agent-personal-panel select { min-width: 0; max-width: 100%; }
 .agent-personal-panel fieldset { grid-template-columns: minmax(0, 1fr); }
+.skill-panel { min-width: 0; scroll-margin-top: 12px; overflow-wrap: anywhere; }
+.skill-panel fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.skill-panel .inline-form input { flex: 1; min-width: 0; }
+.skill-panel textarea { font-family: monospace; tab-size: 2; }
+.skill-panel .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+button.skill-link, .table td button.skill-link { background: none; color: var(--accent); font-weight: 600; padding: 3px 0; border: none; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+button.skill-link:hover { text-decoration: underline; }
+.skill-assets { max-height: 19rem; overflow: auto; margin: 10px 0; }
+.skill-assets .actions { padding: 5px 0; border-bottom: 1px solid var(--border); }
+.skill-assets .skill-link { flex: 1 1 130px; }
 .table .agent-alias-input { width: 130px; max-width: 100%; height: 28px; padding: 3px 6px; font-size: 0.78rem; }
 .agents-table th, .agents-table td { padding: 6px 5px; font-size: 0.8rem; }
 .agents-table td .muted.small { font-size: 0.72rem; }

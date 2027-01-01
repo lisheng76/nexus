@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api";
 import FileContentPanel from "./FileContentPanel";
 import HostFilesView from "./HostFilesView";
+import {folderInput,uploadWorkspace} from './skillUploads';
 import { FileClipboardProvider, useFileTools } from "./FileTools";
 
 type FileEntry = { name: string; path: string; type: "file" | "dir"; size: number; mtimeMs: number };
@@ -13,17 +14,6 @@ function errMessage(e: unknown): string {
 }
 function isTextName(name: string): boolean {
   return /\.(txt|md|markdown|json|jsonc|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|xhtml|xml|csv|yml|yaml|toml|ini|log|sh|ps1|sql)$/i.test(name);
-}
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const s = String(reader.result || "");
-      resolve(s.includes(",") ? s.slice(s.indexOf(",") + 1) : s);
-    };
-    reader.onerror = () => reject(reader.error || new Error("read failed"));
-    reader.readAsDataURL(file);
-  });
 }
 function fmtSize(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -95,12 +85,7 @@ function WorkspaceFiles() {
     if (!files || !files.length) return;
     setBusy(true); setError(""); setMsg("");
     try {
-      for (const file of Array.from(files)) {
-        const dataBase64 = await fileToBase64(file);
-        const target = path ? `${path}/${file.name}` : file.name;
-        await api("/api/v1/files/upload", { method: "POST", body: JSON.stringify({ path: target, name: file.name, dataBase64 }) });
-      }
-      setMsg(`已上传 ${files.length} 个文件`);
+      setMsg(await uploadWorkspace(Array.from(files),path));
       await load(path);
     } catch (e) { setError(errMessage(e)); }
     finally { setBusy(false); }
@@ -163,7 +148,8 @@ function WorkspaceFiles() {
             ))}
           </div>
           <div className="files-toolbar-actions">
-            <label className="attach-btn">上传文件<input type="file" multiple hidden onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} /></label>
+            <label className="attach-btn">上传文件<input type="file" multiple hidden disabled={busy} onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} /></label>
+            <label className="attach-btn" title="含 SKILL.md 的文件夹自动导入个人技能">上传文件夹<input type="file" {...folderInput} multiple hidden disabled={busy} onChange={e=>{void uploadFiles(e.target.files);e.target.value='';}}/></label>
             <button type="button" onClick={mkdir}>新建文件夹</button>
             <button type="button" onClick={() => { setShowSnapshots((v) => !v); void loadSnapshots(); }}>快照 ({snapshots.length})</button>
             <button type="button" onClick={() => void load(path)}>刷新</button>

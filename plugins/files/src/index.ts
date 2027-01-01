@@ -9,6 +9,7 @@ import type { UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, randomToken, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 import { previewFile, WebPreviews } from "./web-preview";
+import {workspaceImport} from '../../skills/src/packages';
 import { fileError, transfer, transferStep, writableDirectory, type Endpoint } from "./transfer";
 
 declare module "@deepseek-ai/cordis" {
@@ -48,7 +49,7 @@ function crc32(buf: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function createZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
+export function createZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
   const now = new Date();
   const dosTime = ((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31);
   const dosDate = (((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31);
@@ -61,7 +62,7 @@ function createZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer
     const data = entry.data;
     const crc = crc32(data);
     let method = 8;
-    let comp = deflateRawSync(data);
+    let comp: Buffer = deflateRawSync(data);
     if (comp.length >= data.length) { method = 0; comp = data; }
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
@@ -226,7 +227,7 @@ export function normalizeRelPath(raw: unknown, opts: { allowEmpty?: boolean } = 
 }
 
 export class FilesService extends Service {
-  static inject = ["db", "http", "auth"] as string[];
+  static inject = ["db", "http", "auth", "audit"] as string[];
   private previews: WebPreviews;
   private searches = new Map<string, { key: string; walk: AsyncGenerator<FileEntry | null>; timer: NodeJS.Timeout }>();
 
@@ -387,6 +388,17 @@ export class FilesService extends Service {
       const buf = Buffer.from(rawB64, "base64");
       if (buf.length > MAX_UPLOAD_BYTES) throw new HttpError(413, "FILE_TOO_LARGE", "Upload exceeds 32MB limit");
       const res = await this.saveUpload(user.id, rel, buf);
+      if(body.detectSkill!==false&&(/\.zip$/i.test(rel)||basename(rel).toLowerCase()==='skill.md')){
+        try{
+          const selection=Array.isArray(body.skillFiles)?body.skillFiles.map(String):undefined;
+          const installed=workspaceImport(this.db,user.id,rel,selection);
+          try{this.audit?.log(user,'skill.import','workspace_file',rel,{installed});}catch{console.warn('Skill upload audit unavailable');}
+          return rc.sendJson(201,{...res,installed});
+        }catch(e){
+          const warning=e instanceof HttpError?e.message:'技能导入失败，请检查文件';
+          return rc.sendJson(201,{...res,skillWarning:warning==='未找到 SKILL.md'&&!body.skillPackage?undefined:warning});
+        }
+      }
       rc.sendJson(201, res);
     });
     // ---- Workspace file sharing (anonymous read-only link, safe for generated web pages) ----

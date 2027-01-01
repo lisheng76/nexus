@@ -29,6 +29,7 @@ import {failureAdvice,onlineLearning} from './online-learning.js';
 import {technicalSearch,consult,offlineRequest} from './technical-search.js';
 import {
   BUILTIN_TOOLS,
+  releaseSkillResources,
   execMcpTool,
   loadMcpToolBindings,
   maybeOffload,
@@ -195,7 +196,7 @@ export async function runAgenticLoop(opts: AgenticLoopOptions): Promise<AgenticL
     return result;
   } catch (error) {
     session.finish('异常');throw error;
-  } finally {opts.live?.close();}
+  } finally {opts.live?.close();await releaseSkillResources(ctx);}
 }
 
 const readOnly = new Set(['host_info','verify_artifact','read_file', 'list_dir', 'grep', 'web_search', 'memory_search', 'skill_load']);

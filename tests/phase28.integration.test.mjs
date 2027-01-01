@@ -6,10 +6,29 @@ import { dirname, join, resolve } from "node:path";
 import net from "node:net";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import {createZipBuffer} from '../plugins/files/src/index.ts';
+import {publicIP,sourceURL} from '../plugins/skills/src/download.ts';
+import {unpack} from '../plugins/skills/src/packages.ts';
+import {BUILTIN_TOOLS,releaseSkillResources} from '../plugins/agents/src/agentic/builtin-tools.ts';
+import {DatabaseSync} from 'node:sqlite';
+import {readFile,readdir} from 'node:fs/promises';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('skill packages validate file paths, checksums and public sources',()=>{
+  for(const name of ['../outside','/root','C:/test','nested/../test','a/.env','a/COM1.txt']){
+    assert.throws(()=>unpack(createZipBuffer([{name,data:Buffer.from('x')}])),/路径/);
+  }
+  const damaged=createZipBuffer([{name:'SKILL.md',data:Buffer.from('x')}]);damaged[38]^=1;
+  assert.throws(()=>unpack(damaged));
+  for(const ip of ['127.0.0.1','10.144.144.1','169.254.169.254','192.168.1.1','::1','100.64.1.2'])assert.equal(publicIP(ip),false);
+  assert.equal(publicIP('1.1.1.1'),true);
+  assert.throws(()=>sourceURL('file:///tmp/test'));
+  const source=sourceURL('https://github.com/org/repo/tree/main/skills/hello');
+  assert.equal(source.url.href,'https://codeload.github.com/org/repo/zip/main');assert.equal(source.subdir,'skills/hello');
+});
 
 async function freePort() {
   return await new Promise((resolvePort, reject) => {
@@ -102,6 +121,42 @@ test("Phase 28: three-tier permissions, skills/MCP/memory resources, plugin scop
   assert.ok(list.data.skills.some((s) => s.name === "SystemSkill"));
   assert.ok(list.data.skills.some((s) => s.name === "AdminSkill"));
   assert.ok(list.data.skills.some((s) => s.name === "UserSkill"));
+  const upload=(path,data)=>user.api('POST','/api/v1/files/upload',{path,dataBase64:Buffer.from(data).toString('base64')});
+  const archive=createZipBuffer([{name:'demo/SKILL.md',data:Buffer.from('---\nname: mine-demo\ndescription: 用户私有技能\n---\nhello')},
+    {name:'demo/scripts/run.py',data:Buffer.from('print(1)\n'.repeat(100))},{name:'demo/assets/图.bin',data:Buffer.from([0,1,255])}]);
+  const zipped=await upload('my-skill.zip',archive);
+  assert.deepEqual(zipped.data.installed,['mine-demo'],JSON.stringify(zipped.data));
+  assert.match((await upload('same.zip',archive)).data.skillWarning,/同名/);
+  await upload('projects/second/scripts/demo.js','function demo(){}');
+  assert.deepEqual((await upload('projects/second/SKILL.md','# folder-demo')).data.installed,['folder-demo']);
+  const imported=(await user.api('GET','/api/v1/skills?q=mine-demo')).data.skills[0];
+  assert.equal(imported.ownerUserId,usrId);assert.equal(imported.scope,'user');assert.equal(imported.enabled,true);
+  assert.equal((await manager.api('GET','/api/v1/skills?q=mine-demo')).data.skills.length,0);
+  const endpoint='/api/v1/skills/'+imported.id+'/files';
+  assert.equal((await manager.api('GET',endpoint)).status,404);
+  assert.equal((await manager.api('PUT',endpoint,{path:'oops',dataBase64:''})).status,404);
+  assert.equal((await user.api('GET',endpoint)).data.files.length,2);
+  assert.equal((await user.api('GET',endpoint+'?path='+encodeURIComponent('assets/图.bin'))).data.dataBase64,'AAH/');
+  assert.equal((await user.api('PUT',endpoint,{path:'../oops',dataBase64:''})).status,400);
+  const write={path:'scripts/run.py',dataBase64:Buffer.from('print(2)').toString('base64')};
+  assert.equal((await user.api('PUT',endpoint,write)).status,409);
+  assert.equal((await user.api('PUT',endpoint,{...write,replace:true})).status,200);
+  assert.equal((await user.api('PUT',endpoint,{...write,path:'references/note.txt'})).status,200);
+  assert.equal((await user.api('DELETE',endpoint+'?path=references%2Fnote.txt')).status,200);
+  assert.equal((await user.api('POST','/api/v1/skills/install',{url:'https://127.0.0.1/test.zip'})).status,400);
+  assert.deepEqual((await user.api('POST',`/api/v1/skills/${sysSkill.data.skill.id}/copy`)).data.installed,['SystemSkill']);
+  const sql=new DatabaseSync(join(dataDir,'nexus.db'));
+  try{
+    const db={dataDir,...Object.fromEntries(['get','all','run'].map(k=>[k,(q,...args)=>sql.prepare(q)[k](...args)]))};
+    const ctx={db,userId:usrId,workspace:fsDir};
+    const loader=BUILTIN_TOOLS.find(t=>t.name==='skill_load');
+    const result=await loader.exec(ctx,{name:'mine-demo'});
+    assert.match(result.text,/scripts\/run.py/);
+    const dir=(await readdir(fsDir)).find(v=>v.startsWith('.nexus-skill-'));
+    assert.equal(await readFile(join(fsDir,dir,'scripts/run.py'),'utf8'),'print(2)');
+    await releaseSkillResources(ctx);assert.ok(!(await readdir(fsDir)).includes(dir));
+    assert.equal((await loader.exec({...ctx,userId:mgrId},{name:'mine-demo'})).isError,true);
+  }finally{sql.close();}
   // Admin denies AdminSkill to user via grant override
   assert.equal((await manager.api("PUT", `/api/v1/skills/${mgrSkillId}/grants`, { userId: usrId, granted: false })).status, 200);
   list = await user.api("GET", "/api/v1/skills");

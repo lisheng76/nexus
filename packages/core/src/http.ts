@@ -322,7 +322,7 @@ export class HttpServer extends Service {
           bodyPromise = new Promise<T>((resolveBody, rejectBody) => {
             const chunks: Buffer[] = [];
             let size = 0;
-            const limit = 4 * 1024 * 1024;
+            const limit = (req.method==='POST'&&url.pathname==='/api/v1/files/upload'||req.method==='PUT'&&/^\/api\/v1\/skills\/[^/]+\/files$/.test(url.pathname)?44:4) * 1024 * 1024;
             req.on("data", (chunk: Buffer) => {
               size += chunk.length;
               if (size > limit) {

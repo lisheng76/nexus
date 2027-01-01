@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {assetPath,fileAt,install,invalid,inventory,maxBytes,workspaceImport} from './packages';
+import {download} from './download';
 import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
 import { HttpError, asString, isRecord, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
@@ -67,7 +69,7 @@ function rowToSkill(r: any, user: UserPublic, grant: number | null) {
 }
 
 export class SkillsService extends Service {
-  static inject = ["db", "http", "auth", "rbac"] as string[];
+  static inject = ["db", "http", "auth", "rbac", "audit"] as string[];
   constructor(ctx: Context) {
     super(ctx, "skills");
     const http = ctx.http as HttpServer;
@@ -103,7 +105,8 @@ export class SkillsService extends Service {
       const scope = this.assertScope(user, normScope(body.scope));
       const name = asString(body.name, "name", { min: 1, max: 120 });
       const description = typeof body.description === "string" ? body.description.slice(0, 1000) : "";
-      const content = typeof body.content === "string" ? body.content.slice(0, 200_000) : "";
+      const content = typeof body.content === "string" ? body.content : "";
+      if(content.length>200000)invalid('技能说明超过 20 万字符');
       const tags = parseTags(body.tags);
       const enabled = body.enabled === undefined ? true : !!body.enabled;
       const id = newId("skl");
@@ -115,6 +118,63 @@ export class SkillsService extends Service {
       this.writeSkillFile(id, scope, name, description, content);
       this.auditLog(user, "skill.create", id, { scope, name });
       rc.sendJson(201, { skill: rowToSkill(db.get<any>("SELECT * FROM skills WHERE id = ?", id), user, null) });
+    });
+
+    http.post('/api/v1/skills/install',async rc=>{
+      const user=await this.requireUser(rc),body=await rc.readJson();
+      if(!isRecord(body))invalid('需要技能来源');
+      let installed:string[];
+      if(typeof body.url==='string'){
+        const files=await download(body.url.trim());
+        installed=install(db,user.id,files,'imported-skill');
+      }else if(typeof body.path==='string')installed=workspaceImport(db,user.id,body.path);
+      else invalid('请输入网址或工作区路径');
+      this.auditLog(user,'skill.import',user.id,{installed});
+      rc.sendJson(201,{installed});
+    });
+
+    http.post('/api/v1/skills/:id/copy',async rc=>{
+      const user=await this.requireUser(rc),row=this.requireSkill(rc.params.id);
+      if(!canSee(user,row,this.grantFor('skill',row.id,user.id)))throw new HttpError(404,'SKILL_NOT_FOUND','技能不可用');
+      const root=this.skillDir(normScope(row.scope),row.id);
+      const files=new Map(inventory(root).filter(f=>f.path.toLowerCase()!=='skill.md').map(f=>[f.path,readFileSync(fileAt(root,f.path))]));
+      files.set('SKILL.md',Buffer.from(row.content||`# ${row.name}\n${row.description}`));
+      const installed=install(db,user.id,files,row.name,row);
+      this.auditLog(user,'skill.copy',row.id,{installed});
+      rc.sendJson(201,{installed});
+    });
+
+    for(const method of ['get','put','delete'] as const)http[method]('/api/v1/skills/:id/files',async rc=>{
+      const user=await this.requireUser(rc);
+      const body=method==='put'?await rc.readJson():null;
+      const row=this.requireSkill(rc.params.id);
+      if(!canSee(user,row,this.grantFor('skill',row.id,user.id)))throw new HttpError(404,'SKILL_NOT_FOUND','技能不可用');
+      if(method!=='get'&&!canManage(user,row))throw new HttpError(403,'FORBIDDEN','无权修改该技能');
+      const root=this.skillDir(normScope(row.scope),row.id);
+      const list=()=>inventory(root).filter(f=>f.path.toLowerCase()!=='skill.md');
+      const path=method==='put'?body?.path:rc.query.get('path');
+      if(method==='get'&&path===null)return rc.sendJson(200,{files:list()});
+      const abs=fileAt(root,assetPath(path));
+      const exists=existsSync(abs);
+      if(method!=='put'&&!exists)throw new HttpError(404,'NO_FILE','文件不存在');
+      if(method==='get'){
+        const file=list().find(f=>f.path===path);
+        if(!file)invalid('文件不存在');
+        return rc.sendJson(200,{dataBase64:readFileSync(abs).toString('base64')});
+      }
+      const now=nowIso();
+      if(method==='put'){
+        if(typeof body.dataBase64!=='string'||body.dataBase64.length%4||/[^a-zA-Z0-9+/=]/.test(body.dataBase64))invalid('文件数据无效');
+        if(exists&&!body.replace)throw new HttpError(409,'FILE_EXISTS','同名文件已存在，请确认替换');
+        const data=Buffer.from(body.dataBase64,'base64'),all=inventory(root).filter(f=>f.path!==path);
+        if(all.length>=512||all.reduce((n,f)=>n+f.size,data.length)>maxBytes)invalid('每项技能最多 512 个文件、总计 32 MB');
+        mkdirSync(dirname(abs),{recursive:true});
+        const temp=join(root,newId('upload'));
+        try{writeFileSync(temp,data,{flag:'wx'});renameSync(temp,abs);}finally{rmSync(temp,{force:true});}
+      }else unlinkSync(abs);
+      db.run('UPDATE skills SET updated_at=? WHERE id=?',now,row.id);
+      this.auditLog(user,'skill.file.'+method,row.id,{path});
+      rc.sendJson(200,{files:list()});
     });
 
     http.get("/api/v1/skills/:id", async (rc) => {
@@ -147,24 +207,31 @@ export class SkillsService extends Service {
 
     http.patch("/api/v1/skills/:id", async (rc) => {
       const user = await this.requireUser(rc);
+      const body = await rc.readJson();
       const row = this.requireSkill(rc.params.id);
       if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this skill");
-      const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const name = body.name !== undefined ? asString(body.name, "name", { min: 1, max: 120 }) : String(row.name);
       const description = body.description !== undefined ? String(body.description).slice(0, 1000) : String(row.description || "");
-      const content = body.content !== undefined ? String(body.content).slice(0, 200_000) : String(row.content || "");
+      const content = body.content !== undefined ? String(body.content) : String(row.content || "");
+      if(content.length>200000)invalid('技能说明超过 20 万字符');
       const tags = body.tags !== undefined ? parseTags(body.tags) : (() => { try { return JSON.parse(row.tags_json || "[]"); } catch { return []; } })();
       const scope = body.scope !== undefined ? this.assertScope(user, normScope(body.scope)) : normScope(row.scope);
+      const assets=inventory(this.skillDir(normScope(row.scope),row.id)).filter(f=>f.path.toLowerCase()!=='skill.md');
+      if(assets.reduce((n,f)=>n+f.size,content.trim()?Buffer.byteLength(content):2*Buffer.byteLength(name+description)+64)>maxBytes)invalid('技能总计不能超过 32 MB');
       if (scope !== normScope(row.scope)) {
         if (user.role !== "superadmin" && scope === "system") throw new HttpError(403, "FORBIDDEN", "System scope requires superadmin");
         if (user.role === "user") throw new HttpError(403, "FORBIDDEN", "Cannot change scope");
+        const from=this.skillDir(normScope(row.scope),row.id),to=this.skillDir(scope,row.id);
+        if(existsSync(from)){
+          inventory(from);mkdirSync(dirname(to),{recursive:true});renameSync(from,to);
+        }
       }
       const enabled = body.enabled === undefined ? Number(row.enabled) !== 0 : !!body.enabled;
       const now = nowIso();
       db.run(
-        "UPDATE skills SET name = ?, description = ?, content = ?, tags_json = ?, scope = ?, enabled = ?, updated_at = ? WHERE id = ?",
-        name, description, content, JSON.stringify(tags), scope, enabled ? 1 : 0, now, row.id,
+        "UPDATE skills SET name = ?, description = ?, content = ?, tags_json = ?, scope = ?, owner_user_id = ?, enabled = ?, updated_at = ? WHERE id = ?",
+        name, description, content, JSON.stringify(tags), scope, scope===row.scope?row.owner_user_id:scope==='system'?null:user.id, enabled ? 1 : 0, now, row.id,
       );
       this.writeSkillFile(row.id, scope, name, description, content);
       this.auditLog(user, "skill.update", row.id, { scope, name, enabled });
