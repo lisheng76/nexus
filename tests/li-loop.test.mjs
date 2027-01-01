@@ -99,6 +99,51 @@ async function fixture(t, reply) {
   return {workspace,events,run};
 }
 
+test('latency advice needs matching independent tasks and retires after recovery',async()=>{
+  const {transfer}=await import('../plugins/agents/src/agentic/transfer.ts');
+  const {device}=await import('../plugins/agents/src/agentic/experience.ts');
+  function row(outcome='未确认',id=device,goal=''){
+    return {kind:'general',ms:50000,outcome,tools:JSON.stringify({_trace:{transfer:{device:id,goal,events:[]},resources:{cycles:{repeated:0},toolBatchMs:42000}}})};
+  }
+  const advise=rows=>transfer(()=>rows,new Set(),'general','task',{recommendations:[]}).start();
+  assert.equal(advise([row(),row(),row('未确认','other'),row('未确认',device,'image')]),'');
+  assert.match(advise([row(),row(),row()]),/工具等待/);
+  assert.equal(advise([row('完成'),row('完成'),row(),row(),row()]),'');
+});
+
+test('progress distinguishes new evidence, repeated checks, new goals and deliberate waits',async()=>{
+  const {taskProgress}=await import('../plugins/agents/src/agentic/progress.ts');
+  const next=taskProgress();
+  assert.ok(next(['1'],['a'],50000).gained);
+  assert.ok(next(['1'],['a'],100).pivot);
+  assert.ok(!next([],[],100).stuck);
+  assert.ok(next(['1'],['a'],100).stuck);
+  assert.ok(!next(['1'],['b'],30000).stuck);
+  assert.ok(next(['1','2'],['a'],30000).gained);
+  assert.ok(!next([],['a'],30000,true).repeated);
+  assert.ok(next([],['c'],30000).review);
+  assert.ok(!next([],['d'],30000).review);
+});
+
+test('identical parallel reads collapse but writes invalidate the following read',async t=>{
+  let calls=0;
+  const read=()=>tool('read_file',{path:'x.txt'});
+  const {run,events,workspace}=await fixture(t,()=>calls++?message('done'):message('',read(),read(),tool('write_file',{path:'x.txt',content:'new'}),read()));
+  await writeFile(join(workspace,'x.txt'),'old');
+  await run();const reads=events.filter(e=>e[1]==='read_file');
+  assert.equal(reads.length,2);assert.match(reads[0][2],/old/);assert.match(reads[1][2],/new/);
+});
+
+test('script edits cannot sustain an infinite loop of identical observations',async t=>{
+  let n=0,pivot=false;
+  const {run,workspace}=await fixture(t,({messages,tools})=>{
+    pivot ||= messages[0].content.includes('再次得到相同证据');
+    return tools?message('',tool('write_file',{path:'job.txt',content:String(++n)}),tool('run_command',{command:'node -v'})):message('done');
+  });
+  await run({ctx:{workspace,userRole:'superadmin'},maxIterations:12});
+  assert.equal(n,3);assert.ok(pivot);
+});
+
 test('degenerate output cannot become a successful answer and an unstreamed reply can recover',async t=>{
   let count=0;const {run}=await fixture(t,()=>message(++count===1?'foundations '.repeat(60):'恢复正常'));
   const result=await run();assert.equal(result.text,'恢复正常');assert.equal(count,2);

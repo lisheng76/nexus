@@ -111,6 +111,7 @@ export function personalPolicy(ctx:AgenticContext,request:string) {
         (trace?.online?` · 本轮恢复 ${trace.online.repairs}，重复故障提醒 ${trace.online.changes}，脚本定位 ${trace.online.diagnosed||0}，避免重跑 ${trace.online.avoided||0}`:'')+
         (trace?.partial?' · 部分成果':'')+
         (trace?.resources?.modelMs!==undefined?` · 主循环模型 ${trace.resources.modelMs}ms，工具批次 ${trace.resources.toolBatchMs}ms`:'')+
+        (trace?.resources?.cycles?` · 新增验收 ${trace.resources.cycles.gains} 批，重复证据 ${trace.resources.cycles.repeated} 批，复核 ${trace.resources.cycles.reviews} 次，合并读取 ${trace.resources.cycles.coalesced} 次`:'')+
         (trace?.resources?` · 上下文记忆 ${trace.resources.memories}，技能目录 ${trace.resources.skills}，MCP 服务 ${trace.resources.servers}，MCP 工具 ${trace.resources.bindings}，模型请求 ${trace.resources.modelCalls}，故障经验 ${trace.resources.repairHints}，自动读回 ${trace.resources.diagnosticReads}，手册检索 ${trace.resources.manualSearches}`:'')+
         (trace?.steps.filter(s=>s.repairRound!==undefined).map(s=>` · ${s.tool} 第 ${s.round} 轮失败，第 ${s.repairRound} 轮由 ${s.repairedBy} 恢复`).join('')||'')+
         (trace?.transfer?.events.filter(e=>e.offered).map(e=>e.offered===e.action?e.verified?' · 建议路径一致且校验通过':' · 建议路径一致，未验证':' · 改用其他路径').join('')||'');

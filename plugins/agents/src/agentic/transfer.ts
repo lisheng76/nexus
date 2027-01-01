@@ -5,7 +5,7 @@ import {outputGoal} from './delivery.js';
 // Learn transitions between observed states, independent of the wording or application.
 // No historical arguments, filenames, source text or commands are used for planning.
 type Event={state:string;action:string;verified:boolean;failed:boolean;offered?:string};
-export type Transfer={device:string;events:Event[]};
+export type Transfer={device:string;events:Event[];goal?:string};
 type Row={kind:string;outcome:string;tools:string;rounds:number;calls:number;ms:number};
 type Stats={n:number;done:number;proof:number;losses:number;calls:number;rounds:number;ms:number};
 const excluded=new Set(['skill_save','skill_revise','memory_save','memory_update','delegate']);
@@ -17,7 +17,8 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
   const goal=outputGoal(request);
   const events:Event[]=[];
   const repairs=new Map<Trace['steps'][number],{state:string;start:number;event:number}>();
-  trace.transfer={device,events};
+  trace.transfer={device,events,goal};
+  const recent:string[]=[];
   let state=goal?'start/'+goal:'',offered='',offset=0;
   const seen=new Set<string>();
   function load(){
@@ -25,6 +26,12 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
       const past:Trace|undefined=JSON.parse(row.tools)._trace;
       if(past?.transfer?.device!==device || !['完成','未确认','上限','停滞'].includes(row.outcome))continue;
       const complete=row.outcome==='完成' && !past.partial && (!past.delivery||past.delivery.total===past.delivery.verified);
+      const r=past.resources;
+      if(row.kind===kind&&past.transfer.goal===goal&&r?.cycles){
+        const slow=!complete&&row.ms>=30000;
+        recent.push(!slow?'':r.cycles.repeated>=2?'重复证据':(r.toolBatchMs||0)>row.ms/2?'工具等待':(r.modelMs||0)>row.ms/2?'模型等待':'');
+        if(recent.length>5)recent.shift();
+      }
       const voted=new Set<string>();
       for(const e of past.transfer.events){
         if(!valid(e.action)||voted.has(e.state))continue;
@@ -56,7 +63,16 @@ export function transfer(history:()=>Row[],allowed:Set<string>,kind:string,reque
     return `[个人步骤${label}] 相似执行条件下，下一步 ${next}，${s.done}/${s.n} 次完成。仅在仍有缺口且已授权时参考，重新确定参数，独立验证，勿重放操作。`;
   }
   return {
-    start:suggest,
+    start(){
+      if(!loaded){loaded=true;try{load();}catch{scores.clear();recent.length=0;}}
+      const route=suggest();
+      if(recent.length<3||!recent.slice(-2).some(Boolean))return route;
+      const issue=recent.find(v=>v&&recent.filter(x=>x===v).length>recent.length/2);
+      if(!issue)return route;
+      trace.recommendations.push('耗时复核 '+issue);
+      const advice=issue==='重复证据'?'复用已核实结果，同一检查无新信息就换方法。':issue==='工具等待'?'先小范围验证慢操作的可行性，分批保存中间结果，独立读取并发执行。':'将已知且无依赖的检查合并到同一轮，减少往返。';
+      return [route,`[同类任务耗时复盘] ${issue}。${advice}`].filter(Boolean).join('\n');
+    },
     prepared(){offset=trace.steps.length;},
     // An edit by itself is not proof. Credit a single intervening step only
     // after the original failed target passes the same command check.
