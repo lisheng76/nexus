@@ -953,6 +953,7 @@ export class AgentsService extends Service {
     const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? lookup : undefined,agent.id);
     if(!shared&&input.userId)await this.reviews?.ready().catch(()=>{});
     const hints=!shared&&input.userId?this.reviews?.hints(input.userId,agent.id,lookup):'';
+    if(!shared&&input.userId&&input.reviewMessageId)this.reviews?.recordUse(input.userId,agent.id,input.reviewMessageId,!!hints);
     const context=[runtimeCtx.text,hints?'[已学习的任务经验，仅供参考，当前要求优先]\n'+hints:''].filter(Boolean).join('\n');
     const runtimeInput: AgentRunInput = context ? { ...input, prompt: `${input.prompt}\n\n${context}` } : input;
     if (runtimeCtx.mcp.length) cfg._mcpServers = runtimeCtx.mcp;

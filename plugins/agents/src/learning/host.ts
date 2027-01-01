@@ -32,6 +32,7 @@ export class LearningHost {
     db.run(`CREATE TABLE IF NOT EXISTS learning_rules(owner TEXT,agent TEXT,topic TEXT,state TEXT,PRIMARY KEY(owner,agent,topic))`);
     db.run(`CREATE TABLE IF NOT EXISTS learning_versions(owner TEXT,agent TEXT,topic TEXT,state TEXT,at INTEGER)`);
     db.run('CREATE TABLE IF NOT EXISTS learning_verified(id TEXT PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE)');
+    db.run('CREATE TABLE IF NOT EXISTS learning_exposure(id TEXT PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE,used INTEGER NOT NULL)');
     db.run(`CREATE TABLE IF NOT EXISTS learning_budget(owner TEXT,agent TEXT,config TEXT,day TEXT,used INTEGER,cost INTEGER,PRIMARY KEY(owner,agent))`);
     for(const table of ['users','agents']){
       const key=table==='users'?'owner':'agent';
@@ -143,13 +144,31 @@ export class LearningHost {
     return true;
   }
   async ready(){this.module??=await load();}
+  recordUse(owner:string,agent:string,id:string,used:boolean){
+    try{this.db.run(`INSERT INTO learning_exposure SELECT m.id,? FROM chat_messages m JOIN chat_sessions s ON s.id=m.session_id
+      WHERE m.id=? AND m.user_id=? AND s.user_id=? AND m.agent_id=? AND m.role='assistant' AND m.status='streaming' AND coalesce(s.share_token,'')=''
+      ON CONFLICT(id) DO UPDATE SET used=max(used,excluded.used)`,+used,id,owner,owner,agent);}catch{/* Metrics must never block a turn. */}
+  }
+  private comparison(owner:string,agent:string){
+    if(!this.module)return;
+    const rows=this.db.all<{payload:string;result:string;used:number|null}>(`WITH recent AS (
+      SELECT m.session_id,max(m.rowid) last FROM chat_messages m JOIN chat_sessions s ON s.id=m.session_id
+      WHERE m.user_id=? AND s.user_id=? AND m.agent_id=? AND m.active=1 AND m.role='assistant' AND m.status IN ('done','error') AND coalesce(s.share_token,'')=''
+      GROUP BY m.session_id ORDER BY last DESC LIMIT ?)
+      SELECT j.payload,j.result,x.used FROM learning_jobs j JOIN chat_messages m ON m.id=j.id JOIN recent r ON r.session_id=m.session_id
+      LEFT JOIN learning_exposure x ON x.id=m.id WHERE j.owner=? AND j.agent=? AND m.user_id=j.owner AND m.agent_id=j.agent AND m.active=1 AND j.result IS NOT NULL ORDER BY m.rowid`,owner,owner,agent,this.preferences(owner,agent).recent,owner,agent);
+    return this.module.compareRuns(rows.map(row=>{
+      const e=JSON.parse(row.payload),result=JSON.parse(row.result);
+      return {key:e.requestKey,topic:e.topic,ms:e.timed?e.ms:null,tools:e.tools,used:row.used,signal:result.signal,failed:e.outcome==='failed'};
+    }));
+  }
   snapshot(owner:string,agent:string){
     const jobs=this.db.all<Job&{result:string;at:number}>('SELECT * FROM learning_jobs WHERE owner=? AND agent=? ORDER BY at DESC,rowid DESC LIMIT 50',owner,agent);
     const rules=this.db.all<{topic:Topic;state:string}>('SELECT topic,state FROM learning_rules WHERE owner=? AND agent=?',owner,agent);
     const pending=this.db.get<{n:number}>(`SELECT count(*) n FROM (SELECT id FROM learning_history WHERE owner=? AND agent=? AND signal IS NULL UNION SELECT id FROM learning_jobs WHERE owner=? AND agent=? AND result IS NULL)`,owner,agent,owner,agent)!.n;
     const mcpNotes=this.db.get("SELECT 1 FROM sqlite_master WHERE name='mcp_servers'")?this.db.all(`SELECT m.name,l.note FROM learning_mcp l JOIN mcp_servers m ON m.id=l.server AND m.updated_at=l.revision
       WHERE l.owner=? AND l.agent=? AND m.owner_user_id=? AND m.scope='user' AND m.enabled=1 AND l.note<>''`,owner,agent,owner):[];
-    return {...this.settings(owner,agent),...this.preferences(owner,agent),pending,budget:this.budget(owner,agent),usage:this.db.get('SELECT used,cost FROM learning_budget WHERE owner=? AND agent=? AND day=?',owner,agent,new Date().toISOString().slice(0,10)),jobs:jobs.map(j=>({id:j.id,manual:j.manual,at:j.at,...JSON.parse(j.payload),result:j.result&&JSON.parse(j.result)})),
+    return {...this.settings(owner,agent),...this.preferences(owner,agent),comparison:this.comparison(owner,agent),pending,budget:this.budget(owner,agent),usage:this.db.get('SELECT used,cost FROM learning_budget WHERE owner=? AND agent=? AND day=?',owner,agent,new Date().toISOString().slice(0,10)),jobs:jobs.map(j=>({id:j.id,manual:j.manual,at:j.at,...JSON.parse(j.payload),result:j.result&&JSON.parse(j.result)})),
       mcpNotes,rules:rules.map(r=>({topic:r.topic,...JSON.parse(r.state),canRestore:!!this.db.get('SELECT 1 FROM learning_versions WHERE owner=? AND agent=? AND topic=?',owner,agent,r.topic),hint:this.module?.guidance(r.topic,JSON.parse(r.state))}))};
   }
   method(owner:string,agent:string,topic:Topic){
@@ -206,7 +225,7 @@ export class LearningHost {
     const validated=feedback==='inspect'&&!!db.get('SELECT 1 FROM learning_verified WHERE id=?',id);
     const blocks=JSON.parse(row.content_json);
     const e=this.module!.observe(q,blocks,row.status,Math.max(0,row.ms||0),validated?'pass':feedback);
-    const payload=JSON.stringify({...e,pattern:this.module!.pattern(q,e),mcp:mcpEvidence(db,owner,blocks),lesson:lesson||undefined});
+    const payload=JSON.stringify({...e,requestKey:this.module!.requestKey(q),timed:row.ms!=null&&row.ms>=0,pattern:this.module!.pattern(q,e),mcp:mcpEvidence(db,owner,blocks),lesson:lesson||undefined});
     if(manual&&(feedback!=='inspect'||lesson)){
       const old=db.get<{payload:string;result:string|null}>('SELECT payload,result FROM learning_jobs WHERE id=? AND owner=? AND agent=?',id,owner,agent);
       if(old&&old.payload!==payload){

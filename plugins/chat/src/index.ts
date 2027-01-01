@@ -913,6 +913,24 @@ export class ChatService extends Service {
               }
             }
           }
+          // Older tool events predate inline PNG receipts. Only accept the same owner's
+          // next pre-run snapshot in this session, with a matching file size and verifier.
+          if(checked.size===1&&!Object.keys(digests).length&&r.id&&r.created_at){
+            const [path]=checked;
+            const file=blocks.find(b=>b.type==='file'&&b.path===path);
+            if(file?.type==='file'&&/^[a-z0-9_-]+\.png$/i.test(path)&&blocks.some(b=>b.type==='toolCall'&&b.isError===false&&isRecord(b.args)&&(
+              b.name==='verify_artifact'&&b.args.path===path&&b.output?.startsWith('png '+file.size+' ')||
+              b.name==='run_command'&&Array.isArray(b.args.outputs)&&b.args.outputs.includes(path)&&b.output?.includes('[结构校验通过] '+path+' png '+file.size+' ')))){
+              try{
+                const row=this.db.get<{hash:string}>(`SELECT f.hash FROM chat_messages n JOIN workspace_snapshots s ON s.id=n.snapshot_id AND s.user_id=n.user_id
+                  JOIN workspace_snapshot_files f ON f.snapshot_id=s.id AND f.path=? AND f.size=?
+                  WHERE n.rowid=(SELECT min(rowid) FROM chat_messages WHERE session_id=? AND role='assistant' AND rowid>(SELECT rowid FROM chat_messages WHERE id=?))
+                    AND n.user_id=? AND n.agent_id=? AND n.active=1 AND n.status IN ('done','error') AND s.label='before '||n.id
+                    AND (julianday(s.created_at)-julianday((SELECT created_at FROM chat_events WHERE session_id=? AND run_id=? AND type='run_end' LIMIT 1)))*86400 BETWEEN 0 AND 600`,path,file.size,sessionId,r.id,liOwner,agentId,sessionId,r.run_id);
+                if(row&&/^[a-f0-9]{64}$/.test(row.hash))digests[path]=row.hash;
+              }catch{/* Optional legacy snapshot. Never guess a missing hash. */}
+            }
+          }
           turn.turnFiles={files,checked:[...checked],...(raster?{raster}:{}),...(Object.keys(digests).length?{digests}:{}),sources:[...sources].map(([path,digest])=>({path,digest,usedFor:used.get(path)}))};
         }
       }

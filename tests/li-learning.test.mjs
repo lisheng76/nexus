@@ -11,6 +11,33 @@ import {shapePlan} from '../skills/qgis-render/shapes.ts';
 import {observe,review,evolve} from '../skills/agent-self-improvement/scripts/review.mjs';
 import {learn,recall} from '../skills/agent-self-improvement/scripts/learn.mjs';
 import {liveReview} from '../skills/agent-self-improvement/scripts/live.mjs';
+import {compareRuns,requestKey} from '../skills/agent-self-improvement/scripts/review.mjs';
+
+test('learn from failed CAD exports and unverified GIS sidecars without promoting failures',()=>{
+  const cad=learn({task:{request:'把圆台保存为PDF文件',status:'done',tools:['accoreconsole ErrorStatus=76','命令超时被终止'].map(error=>({name:'shell',failed:true,error}))}});
+  assert.equal(cad.state.cadExportFailed,true);assert.equal(cad.state.method,undefined);
+  const gis=learn({task:{request:'等高距改成10米',status:'done',tools:[{name:'shell',failed:true,output:'[结构校验通过] a.png png 120 字节\n[未做结构检查] a.gpkg 已更新'}]}});
+  assert.equal(gis.state.sidecarFailed,true);
+});
+
+test('manual review compares private matched requests, preserving missing times and unknown outcomes',async t=>{
+  const {db,add}=fixture(t),host=new LearningHost(db);await host.ready();
+  for(const [id,used] of [['legacy',null],['before',false],['after',true]]){
+    add(id,'li','streaming');
+    if(used!==null)host.recordUse('u','li',id,used);
+    host.recordUse('other','li',id,true);
+    db.run("UPDATE chat_messages SET status='done',created_at='2027-01-01T00:00:00Z' WHERE id=?",id);
+    if(used!==null)db.run("INSERT INTO chat_events VALUES('s',?,'run_end',?)",id,used?'2027-01-01T00:00:01Z':'2027-01-01T00:00:05Z');
+    if(used)db.run('INSERT INTO learning_verified VALUES(?)',id);
+  }
+  host.update('u','li','manual',5,3,true);
+  for(let i=0;i<8;i++)await host.tick();
+  const c=host.snapshot('u','li').comparison;
+  assert.equal(c.before.ms,5000);assert.equal(c.after.ms,1000);assert.equal(c.before.unknown,1);assert.equal(c.after.passed,1);assert.equal(c.after.tools,2);assert.equal(c.historical.ms,null);assert.equal(c.historical.n,1);
+  assert.equal(host.snapshot('u','other').comparison.before.n,0);
+  db.run("UPDATE chat_sessions SET share_token='public'");assert.equal(host.snapshot('u','li').comparison.before.n,0);
+  assert.equal(compareRuns([{key:requestKey('10米'),used:0,tools:0},{key:requestKey('5米'),used:1,tools:1}]).before.n,0);
+});
 
 test('verified method survives restart and rephrasing but cannot cross owners, agents or print contracts',async t=>{
   const {db,add}=fixture(t),host=new LearningHost(db);await host.ready();

@@ -4,12 +4,39 @@ import LearningLibrary from './LearningLibrary';
 
 type Agent={id:string;name:string;alias?:string;enabled:boolean};
 type Mode='manual'|'auto';
+type Stats={n:number;timed:number;ms:number|null;tools:number|null;passed:number;failed:number;unknown:number};
+type Pair={before:Stats;after:Stats};
+type Comparison=Pair&{baseline:Stats;used:Stats;historical:Stats;pairs:(Pair&{topic:string})[]};
 type View={mode:Mode|'off';recent:number;threshold:number;minutes:number;pending:number;
+  comparison?:Comparison;
   mcpNotes?:{name:string;note:string}[];
   batch?:{sessions:number;added:number};jobs:{id:string;topic:string;result?:{signal:string;changes?:string[]}}[];
   rules:{topic:string;hint:string;phase:string;version:number;canRestore:boolean}[]};
 const names:Record<string,string>={edit:'连续修改',artifact:'文件交付',search:'信息核查',other:'任务纠错',candidate:'候选',trial:'试用',active:'生效',withdrawn:'已撤回',verified:'已验收',unknown:'缺少验收',gap:'未通过',failed:'复盘异常',geometry:'几何形状',runtime:'运行环境',labels:'图形标注',outputs:'交付清单',code:'编程与测试',writing:'写作与翻译',analysis:'数据分析',answer:'问答'};
 
+names.imagePdf='图片转 PDF';names.contourEdit='修改等高距';
+function Scorecard({data,recent}:{data:Comparison;recent:number}){
+  const paired=data.before.n>0;
+  const a=paired?data.before:data.baseline,b=paired?data.after:data.used;
+  const time=(s:Stats)=>s.ms==null?'—':s.ms<1000?`${Math.round(s.ms)} 毫秒`:`${(s.ms/1000).toFixed(2)} 秒`;
+  const calls=(s:Stats)=>s.tools==null?'—':`${+s.tools.toFixed(2)} 次`;
+  const done=(s:Stats)=>s.n?`${s.passed}/${s.n} 已验收`:'—';
+  const delta=(x:number|null,y:number|null)=>!paired||x==null||y==null||!x?'':`（${y>x?'+':''}${((y/x-1)*100).toFixed(1)}%）`;
+  return <section className="stack" aria-label="手动复盘考核">
+    <strong>学习前后对比 · {paired?`${a.n} 对相同请求`:'待配对'}</strong>
+    <small className="muted">最近 {recent} 个私有会话，最多保留 200 项复盘。{paired?'按请求原文一对一匹配，文件和运行环境可能不同。':'下方为各组记录。再次执行相同请求并复盘后可配对。'}</small>
+    <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left',lineHeight:1.9,fontVariantNumeric:'tabular-nums'}}>
+      <thead><tr><th>考核指标</th><th>学习前 · {a.n} 项</th><th>学习后 · {b.n} 项</th></tr></thead>
+      <tbody><tr><th>平均完成时间</th><td>{time(a)}</td><td>{time(b)}{delta(a.ms,b.ms)}</td></tr>
+      <tr><th>平均工具调用</th><td>{calls(a)}</td><td>{calls(b)}{delta(a.tools,b.tools)}</td></tr>
+      <tr><th>任务完成度</th><td>{done(a)}</td><td>{done(b)}</td></tr>
+      <tr><th>失败 / 待验收</th><td>{a.failed} / {a.unknown}</td><td>{b.failed} / {b.unknown}</td></tr></tbody>
+    </table></div>
+    <small className="muted">学习后指实际提供了个人经验或复用了方法。耗时含失败任务，计时样本 {a.timed} / {b.timed}。缺少验收不判为失败。复盘不会重跑命令。</small>
+    {!!data.historical.n&&<small>历史记录未标明经验使用情况，单列 {data.historical.n} 项 · {time(data.historical)} · {calls(data.historical)} · {done(data.historical)}，待验收 {data.historical.unknown} 项</small>}
+    {paired&&<details><summary>逐项对比</summary>{data.pairs.map((p,i)=><p key={i}>{i+1}. {names[p.topic]||p.topic} · {time(p.before)} → {time(p.after)} · {calls(p.before)} → {calls(p.after)} · {[p.before,p.after].map(s=>s.passed?'已验收':s.failed?'失败':'待验收').join(' → ')}</p>)}</details>}
+  </section>;
+}
 export default function LearningCenter(){
   const [agents,setAgents]=useState<Agent[]>([]),[id,setId]=useState(''),[error,setError]=useState('');
   useEffect(()=>{
@@ -64,12 +91,13 @@ function Preferences({id}:{id:string}){
       {mode==='manual'&&<label>最近会话数<input type="number" min={1} max={50} required disabled={busy} value={recent} onChange={e=>{setMessage('');setRecent(e.target.value);}}/></label>}
       <label>重复多少次后沉淀为技能<input type="number" min={1} max={100} required disabled={busy} value={threshold} onChange={e=>{setMessage('');setThreshold(e.target.value);}}/></label>
       <div className="form-actions">
-        {mode==='manual'&&<button className="primary" value="run" disabled={busy||view.pending>0}>开始学习</button>}
+        {mode==='manual'&&<button className="primary" value="run" disabled={busy||view.pending>0}>手动复盘并学习</button>}
         {dirty&&<button value="save" disabled={busy}>保存设置</button>}
       </div>
     </form>
-    <small className="muted">{view.mode==='off'?'原设置已关闭，保存或开始学习后启用。':mode==='auto'?`每 ${view.minutes%1440===0?view.minutes/1440+' 天':view.minutes+' 分钟'} 自动学习新增私聊，忙时顺延。`:'只学习已结束的私聊任务，自动跳过已学习内容。'}仅统计通过验收的相同请求和操作步骤。</small>
+    <small className="muted">{view.mode==='off'?'原设置已关闭，保存或开始学习后启用。':mode==='auto'?`每 ${view.minutes%1440===0?view.minutes/1440+' 天':view.minutes+' 分钟'} 自动学习新增私聊，忙时顺延。`:'只学习已结束的私聊任务，自动跳过已学习内容。'}</small>
     <div role="status">{message}{view.pending>0?` 待处理 ${view.pending} 项`:message.includes('新增')?' · 已完成':''}</div>
+    {mode==='manual'&&view.comparison&&<Scorecard data={view.comparison} recent={view.recent}/>}
     <details><summary>学习记录与恢复（{view.rules.length} 条经验）</summary>
       {view.mcpNotes?.map((m,i)=><p key={i}>MCP · {m.name}　{m.note}</p>)}
       {view.jobs.slice(0,10).map(j=><p key={j.id}>{names[j.topic]} · {j.result?names[j.result.signal]:'等待中'} {j.result?.changes?.join('、')}</p>)}

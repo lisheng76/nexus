@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
+export {compareRuns,requestKey} from './review.mjs';
 import {observe,review,evolve,relevant,guidance,skillDocument,titles,pattern,improvements,defaultThreshold,mcpAdvice} from './review.mjs';
 
 // Host owns identity, visibility, storage and approval. Never execute tool output.
@@ -9,7 +10,7 @@ export function learn({task,previous,threshold=defaultThreshold,occurrences=1}){
   if(!task||!['done','error'].includes(task.status)||task.shared||typeof task.request!=='string'||!task.request.trim())throw Error('Expected a completed private task');
   const feedback=task.feedback??'inspect';
   if(!['inspect','pass','fail'].includes(feedback))throw Error('Invalid feedback');
-  const blocks=(task.tools??[]).map(t=>({type:'toolCall',name:Object.hasOwn(aliases,t.name)?aliases[t.name]:t.name,isError:t.failed===true,output:String(t.error??'')}));
+  const blocks=(task.tools??[]).map(t=>({type:'toolCall',name:Object.hasOwn(aliases,t.name)?aliases[t.name]:t.name,isError:t.failed===true,output:String(t.failed?t.error??t.output??'':t.output??t.error??'')}));
   for(const _ of task.files??[])blocks.push({type:'file'});
   const evidence=observe(task.request,blocks,task.status,task.ms??0,feedback==='inspect'&&task.verified===true?'pass':feedback);
   if(task.correction){

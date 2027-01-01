@@ -1383,6 +1383,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     const cycle=track(proofs,observations,Date.now()-modelStart,exempt||quick||!!readTarget);
     const correction=coach.checkpoint(cycle.gained);
     Object.assign(resources,{liveReview:coach.metrics(),methodReuse:!!cad?.reuse});
+    if(cad?.reuse&&opts.ctx.reviewMessageId&&opts.ctx.userId&&opts.ctx.agentId)opts.ctx.reviews?.recordUse(opts.ctx.userId,opts.ctx.agentId,opts.ctx.reviewMessageId,true);
     if(!steered&&!live?.pending&&correction.stop){finishOnly=true;if(!receipt&&(batchError||pendingItems().length))state.stalled=true;}
     if(cycle.gained){lastMilestone=iteration;cycles.gains++;progress=true;}
     if(cycle.repeated)cycles.repeated++;

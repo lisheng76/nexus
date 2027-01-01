@@ -10,21 +10,28 @@ def write(ext,data):
 
 if mode=='pdf':
     import fitz
+    from io import BytesIO
     src=Path(sys.argv[3])
     assert re.fullmatch(r'[a-zA-Z0-9_-]+\.png',str(src)) and not src.is_symlink() and src.stat().st_nlink==1
     data=src.read_bytes()
     assert digest(data)==sys.argv[4]
-    pix=fitz.Pixmap(data)
-    w,h=pix.width,pix.height
-    assert w*h<=16000000
+    with Image.open(BytesIO(data)) as original:
+        w,h=original.size
+        assert original.format=='PNG' and w*h<=16000000 and original.n_frames==1
+        rgba=original.convert('RGBA')
+        rgb=Image.new('RGB',(w,h),'white')
+        rgb.paste(rgba,mask=rgba.getchannel('A'))
+        stream=BytesIO();rgb.save(stream,format='PNG')
     W,H=(842,595) if w>=h else (595,842)
     doc=fitz.open(); page=doc.new_page(width=W,height=H)
-    page.insert_image(fitz.Rect(22,22,W-22,H-22),stream=data,keep_proportion=True)
+    page.insert_image(fitz.Rect(22,22,W-22,H-22),stream=stream.getvalue(),keep_proportion=True)
     pdf=doc.tobytes(deflate=True)
     with fitz.open(stream=pdf,filetype='pdf') as check:
         assert len(check)==1 and len(check[0].get_images())==1
         image=fitz.Pixmap(check,check[0].get_images()[0][0])
-        assert (image.width,image.height,image.samples)==(w,h,pix.samples)
+        assert (image.width,image.height,image.samples)==(w,h,rgb.tobytes())
+        box=check[0].get_image_rects(check[0].get_images()[0][0])[0]
+        assert check[0].rect.contains(box) and abs(box.width/box.height/(w/h)-1)<.001
     write('.pdf',pdf);print('PDF_PIXELS_OK',digest(data));sys.exit()
 
 assert mode in ('pline','frustum','contours') or re.fullmatch(r'polygons([1-9]|1[0-2])',mode)

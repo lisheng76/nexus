@@ -3,6 +3,35 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 
 export const defaultThreshold=3;
+// Match the request, never the tool sequence or outcome being measured.
+export function requestKey(q){
+  return q.trim()?createHash('sha256').update(q.trim().normalize('NFC')).digest('hex'):'';
+}
+export function compareRuns(rows){
+  const groups=new Map(),pairs=[],baseline=[],after=[],historical=[];
+  for(const r of rows){
+    if(!Number.isSafeInteger(r.tools)||r.tools<0)continue;
+    if(r.used==null){historical.push(r);continue;}
+    if(!r.key)continue;
+    const g=groups.get(r.key)??{before:[],after:[]};groups.set(r.key,g);
+    if(r.used){after.push(r);g.after.push(r);}
+    else if(!g.after.length){baseline.push(r);g.before.push(r);}
+  }
+  for(const g of groups.values()){
+    const count=Math.min(g.before.length,g.after.length);
+    for(let i=1;i<=count;i++)pairs.push([g.before.at(-i),g.after.at(-i)]);
+  }
+  function stats(list){
+    const timed=list.filter(r=>Number.isSafeInteger(r.ms)&&r.ms>=0);
+    const mean=(a,k)=>a.length?a.reduce((n,r)=>n+r[k],0)/a.length:null;
+    const passed=list.filter(r=>r.signal==='verified').length,failed=list.filter(r=>r.signal!=='verified'&&r.failed).length;
+    return {n:list.length,ms:mean(timed,'ms'),timed:timed.length,tools:mean(list,'tools'),passed,failed,unknown:list.length-passed-failed};
+  }
+  const timed=pairs.filter(p=>p.every(r=>Number.isSafeInteger(r.ms)&&r.ms>=0));
+  const side=i=>({...stats(pairs.map(p=>p[i])),ms:stats(timed.map(p=>p[i])).ms,timed:timed.length});
+  return {before:side(0),after:side(1),baseline:stats(baseline),used:stats(after),historical:stats(historical),
+    pairs:pairs.map(([a,b])=>({topic:b.topic,before:stats([a]),after:stats([b])}))};
+}
 export function intervalChange(q){
   return q.replace(/\s/g,'').match(/^(?:请|帮我)?(?:把|将)?等高距(?:能否|能|可以)?(?:改|调整|调|设置)(?:小一点|大一点)?(?:吗)?[？?，,]?(?:比如|例如|为|至|成|到)?(\d{1,3}(?:\.\d{1,3})?)米(?:重新生成|重新绘制|重绘)?[。？！?!]?$/)?.[1];
 }
@@ -37,7 +66,7 @@ export function mcpAdvice(failures,verified){
 // User corrections and verified tool names may supplement these local defaults.
 export const advice={
   contourEdit:'调整等高距时沿用上轮已验收图对应的 DEM、颜色及标注选项。重新检查源文件和单位，只替换指定参数，另存并核验实际间距与要素数。',
-  imagePdf:'先核对本轮指定或紧邻上轮唯一已验收的原图与摘要。普通图片转 PDF 可按原比例嵌入单页并回读像素，无需重启绘图程序。原图不明时询问，矢量和打印比例要求另行处理。',
+  imagePdf:'先核对本轮指定或紧邻上轮唯一已验收的原图与摘要。普通图片转 PDF 可按原比例嵌入单页并回读像素，无需重启绘图程序。透明 PNG 按白底合成后比较可见像素，核对图片边界与比例。原图不明时询问，矢量和打印比例要求另行处理。',
   code:'先复现失败条件，定位第一个错误。只修改相关实现，运行针对性检查并报告未覆盖分支。',
   writing:'先核对受众、体裁、语言和篇幅，直接交付正文。修订时检查是否保留原意及指定事实。',
   analysis:'先确认数据范围、单位和统计口径，复算关键数值，分别说明事实、假设和不确定性。',
@@ -70,6 +99,8 @@ export function guidance(topic,state){
   if(state.custom)return state.custom;
   const sequence=state.sequence?.filter(n=>['skill_load','write_file','read_file','edit_file','run_command','web_search','verify_artifact'].includes(n));
   const checks=[];
+  if(topic==='imagePdf'&&state.cadExportFailed)checks.push('历史转换多次超时或出现 CAD ErrorStatus=76。先检查图像，避免重新启动 COM 和打印进程。');
+  if(topic==='contourEdit'&&state.sidecarFailed)checks.push('先前已生成有效 PNG，附带的 GeoPackage 不支持通用文件校验。用 GIS 图层接口核对要素，勿重复运行出图程序。');
   if(state.elevationMismatch)checks.push('QGIS 的 --labels 需要 elevation 高程字段，普通折线应读取原始顶点坐标，不要套用等高线标注。');
   if(state.imports)checks.push('先核实当前运行环境提供的模块，再编写脚本。');
   if(state.repeated)checks.push('同类工具报错重复出现时，先验证第一个缺失条件，停止无变化重试。');
@@ -102,6 +133,8 @@ export function observe(question,blocks,status,ms,feedback='inspect'){
   }
   const domain=Object.keys(domains).find(key=>domains[key].test(question));
   const interval=intervalChange(q);
+  const cadExportFailed=imagePdf(q)&&tools.filter(t=>t.name==='run_command'&&t.isError&&/ErrorStatus=76|命令超时被终止/.test(String(t.output).replace(/\0/g,''))).length>=2&&tools.some(t=>/accoreconsole|AutoCAD\.Application|ErrorStatus=76/i.test(String(t.output).replace(/\0/g,'')));
+  const sidecarFailed=!!interval&&tools.some(t=>t.name==='run_command'&&/\[结构校验通过\] .*\.png /.test(t.output)&&/\[未做结构检查\] .*\.gpkg /.test(t.output));
   const topic=interval?'contourEdit':imagePdf(q)?'imagePdf':/标注|\b(?:label|labels|annotate)\b/i.test(question)?'labels':square||/绘制\d+个圆/.test(q)?'geometry':deferred?'outputs':imports?'runtime':changed?'edit':files?'artifact':tools.some(t=>t.name==='web_search')?'search':domain||'other';
   const verified=feedback==='pass'&&status==='done'&&!square;
   const outcome=status==='error'||feedback==='fail'||square?'failed':!verified&&(errors||deferred)?'unconfirmed':'ok';
@@ -109,22 +142,25 @@ export function observe(question,blocks,status,ms,feedback='inspect'){
   const receipts=verified&&files?tools.filter(t=>t.name==='run_command'&&!t.isError).map(t=>String(t.output)):[];
   const method=topic==='imagePdf'&&receipts.some(s=>/^PDF_PIXELS_OK [a-f0-9]{64}\s*$/m.test(s))?'png-page-v1':
     interval&&receipts.some(s=>Number(s.match(/^DEM range .* interval ([\d.]+) contours [1-9]\d*/m)?.[1])===Number(interval)&&/^RASTER_SHA256 [a-f0-9]{64}$/m.test(s))?'dem-interval-v1':undefined;
-  return {topic,verified,outcome,errors,ms,tools:tools.length,files,sequence,changed,imports,deferred,square,feedback,elevationMismatch,repeated,...(method?{method}:{})};
+  return {topic,verified,outcome,errors,ms,tools:tools.length,files,sequence,changed,imports,deferred,square,feedback,elevationMismatch,repeated,...(method?{method}:{}),...(cadExportFailed?{cadExportFailed}:{}),...(sidecarFailed?{sidecarFailed}:{})};
 }
 export function review(e){
   if(!Object.hasOwn(advice,e.topic)||!['ok','unconfirmed','failed'].includes(e.outcome)||typeof e.verified!=='boolean'||![e.ms,e.tools,e.errors].every(n=>Number.isSafeInteger(n)&&n>=0))throw Error('Invalid task evidence');
   const passed=e.outcome==='ok'&&e.verified;
   const level=e.outcome!=='ok'||e.errors>=2||e.tools>=12?3:e.errors||e.tools>3||e.verified?2:e.tools?1:0;
   const clean=passed&&!e.errors&&e.sequence?.length===e.tools&&e.tools>0&&e.tools<=12;
-  return {topic:e.topic,level,passed,signal:passed?'verified':e.outcome==='ok'?'unknown':'gap',hint:advice[e.topic],sequence:clean?e.sequence:undefined,ms:e.ms,explicit:e.feedback==='fail'||e.square===true||e.outcome==='failed'||e.repeated||e.elevationMismatch,lesson:e.lesson,imports:e.imports,repeated:e.repeated,elevationMismatch:e.elevationMismatch,method:e.method};
+  return {topic:e.topic,level,passed,signal:passed?'verified':e.outcome==='ok'?'unknown':'gap',hint:advice[e.topic],sequence:clean?e.sequence:undefined,ms:e.ms,explicit:e.feedback==='fail'||e.square===true||e.outcome==='failed'||e.repeated||e.elevationMismatch||e.cadExportFailed||e.sidecarFailed,lesson:e.lesson,imports:e.imports,repeated:e.repeated,elevationMismatch:e.elevationMismatch,method:e.method,cadExportFailed:e.cadExportFailed,sidecarFailed:e.sidecarFailed};
 }
 export function evolve(prev,r){
   const s={phase:'candidate',wins:0,misses:0,gaps:0,version:0,...prev};
-  if(r.signal==='gap')for(const key of ['imports','repeated','elevationMismatch'])if(r[key])s[key]=true;
+  if(r.signal==='gap')for(const key of ['imports','repeated','elevationMismatch','cadExportFailed','sidecarFailed'])if(r[key])s[key]=true;
   if(r.lesson)return {...s,custom:undefined,phase:'trial',version:s.version+1,lesson:r.lesson,sequence:r.sequence,sequenceMs:r.ms,wins:0,misses:0};
   if(r.signal==='unknown'||s.phase==='disabled')return s;
   if(r.passed){
-    if((r.topic==='imagePdf'&&r.method==='png-page-v1')||(r.topic==='contourEdit'&&r.method==='dem-interval-v1'))s.method=r.method;
+    if((r.topic==='imagePdf'&&r.method==='png-page-v1')||(r.topic==='contourEdit'&&r.method==='dem-interval-v1')){
+      if(s.method!==r.method&&s.phase!=='candidate'&&!s.custom&&!s.lesson){s.version++;s.phase='trial';s.wins=0;}
+      s.method=r.method;
+    }
     s.misses=0;
     const faster=r.ms>0&&s.sequenceMs>0&&r.ms<s.sequenceMs;
     const shorter=r.sequence?.length<s.sequence?.length&&(!s.sequenceMs||r.ms>0&&r.ms<=s.sequenceMs);
