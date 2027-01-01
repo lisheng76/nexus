@@ -306,7 +306,7 @@ button.skill-link:hover { text-decoration: underline; }
 .files-workspace { flex: 1; min-height: 0; }
 .files-layout.no-preview { gap: 0; }
 .files-layout.no-preview .files-list-card { width: 100%; max-width: none; height: 100%; }
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .files-layout.no-preview { flex: 1; min-height: 0; overflow: hidden; }
   .files-layout.no-preview .files-list-card { max-height: none; flex: 1; height: auto; min-height: 0; overflow: auto; }
 }
@@ -460,7 +460,7 @@ button.skill-link:hover { text-decoration: underline; }
   .providers-table .provider-actions button.small-btn { flex: 1 1 auto; padding: 4px 6px; }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .form.grid2 { grid-template-columns: minmax(0, 1fr); }
   .form-actions { justify-content: stretch; }
   .form-actions button { flex: 1 1 auto; }
@@ -804,7 +804,7 @@ button.skill-link:hover { text-decoration: underline; }
 .voice-model-card .actions { flex-shrink: 0; }
 .call-controls .badge, .call-title .badge { margin-left: 0; }
 
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .call-overlay { padding: 0; }
   .call-panel { width: 100%; max-width: none; height: 100dvh; max-height: 100dvh; border-radius: 0; border: 0; }
   .call-stage { max-height: 34dvh; }
@@ -844,7 +844,7 @@ button.skill-link:hover { text-decoration: underline; }
 .content-panel-fullscreen .file-editor { flex: 1; min-height: 0; height: auto; font-size: 16px; }
 .content-panel-fullscreen .files-html-preview { flex: 1; min-height: 0; height: auto; }
 .content-panel-fullscreen .file-preview { flex: 1; min-height: 0; overflow: auto; }
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .files-page { gap: 6px; }
   .files-toolbar { padding-bottom: 10px; }
   .files-toolbar + .files-table, .files-toolbar + .snapshot-list { margin-top: 10px; }
