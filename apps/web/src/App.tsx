@@ -347,6 +347,9 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
   const [grantAgents, setGrantAgents] = useState<Agent[]>([]);
   const [grantDraft, setGrantDraft] = useState<string[]>([]);
   const [grantBusy, setGrantBusy] = useState(false);
+  const [resetting, setResetting] = useState<User | null>(null);
+  const [resetPwd, setResetPwd] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
 
@@ -398,6 +401,19 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
       await api(userPath(u), { method: "DELETE" });
       await load(); await onChanged();
     } catch (e) { setErr(errMessage(e)); }
+  }
+  async function resetPassword(e: React.FormEvent) {
+    e.preventDefault(); if (!resetting) return;
+    setErr(""); setMsg("");
+    if (resetPwd.length < 8) { setErr("新密码至少 8 位"); return; }
+    setResetBusy(true);
+    try {
+      await api(userPath(resetting, "/reset-password"), { method: "POST", body: JSON.stringify({ password: resetPwd }) });
+      const name = resetting.username;
+      setResetting(null); setResetPwd("");
+      setMsg(`已重置 ${name} 的密码，旧会话已失效`);
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setResetBusy(false); }
   }
   async function openGrants(u: User) {
     setErr(""); setMsg(""); setGrantBusy(true);
@@ -482,6 +498,7 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
                 </td>
                 <td>{(u.agentIds || []).length ? (u.agentIds || []).map((id) => <span className="tag" key={id}>{id}</span>) : <span className="muted">无</span>}</td>
                 <td className="actions">
+                  {(canManageUsers || (u.role === "user" && !u.remote)) && <button className="small-btn" type="button" onClick={() => { setResetting(u); setResetPwd(""); setErr(""); setMsg(""); }}>重置密码</button>}
                   {(canManageUsers || u.role === "user") && <button className="small-btn" type="button" onClick={() => void openGrants(u)} disabled={grantBusy}>授权</button>}
                   {canManageUsers && <button className="danger small-btn" type="button" onClick={() => void deleteUser(u)} disabled={!u.remote && u.id === currentUser.id}>删除</button>}
                 </td>
@@ -491,6 +508,21 @@ function UsersTab({ currentUser, agents, onChanged, canManageUsers }: { currentU
           </tbody>
         </table>
       </section>
+      {resetting && (
+        <div className="modal-backdrop" onClick={() => { if (!resetBusy) setResetting(null); }}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>重置密码 · {resetting.username}{resetting.deviceName ? `（${resetting.deviceName}）` : ""}</h3>
+            <form className="form" onSubmit={resetPassword}>
+              <label>新密码（至少 8 位）<input type="password" autoComplete="new-password" value={resetPwd} onChange={(e) => setResetPwd(e.target.value)} minLength={8} required autoFocus /></label>
+              <p className="muted small">重置后该用户现有登录会话将失效。</p>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setResetting(null)} disabled={resetBusy}>取消</button>
+                <button className="primary" type="submit" disabled={resetBusy || resetPwd.length < 8}>{resetBusy ? "重置中..." : "确认重置"}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
       {editingGrants && (
         <div className="modal-backdrop" onClick={() => setEditingGrants(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>

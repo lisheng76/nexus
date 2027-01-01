@@ -213,6 +213,18 @@ export class AuthService extends Service {
     return this.getUserWithGrants(id)!;
   }
 
+  async resetPassword(id: string, passwordRaw: unknown, actor: UserPublic): Promise<UserWithGrants> {
+    const row = this.db.get<any>("SELECT * FROM users WHERE id = ?", id);
+    if (!row) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
+    if (actor.role !== "superadmin" && !(actor.role === "admin" && row.role === "user")) {
+      throw new HttpError(403, "FORBIDDEN", "Admin can only reset local regular user passwords");
+    }
+    const password = asString(passwordRaw, "password", { min: 8, max: 200 });
+    this.db.run("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", await hashPassword(password), nowIso(), id);
+    this.db.run("DELETE FROM sessions WHERE user_id = ?", id);
+    return this.getUserWithGrants(id)!;
+  }
+
   async updateOwnProfile(user: UserPublic, patch: Record<string, unknown>): Promise<UserPublic> {
     const row = this.db.get<any>("SELECT * FROM users WHERE id = ?", user.id);
     if (!row) throw new HttpError(404, "USER_NOT_FOUND", "User not found");
@@ -525,6 +537,15 @@ export class AuthService extends Service {
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const user = await this.updateUser(rc.params.id, body, actor);
       this.auditLog(actor, "user.update", "user", user.id, { fields: Object.keys(body).filter((k) => k !== "password") });
+      rc.sendJson(200, { user });
+    });
+
+    http.post("/api/v1/users/:id/reset-password", async (rc) => {
+      const actor = await this.requireManager(rc);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const user = await this.resetPassword(rc.params.id, body.password, actor);
+      this.auditLog(actor, "user.password.reset", "user", user.id, {});
       rc.sendJson(200, { user });
     });
 

@@ -300,3 +300,44 @@ process.stdin.on("data", (d) => {
 
   assert.ok(stderr.length >= 0);
 });
+
+test("Phase 28: password reset is limited to local regular users for admins and all users for superadmins", async (t) => {
+  const port = await freePort();
+  const dataDir = await mkdtemp(join(tmpdir(), "nexus-phase28-reset-"));
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ["--import", "tsx", "apps/gateway/src/main.ts"], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      NEXUS_PORT: String(port), NEXUS_HOST: "127.0.0.1", NEXUS_DATA_DIR: dataDir,
+      NEXUS_ADMIN_USER: "admin", NEXUS_ADMIN_PASSWORD: "admin12345", NEXUS_RESTART_DISABLED: "1",
+      NEXUS_RELAY_URL: "", NEXUS_DISCOVERY_DISABLED: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(async () => { try { child.kill(); } catch {} try { await rm(dataDir, { recursive: true, force: true }); } catch {} });
+  await waitFor(`${base}/api/v1/health`);
+  const admin = makeClient(base), manager = makeClient(base), target = makeClient(base), target2 = makeClient(base);
+  assert.equal((await admin.api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+  const mgr = await admin.api("POST", "/api/v1/users", { username: "mgr", password: "mgr123456", role: "admin" });
+  const usr = await admin.api("POST", "/api/v1/users", { username: "resetme", password: "reset12345" });
+  const usr2 = await admin.api("POST", "/api/v1/users", { username: "resetme2", password: "reset12345" });
+  assert.equal(mgr.status, 201); assert.equal(usr.status, 201); assert.equal(usr2.status, 201);
+  const mgrId = mgr.data.user.id, usrId = usr.data.user.id, usr2Id = usr2.data.user.id;
+  assert.equal((await manager.api("POST", "/api/v1/auth/login", { username: "mgr", password: "mgr123456" })).status, 200);
+  assert.equal((await target.api("POST", "/api/v1/auth/login", { username: "resetme", password: "reset12345" })).status, 200);
+  // Admin can reset local regular user, and old session is revoked
+  assert.equal((await manager.api("POST", `/api/v1/users/${usrId}/reset-password`, { password: "newpass12345" })).status, 200);
+  assert.equal((await target.api("GET", "/api/v1/auth/me")).status, 401);
+  assert.equal((await target.api("POST", "/api/v1/auth/login", { username: "resetme", password: "reset12345" })).status, 401);
+  assert.equal((await target.api("POST", "/api/v1/auth/login", { username: "resetme", password: "newpass12345" })).status, 200);
+  // Admin cannot reset superadmin or another admin
+  assert.equal((await manager.api("POST", `/api/v1/users/${mgrId}/reset-password`, { password: "newpass12345" })).status, 403);
+  const superId = (await admin.api("GET", "/api/v1/users")).data.users.find((u) => u.username === "admin").id;
+  assert.equal((await manager.api("POST", `/api/v1/users/${superId}/reset-password`, { password: "newpass12345" })).status, 403);
+  // Superadmin can reset any role, including admin and regular users
+  assert.equal((await admin.api("POST", `/api/v1/users/${mgrId}/reset-password`, { password: "mgrnew12345" })).status, 200);
+  assert.equal((await admin.api("POST", `/api/v1/users/${usr2Id}/reset-password`, { password: "usernew12345" })).status, 200);
+  assert.equal((await target2.api("POST", "/api/v1/auth/login", { username: "resetme2", password: "usernew12345" })).status, 200);
+  assert.equal((await admin.api("POST", `/api/v1/users/${usrId}/reset-password`, { password: "short" })).status, 400);
+});

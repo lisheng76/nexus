@@ -34,6 +34,7 @@ interface AuthLike {
   listUsers(): any[];
   createUser(input: any): Promise<UserPublic>;
   updateUser(id: string, patch: Record<string, unknown>, actor: UserPublic, opts?: { allowSelf?: boolean }): Promise<any>;
+  resetPassword(id: string, password: unknown, actor: UserPublic): Promise<any>;
   deleteUser(id: string, actor: UserPublic, opts?: { allowSelf?: boolean }): void;
   setUserAgents(userId: string, agentIds: unknown, actor: UserPublic): string[];
 }
@@ -582,6 +583,15 @@ export class FederationService extends Service {
       this.audit?.log(actor, "federation.remote_user.update", "user", rc.params.userId, { deviceId: dev.id, fields: Object.keys(body) });
       rc.sendJson(200, res);
     });
+    http.post("/api/v1/federation/devices/:id/users/:userId/reset-password", async (rc) => {
+      const actor = await this.requireSuper(rc);
+      const dev = this.requireDevice(rc.params.id);
+      const body = await rc.readJson();
+      if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
+      const res = await this.callPeer(dev, "POST", `/api/v1/peer/users/${encodeURIComponent(rc.params.userId)}/reset-password`, body);
+      this.audit?.log(actor, "federation.remote_user.password.reset", "user", rc.params.userId, { deviceId: dev.id });
+      rc.sendJson(200, res);
+    });
     http.delete("/api/v1/federation/devices/:id/users/:userId", async (rc) => {
       const actor = await this.requireSuper(rc);
       const dev = this.requireDevice(rc.params.id);
@@ -727,6 +737,9 @@ export class FederationService extends Service {
     });
     wrap("PATCH", "/api/v1/peer/users/:id", async (rc, fromId, body) => {
       rc.sendJson(200, await this.peerUpdateUser(fromId, rc.params.id, body));
+    });
+    wrap("POST", "/api/v1/peer/users/:id/reset-password", async (rc, fromId, body) => {
+      rc.sendJson(200, await this.peerResetUserPassword(fromId, rc.params.id, body));
     });
     wrap("DELETE", "/api/v1/peer/users/:id", (rc, fromId) => {
       this.peerDeleteUser(fromId, rc.params.id);
@@ -1181,6 +1194,8 @@ export class FederationService extends Service {
     if (method === "GET" && p === "/api/v1/peer/all-agents") return { agents: this.agents.listAll() };
     m = /^\/api\/v1\/peer\/users\/([^/]+)\/agents$/.exec(p);
     if (m && method === "PUT") return this.peerSetUserAgents(fromId, decodeURIComponent(m[1]), body);
+    m = /^\/api\/v1\/peer\/users\/([^/]+)\/reset-password$/.exec(p);
+    if (m && method === "POST") return await this.peerResetUserPassword(fromId, decodeURIComponent(m[1]), body);
     m = /^\/api\/v1\/peer\/users\/([^/]+)$/.exec(p);
     if (m && method === "PATCH") return await this.peerUpdateUser(fromId, decodeURIComponent(m[1]), body);
     if (m && method === "DELETE") { this.peerDeleteUser(fromId, decodeURIComponent(m[1])); return { ok: true }; }
@@ -1412,6 +1427,12 @@ export class FederationService extends Service {
     const actor = this.peerActor();
     const user = await this.auth.updateUser(id, isRecord(body) ? body : {}, actor, { allowSelf: true });
     this.audit?.log(actor, "federation.peer_user.update", "user", id, { fromDeviceId: fromId, fields: Object.keys(isRecord(body) ? body : {}).filter((k) => k !== "password") });
+    return { user };
+  }
+  private async peerResetUserPassword(fromId: string, id: string, body: any) {
+    const actor = this.peerActor();
+    const user = await this.auth.resetPassword(id, isRecord(body) ? body.password : undefined, actor);
+    this.audit?.log(actor, "federation.peer_user.password.reset", "user", id, { fromDeviceId: fromId });
     return { user };
   }
   private peerDeleteUser(fromId: string, id: string) {
