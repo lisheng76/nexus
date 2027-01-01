@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState, Fragment } from "react";
 import { ApiError, api } from "./api";
 import LlmModelSelect, { splitLlmValue } from "./LlmModelSelect";
-import LearningCenter from './LearningCenter';
 
 type Agent = {
   id: string;
@@ -47,7 +46,6 @@ export default function AgentsTab({ users, onChanged, isAdmin, isSuperadmin = is
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [aliasDrafts, setAliasDrafts] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState("");
-  const [reviewId,setReviewId]=useState('');
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
 
@@ -492,11 +490,9 @@ export default function AgentsTab({ users, onChanged, isAdmin, isSuperadmin = is
                     <td data-label="配置">{editable && a.config ? <code className="ellipsis">{JSON.stringify(a.config)}</code> : <span className="muted small">管理员配置</span>}</td>
                     <td className="actions" data-label="操作">
                       {!isAdmin && <button className="small-btn" type="button" onClick={() => setExpanded(isOpen ? "" : a.id)}>{isOpen ? "收起" : "个人设置"}</button>}
-                      {a.enabled&&<button type="button" className="small-btn" aria-expanded={reviewId===a.id} onClick={()=>setReviewId(reviewId===a.id?'':a.id)}>学习中心</button>}
                       {canDelete && <button className="danger small-btn" onClick={() => void remove(a)} type="button">删除</button>}
                     </td>
                   </tr>
-                  {reviewId===a.id&&<tr className="agent-settings-row"><td colSpan={9}><LearningCenter key={a.id} id={a.id} providers={providers} onPublish={load}/></td></tr>}
                   {isOpen && !isAdmin && (
                     <tr className="agent-settings-row">
                       <td colSpan={9}>

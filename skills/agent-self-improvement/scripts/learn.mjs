@@ -1,10 +1,11 @@
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
-import {observe,review,evolve,relevant,guidance,skillDocument,titles} from './review.mjs';
+import {observe,review,evolve,relevant,guidance,skillDocument,titles,pattern,improvements,defaultThreshold,mcpAdvice} from './review.mjs';
 
 // Host owns identity, visibility, storage and approval. Never execute tool output.
 const aliases={read:'read_file',write:'write_file',edit:'edit_file',shell:'run_command',bash:'run_command',search:'web_search',verify:'verify_artifact',skill:'skill_load'};
-export function learn({task,previous}){
+export function learn({task,previous,threshold=defaultThreshold,occurrences=1}){
+  if(!Number.isInteger(threshold)||threshold<1||threshold>100||!Number.isSafeInteger(occurrences)||occurrences<1)throw Error('Invalid learning counts');
   if(!task||!['done','error'].includes(task.status)||task.shared||typeof task.request!=='string'||!task.request.trim())throw Error('Expected a completed private task');
   const feedback=task.feedback??'inspect';
   if(!['inspect','pass','fail'].includes(feedback))throw Error('Invalid feedback');
@@ -20,6 +21,8 @@ export function learn({task,previous}){
   const state=evolve(previous?.state,result);
   const hint=guidance(topic,state);
   return {topic,state,signal:result.signal,metrics:{ms:evidence.ms,tools:evidence.tools,errors:evidence.errors},
+    pattern:pattern(task.request,evidence),improvements:improvements(evidence,occurrences,threshold),
+    mcpNote:Number.isSafeInteger(task.mcpFailures)?mcpAdvice(task.mcpFailures,result.passed):'',
     drafts:{prompt:hint,memory:{title:titles[topic],content:hint},skill:skillDocument(topic,state),experience:hint}};
 }
 export function recall({rules,query}){

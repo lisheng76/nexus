@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import SkillFiles,{SkillInstaller} from './SkillFiles';
 import { ApiError, api } from "./api";
-import LearningCenter from './LearningCenter';
+
 
 function errMessage(e: unknown): string {
   if (e instanceof ApiError) return `${e.message} (${e.code})`;
@@ -16,33 +16,10 @@ function canUseScope(role: string, scope: string): boolean {
   return scope === "user";
 }
 
-function LearningSettings({onPublish}:{onPublish:()=>Promise<void>}) {
-  type Agent = {id:string;name:string;alias?:string;enabled:boolean};
-  const [agents,setAgents]=useState<Agent[]>([]);
-  const [id,setId]=useState('');
-  const [providers,setProviders]=useState<any[]>([]);
-  const [error,setError]=useState('');
-  useEffect(()=>{
-    void api<{agents:Agent[]}>('/api/v1/agents').then(res=>{
-      const available=res.agents.filter(a=>a.enabled!==false);
-      setAgents(available);
-      setId(available.find(a=>a.id==='li')?.id || available[0]?.id || '');
-      if(!available.length)setError('暂无可用智能体');
-    }).catch(e=>setError(errMessage(e)));
-    void api<{providers:any[]}>('/api/v1/providers').then(res=>setProviders(res.providers)).catch(e=>setError(errMessage(e)));
-  },[]);
-  return <div className="stack">
-    {error&&<div role="alert">{error}</div>}
-    {id&&<><label>选择智能体 <select value={id} onChange={e=>setId(e.target.value)}>
-      {agents.map(a=><option key={a.id} value={a.id}>{a.alias||a.name}</option>)}
-    </select></label><LearningCenter key={id} id={id} providers={providers} onPublish={onPublish}/></>}
-  </div>;
-}
-
 export function SkillsTab({ role }: { role: string }) {
   const editor=useRef<HTMLElement>(null);
   const [filter,setFilter]=useState('');
-  const [learningOpen,setLearningOpen]=useState(false);
+
   const [manageAll,setManageAll]=useState(false);
   const request=useRef(0);
   const [memoryDraft,setMemoryDraft]=useState(false);
@@ -88,21 +65,12 @@ export function SkillsTab({ role }: { role: string }) {
     if (!confirm(`删除技能 ${s.name}？`)) return;
     try { await api(`/api/v1/skills/${s.id}`, { method: "DELETE" }); if(editing?.id===s.id){setEditing(null);setShowForm(false);} setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
   }
-  const learning=items.find(s=>s.builtin&&s.id==='agent-self-improvement');
-  const regular=items.filter(s=>s!==learning&&[s.name,s.description,...s.tags].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  const regular=items.filter(s=>[s.name,s.description,...s.tags].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
   const readonly=!!editing&&!editing.canManage;
   return (
     <div className="stack">
       {!showForm&&err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
       {!showForm&&msg && <div className="banner ok">{msg}</div>}
-      {learning&&<section className="card">
-        <div className="card-head"><h3>自学习技能 <span className="badge">内置</span></h3>
-          <button className="primary small-btn" type="button" aria-expanded={learningOpen} onClick={()=>setLearningOpen(!learningOpen)}>{learningOpen?'收起设置':'自学习设置'}</button></div>
-          <button type="button" className="skill-link" onClick={()=>setLearningOpen(!learningOpen)}>agent-self-improvement</button><p className="muted small">按智能体设置手动复盘、定时学习、模型与预算。</p>
-          {learningOpen&&<LearningSettings onPublish={load}/>}
-          <a href="/api/v1/skills/agent-self-improvement/download" download>下载通用自学习技能 ZIP</a>
-          <details><summary>查看技能说明</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{learning.content}</pre></details>
-      </section>}
       <SkillInstaller onChange={load}/>
       <section className="card">
         <div className="card-head"><h3>技能列表（{regular.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建技能</button></div>
@@ -121,10 +89,10 @@ export function SkillsTab({ role }: { role: string }) {
             ):(
               <tr key={s.id}>
                 <td><button type="button" className="skill-link" onClick={()=>startEdit(s)}>{s.name}</button><div className="muted small">{s.description}</div></td>
-                <td>{SCOPE_LABEL[s.scope] || s.scope}</td>
+                <td>{s.builtin?'内置':SCOPE_LABEL[s.scope] || s.scope}</td>
                 <td className="muted small">{(s.tags || []).join(", ") || "-"}</td>
                 <td>{s.enabled ? "启用" : "禁用"}</td>
-                <td>{s.canManage ? <><button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></> : <span className="muted small">只读</span>}</td>
+                <td>{s.canManage ? <><button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></> : s.builtin?<a href="/api/v1/skills/agent-self-improvement/download" download>下载 ZIP</a>:<span className="muted small">只读</span>}</td>
               </tr>
             ))}
             {!regular.length && <tr><td colSpan={5} className="muted">暂无其他技能</td></tr>}
@@ -135,7 +103,8 @@ export function SkillsTab({ role }: { role: string }) {
         <section className="card skill-panel" ref={editor}>
           <div className="card-head"><h3>{editing ? `${readonly?'查看':'编辑'}技能：${editing.name}` : "新建技能"}</h3><button type="button" onClick={()=>{setShowForm(false);setEditing(null);}}>关闭</button></div>
           {err&&<div role="alert" className="banner error">{err}</div>}{msg&&<div className="banner ok">{msg}</div>}
-          {readonly&&<button type="button" onClick={async()=>{
+          {editing?.builtin&&<a href="/api/v1/skills/agent-self-improvement/download" download>下载通用技能 ZIP</a>}
+          {readonly&&!editing.builtin&&<button type="button" onClick={async()=>{
             try{
               const {installed}=await api<{installed:string[]}>(`/api/v1/skills/${editing.id}/copy`,{method:'POST'});
               const {skills}=await api<{skills:any[]}>('/api/v1/skills?catalog=mine');await load();
@@ -153,7 +122,7 @@ export function SkillsTab({ role }: { role: string }) {
             <label className="check-row"><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />启用</label>
             {!readonly&&<div className="form-actions"><button className="primary" type="submit">{editing ? "保存技能说明" : "创建并添加文件"}</button><button type="button" onClick={() => { setShowForm(false); setEditing(null); }}>取消</button></div>}
           </fieldset></form>
-          {editing&&<SkillFiles key={editing.id} id={editing.id} editable={!readonly}/>}
+          {editing&&!editing.builtin&&<SkillFiles key={editing.id} id={editing.id} editable={!readonly}/>}
         </section>
       )}
     </div>

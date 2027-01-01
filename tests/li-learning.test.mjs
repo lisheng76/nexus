@@ -23,6 +23,9 @@ function fixture(t){
   const sql=new DatabaseSync(':memory:'),dataDir=mkdtempSync(join(tmpdir(),'nexus-review-'));
   t.after(()=>{sql.close();rmSync(dataDir,{recursive:true,force:true});});
   sql.exec(`CREATE TABLE users(id TEXT PRIMARY KEY);CREATE TABLE agents(id TEXT PRIMARY KEY);
+    INSERT INTO users VALUES('u'); INSERT INTO agents VALUES('li');
+    CREATE TABLE resource_grants(resource_type,resource_id,user_id,granted);
+    CREATE TABLE mcp_servers(id,name,scope,owner_user_id,enabled,tools_json,updated_at);
     CREATE TABLE chat_sessions(id,user_id,share_token);INSERT INTO chat_sessions VALUES('s','u','');
     CREATE TABLE chat_messages(id TEXT PRIMARY KEY,session_id,user_id,agent_id,role,active,status,content_json,run_id,created_at);
     CREATE TABLE chat_events(session_id,run_id,type,created_at);CREATE TABLE realtime_calls(status);CREATE TABLE group_messages(status);
@@ -34,6 +37,38 @@ function fixture(t){
   };
   return {db,add};
 }
+test('recent sessions include every finished turn, skip shared and unrelated tasks and count receipts once across restarts',async t=>{
+  const {db,add}=fixture(t),host=new LearningHost(db);await host.ready();
+  assert.equal(host.preferences('u','li').threshold,3);
+  assert.throws(()=>host.update('u','li','manual',0,3,true));
+  assert.throws(()=>host.update('u','li','auto',1,0,false));
+  db.run("INSERT INTO chat_sessions VALUES('recent','u',''),('public','u','shared')");
+  add('old');add('a');add('b');add('c');add('other','other');add('shared');
+  db.run("UPDATE chat_messages SET session_id='recent' WHERE id NOT LIKE 'old%'");
+  db.run("UPDATE chat_messages SET session_id='public' WHERE id LIKE 'shared%'");
+  db.run("INSERT INTO learning_verified VALUES('a'),('b'),('c')");
+  assert.deepEqual(host.update('u','li','manual',1,3,true),{sessions:1,added:3});
+  assert.equal(host.update('u','li','manual',1,3,true).added,0);
+  const next=new LearningHost(db);await next.tick();await next.tick();assert.equal(db.get('SELECT count(*) n FROM skills').n,0);
+  await next.tick();const view=next.snapshot('u','li');assert.equal(view.pending,0);assert.deepEqual(view.jobs.map(j=>j.id),['c','b','a']);
+  const skill=db.get('SELECT * FROM skills');assert.equal(skill.name,'learned-labels');assert.match(skill.content,/skill_load/);
+  assert.equal(readFileSync(join(db.dataDir,'skills/user',skill.id,'SKILL.md'),'utf8'),skill.content);
+  db.run('DELETE FROM learning_jobs');assert.equal(next.update('u','li','manual',1,3,true).added,0);
+  assert.equal(next.update('u','li','manual',2,3,true).added,1);
+});
+test('autonomous resource writes respect thresholds, owner edits and MCP revision boundaries',async t=>{
+  const {db,add}=fixture(t),host=new LearningHost(db);await host.ready();
+  db.run(`INSERT INTO mcp_servers VALUES('m','Maps','user','u',1,'[{"name":"find"}]','v1')`);
+  const failed={type:'toolCall',name:'mcp_Maps_find',isError:true,output:'private error'};
+  for(const id of ['a','b']){add(id);db.run('UPDATE chat_messages SET content_json=? WHERE id=?',JSON.stringify([failed,failed]),id);}
+  host.update('u','li','manual',1,1,true);await host.tick();await host.tick();
+  assert.equal(db.get('SELECT count(*) n FROM memories').n,1);assert.equal(db.get('SELECT count(*) n FROM skills').n,0);
+  assert.match(host.mcpNote('u','li','m','v1'),/失败/);assert.equal(host.mcpNote('u','li','m','v2'),'');assert.equal(host.mcpNote('u','other','m','v1'),'');
+  add('ok');db.run("INSERT INTO learning_verified VALUES('ok')");host.update('u','li','manual',1,1,true);await host.tick();
+  assert.equal(db.get('SELECT name FROM skills').name,'learned-labels');
+  db.run("UPDATE skills SET content='mine'");add('new');db.run("UPDATE chat_messages SET content_json='[{\"type\":\"toolCall\",\"name\":\"read_file\"}]' WHERE id='new'");
+  db.run("INSERT INTO learning_verified VALUES('new')");host.update('u','li','manual',1,1,true);await host.tick();assert.equal(db.get('SELECT content FROM skills').content,'mine');
+});
 test('only complete verified sequences can replace a slower approach',()=>{
   const run=(ms,n,verified=true)=>review(observe('test code',Array.from({length:n},()=>({type:'toolCall',name:'run_command'})),'done',ms,verified?'pass':'inspect'));
   const initial=evolve(undefined,run(2000,3));assert.equal(initial.sequence.length,3);

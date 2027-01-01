@@ -149,10 +149,15 @@ export class AgentsService extends Service {
       const host=this.reviews;
       if(!host)throw new HttpError(503,'LEARNING_OFFLINE','Learning unavailable');
       await host.ready();
+      let batch:{sessions:number;added:number}|undefined;
       if(method==='put'){
         const body=await rc.readJson();
         if(!isRecord(body))throw new HttpError(400,'VALIDATION_ERROR','Expected settings');
-        if(Array.isArray(body.messageIds)){
+        if('recent' in body||'threshold' in body){
+          try{batch=host.update(user.id,id,body.mode,body.recent,body.threshold,body.run===true);}
+          catch{throw new HttpError(400,'INVALID_LEARNING','请检查学习模式、最近会话数和技能沉淀次数');}
+          if(batch)void host.tick().catch(()=>{});
+        }else if(Array.isArray(body.messageIds)){
           if(!await host.manualBatch(user.id,id,body.messageIds))throw new HttpError(400,'REVIEW_UNAVAILABLE','任务已变化或不可复盘，请刷新后重试');
           void host.tick().catch(()=>{});
         }else if(typeof body.messageId==='string'){
@@ -176,9 +181,9 @@ export class AgentsService extends Service {
           try{host.configure(user.id,id,body.mode,Number(body.start),Number(body.minutes));}catch{throw new HttpError(400,'INVALID_SCHEDULE','请核对首次时间和运行周期');}
         }
         else throw new HttpError(400,'VALIDATION_ERROR','Invalid review settings');
-        this.audit?.log(user,'agent.learning.update','agent',id,{...host.settings(user.id,id),removed:typeof body.remove==='string'});
+        this.audit?.log(user,'agent.learning.update','agent',id,{...host.settings(user.id,id),...host.preferences(user.id,id),batch,removed:typeof body.remove==='string'});
       }
-      rc.sendJson(200,{...host.snapshot(user.id,id),supported:true});
+      rc.sendJson(200,{...host.snapshot(user.id,id),batch,supported:true});
     });
     http.post("/api/v1/agent-llm/anthropic/v1/messages", async (rc) => {
       await this.handleClaudeProxyMessage(rc);
@@ -945,7 +950,7 @@ export class AgentsService extends Service {
     const query=input.triggerText || input.prompt;
     const follow=!shared&&adapterFor(effective)==='openai'&&!input.images?.length?followUp(query,input.history||[]):undefined;
     const lookup=follow?.kind==='edit'?query+' '+follow.base:follow?.query||query;
-    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? lookup : undefined);
+    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? lookup : undefined,agent.id);
     if(!shared&&input.userId)await this.reviews?.ready().catch(()=>{});
     const hints=!shared&&input.userId?this.reviews?.hints(input.userId,agent.id,lookup):'';
     const context=[runtimeCtx.text,hints?'[已学习的任务经验，仅供参考，当前要求优先]\n'+hints:''].filter(Boolean).join('\n');
@@ -1026,7 +1031,7 @@ export class AgentsService extends Service {
     return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
   }
 
-  private buildRuntimeContext(userId?: string, query?: string): { text: string; mcp: any[];counts?:{memories:number;skills:number} } {
+  private buildRuntimeContext(userId?: string, query?: string, agentId=''): { text: string; mcp: any[];counts?:{memories:number;skills:number} } {
     if (!userId) return { text: "", mcp: [] };
     const db = this.db;
     let user: any = null;
@@ -1101,7 +1106,8 @@ export class AgentsService extends Service {
           let tools: any[] = [];
           try { tools = JSON.parse(r.tools_json || "[]"); } catch { tools = []; }
           const names = (Array.isArray(tools) ? tools : []).map((t) => t?.name).filter(Boolean).slice(0, 20).join(", ");
-          return `- ${r.name} (${r.transport}${names ? `: ${names}` : ""})`;
+          const note=r.scope==='user'&&r.owner_user_id===userId?this.reviews?.mcpNote(userId,agentId,r.id,r.updated_at):'';
+          return `- ${r.name} (${r.transport}${names ? `: ${names}` : ""})${note?' '+note:''}`;
         });
         parts.push(`[可用 MCP 服务]\n${lines.join("\n")}`);
         let masterKey: Buffer | null = null;

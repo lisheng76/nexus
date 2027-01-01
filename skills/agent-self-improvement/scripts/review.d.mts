@@ -1,5 +1,9 @@
 export type Topic='edit'|'artifact'|'search'|'other'|'geometry'|'labels'|'runtime'|'outputs'|'code'|'writing'|'analysis'|'answer';
 export function researchTerm(topic:Topic):string;
+export const defaultThreshold:number;
+export function pattern(question:string,e:Evidence):string;
+export function improvements(e:Evidence,occurrences:number,threshold:number):{kind:'skill'|'memory';title:string;content:string}[];
+export function mcpAdvice(failures:number,verified:boolean):string;
 export type Evidence={topic:Topic;verified:boolean;outcome:'ok'|'unconfirmed'|'failed';tools:number;errors:number;ms:number;sequence:string[];feedback:string};
 export const titles:Record<Topic,string>;
 export function relevant(topic:Topic,q:string):boolean;

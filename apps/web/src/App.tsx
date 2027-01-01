@@ -1,3 +1,4 @@
+import LearningCenter from './LearningCenter';
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, api } from "./api";
 import ChatView from "./ChatView";
@@ -271,6 +272,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
           <div className="form-actions"><button className="primary" type="submit">保存资料</button></div>
         </form>
       </section>
+      <LearningCenter/>
       <section className="card">
         <h3>界面与语音偏好</h3>
         <form className="form grid2" onSubmit={savePrefs}>

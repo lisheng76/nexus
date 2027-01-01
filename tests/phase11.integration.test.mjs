@@ -131,6 +131,11 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
   assert.deepEqual((await api('GET',skillPath+'/tasks?agentId=li')).data.tasks,[]);
   assert.equal((await api('PUT',center,{messageId})).status,400);
   assert.equal((await api('PUT',center,{messageIds:[messageId]})).status,400);
+  const prefs={mode:'manual',recent:1,threshold:4,run:true};
+  const selected=await api('PUT','/api/v1/agents/learning/echo',prefs);
+  assert.equal(selected.status,200);assert.deepEqual(selected.data.batch,{sessions:1,added:1});
+  assert.equal((await api('GET','/api/v1/agents/learning/echo')).data.threshold,4);
+  assert.equal((await api('PUT','/api/v1/agents/learning/echo',{...prefs,recent:51})).status,400);
   assert.equal((await api('PUT','/api/v1/agents/learning/echo',{messageIds:[messageId]})).status,200);
   assert.equal((await api('GET',skillPath+'/tasks?agentId=echo')).data.tasks[0].reviewed,1);
   const review=await api('PUT','/api/v1/agents/learning/echo',{messageId,feedback:'fail'});

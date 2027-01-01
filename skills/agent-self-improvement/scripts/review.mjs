@@ -1,5 +1,30 @@
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+
+export const defaultThreshold=3;
+// Keep only a fingerprint of the intent. Preserve numbers, punctuation and case in code.
+export function pattern(question,e){
+  if(!question.trim())return '';
+  return createHash('sha256').update(JSON.stringify([question.trim().normalize('NFC').replace(/\s+/g,' '),e.topic,e.sequence,e.imports,e.elevationMismatch,e.repeated])).digest('hex');
+}
+export function improvements(e,occurrences,threshold=defaultThreshold){
+  const r=review(e);
+  const result=[];
+  if(r.sequence?.length&&occurrences>=threshold){
+    const state={sequence:r.sequence};
+    result.push({kind:'skill',title:'learned-'+e.topic,content:skillDocument(e.topic,state)});
+  }
+  if(r.signal==='gap'&&occurrences>=2&&(e.imports||e.elevationMismatch||e.repeated)){
+    result.push({kind:'memory',title:titles[e.topic]+' · 常见错误',content:guidance(e.topic,{imports:e.imports,elevationMismatch:e.elevationMismatch,repeated:e.repeated})});
+  }
+  return result;
+}
+export function mcpAdvice(failures,verified){
+  if(failures>=2)return '多次调用失败，先检查服务状态和参数，避免原样重试。';
+  if(verified)return '最近调用已通过任务验收，先核对当前工具参数和权限。';
+  return '';
+}
 
 // User corrections and verified tool names may supplement these local defaults.
 export const advice={
@@ -92,7 +117,7 @@ export function evolve(prev,r){
       s.sequence=r.sequence;s.sequenceMs=r.ms;
     }
     if(s.phase==='candidate'){s.phase='trial';s.version++;return s;}
-    if(s.phase==='trial'&&++s.wins>=3){s.phase='active';s.version++;}
+    if(s.phase==='trial'&&++s.wins>=defaultThreshold){s.phase='active';s.version++;}
   }else{
     s.gaps++;
     if(s.phase==='candidate'&&(r.explicit||s.gaps>=2)){s.phase='trial';s.version++;}

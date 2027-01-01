@@ -10,7 +10,7 @@ const revision=(d:Doc)=>createHash('sha256').update(JSON.stringify([d.title,d.co
 const conflict=()=>{throw new HttpError(409,'REVISION_CHANGED','内容已变更，请重新打开后再修改');};
 
 // Only personal resources. Neither model fields nor shared resources are writable here.
-export function learningLibrary(db:DB,owner:string,agent:string,kind:string,key:string,change?:Record<string,unknown>){
+export function learningLibrary(db:DB,owner:string,agent:string,kind:string,key:string,change?:Record<string,unknown>,insideTransaction=false){
   if(!['prompt','memory','skill'].includes(kind))throw new HttpError(400,'INVALID_KIND','未知资源类型');
   const prompt=kind==='prompt',skill=kind==='skill',table=skill?'skills':'memories',column=skill?'name':'title';
   const scope=prompt?agent:'';
@@ -46,7 +46,7 @@ export function learningLibrary(db:DB,owner:string,agent:string,kind:string,key:
       if(files.length>=512||files.reduce((n,f)=>n+f.size,Buffer.byteLength(content))>maxBytes)throw new HttpError(413,'TOO_LARGE','技能超过容量限制');
       mkdirSync(dir,{recursive:true});temp=join(dir,newId('draft'));writeFileSync(temp,content,{flag:'wx'});
     }
-    db.transaction!(()=>{
+    const apply=()=>{
       if(prompt)db.run(`INSERT INTO user_agent_settings(user_id,agent_id,custom_instruction,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id,agent_id) DO UPDATE SET custom_instruction=excluded.custom_instruction,updated_at=excluded.updated_at`,owner,agent,content,now);
       else if(id)db.run(`UPDATE ${table} SET ${column}=?,content=?,updated_at=? WHERE id=? AND scope='user' AND owner_user_id=?`,title,content,now,id,owner);
       else db.run(`INSERT INTO ${table}(id,${column},content,tags_json,scope,owner_user_id,enabled,created_at,updated_at) VALUES(?,?,?,'["agent-self-improvement"]','user',?,1,?,?)`,target,title,content,owner,now,now);
@@ -56,7 +56,8 @@ export function learningLibrary(db:DB,owner:string,agent:string,kind:string,key:
         db.run('DELETE FROM learning_edits WHERE rowid IN (SELECT rowid FROM learning_edits WHERE owner=? AND agent=? AND kind=? AND target=? ORDER BY rowid DESC LIMIT -1 OFFSET 5)',...args);
       }
       if(skill)renameSync(temp,fileAt(dir,'SKILL.md'));
-    });
+    };
+    if(insideTransaction)apply();else db.transaction!(apply);
   }finally{if(temp)rmSync(temp,{force:true});}
   return {id:target};
 }
