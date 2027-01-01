@@ -161,7 +161,7 @@ export function suggestSkills(db:DB, query:string, visible:(row:Entry)=>boolean,
 
 // Only prefetch a unique private skill. No fuzzy match can trigger a load on its own.
 export function requestedSkill(ctx:AgenticContext,request:string){
-  if(ctx.shared || ctx.childMode || !ctx.memoryRoot || !ctx.userId || !ctx.db || /不用|不要|禁止|别用|删除|撤销|移除|停用|不使用/.test(request))return;
+  if(ctx.shared || ctx.childMode || (!ctx.memoryRoot&&ctx.agentId!=='li') || !ctx.userId || !ctx.db || /不用|不要|禁止|别用|删除|撤销|移除|停用|不使用/.test(request))return;
   const match=request.match(/^(?:请|帮我|请帮我)?(?:使用|用|调用|加载)\s*[「“《]?([^」”》\n，。]{1,80}?)[」”》]?\s*技能/);
   try{
     if(!match){

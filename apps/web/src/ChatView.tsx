@@ -74,6 +74,24 @@ function BlockView({ b }: { b: ContentBlock }) {
   return null;
 }
 
+function LearnTask({msg}:{msg:ChatMessage}){
+  const [lesson,setLesson]=useState('');
+  const [state,setState]=useState(''),[busy,setBusy]=useState(false);
+  async function submit(feedback:string){
+    setBusy(true);
+    try{
+      const res=await api<{jobs:{id:string;result?:unknown}[]}>(`/api/v1/agents/learning/${encodeURIComponent(msg.agentId!)}`,{method:'PUT',body:JSON.stringify({messageId:msg.id,feedback,lesson})});
+      setState(res.jobs.find(j=>j.id===msg.id)?.result?'已复盘，可在学习中心查看':'已提交到学习中心');
+    }catch(e){setState(String(e));}finally{setBusy(false);}
+  }
+  return <details><summary style={{cursor:'pointer'}}>学习本次</summary>
+    <input aria-label="个人纠正" maxLength={300} placeholder="可选，填写下次应怎样做" value={lesson} onChange={e=>setLesson(e.target.value)}/>
+    <div className="actions"><button disabled={busy} type="button" onClick={()=>void submit('inspect')}>仅复盘</button>
+      {msg.status==='done'&&<button disabled={busy} type="button" onClick={()=>void submit('pass')}>结果正确，学习方法</button>}
+      <button disabled={busy} type="button" onClick={()=>void submit('fail')}>未达目标，学习纠错</button></div>
+    <small role="status">{state}</small></details>;
+}
+
 const MessageRow = memo(function MessageRow({ msg, agentName, onSpeak, onUndo, onFork }: { msg: ChatMessage; agentName: string; onSpeak: (key: string, text: string) => void; onUndo: (msg: ChatMessage) => void; onFork: (msg: ChatMessage) => void }) {
   const speech = useSpeechState();
   if (msg.role === "user") {
@@ -107,6 +125,7 @@ const MessageRow = memo(function MessageRow({ msg, agentName, onSpeak, onUndo, o
           <div className="reply-actions">
             <button type="button" className={`act-btn${active ? " speaking" : ""}`} title={paused ? "继续朗读" : active ? "停止朗读" : "朗读整条回复"} onClick={() => onSpeak(msg.id, blocksSpeechText(msg.content))}>{paused ? "🔇" : "🔊"}</button>
             <CopyButton text={blocksPlainText(msg.content)} />
+            {msg.agentId&&msg.role==='assistant'&&msg.status!=='aborted'&&<LearnTask msg={msg}/>}
             <span className="msg-time" title={new Date(msg.createdAt).toLocaleString()}>{formatMessageTime(msg.createdAt)}</span>
           </div>
         )}

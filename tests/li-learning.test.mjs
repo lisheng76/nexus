@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {LearningHost} from '../plugins/agents/src/agentic/learning-host.ts';
+import {followUp} from '../plugins/agents/src/agentic/follow-up.ts';
+import {shapePlan} from '../skills/qgis-render/shapes.ts';
+import {observe,review,evolve} from '../skills/agent-self-improvement/scripts/review.mjs';
+
+function fixture(t){
+  const sql=new DatabaseSync(':memory:'),dataDir=mkdtempSync(join(tmpdir(),'nexus-review-'));
+  t.after(()=>{sql.close();rmSync(dataDir,{recursive:true,force:true});});
+  sql.exec(`CREATE TABLE users(id TEXT PRIMARY KEY);CREATE TABLE agents(id TEXT PRIMARY KEY);
+    CREATE TABLE chat_sessions(id,user_id,share_token);INSERT INTO chat_sessions VALUES('s','u','');
+    CREATE TABLE chat_messages(id TEXT PRIMARY KEY,session_id,user_id,agent_id,role,active,status,content_json,run_id,created_at);
+    CREATE TABLE chat_events(session_id,run_id,type,created_at);CREATE TABLE realtime_calls(status);CREATE TABLE group_messages(status);
+    CREATE TABLE memories(id,title,content,tags_json,scope,owner_user_id,enabled,created_at,updated_at);
+    CREATE TABLE skills(id,name,description,content,tags_json,scope,owner_user_id,enabled,created_at,updated_at)`);
+  const db={dataDir,...Object.fromEntries(['get','all','run'].map(k=>[k,(q,...args)=>sql.prepare(q)[k](...args)])),transaction(fn){sql.exec('BEGIN IMMEDIATE');try{const value=fn();sql.exec('COMMIT');return value;}catch(e){sql.exec('ROLLBACK');throw e;}}};
+  const add=(id,agent='li',status='done')=>{
+    for(const [role,blocks] of [['user',[{type:'text',text:'给每个圆标注半径数值'}]],['assistant',[{type:'toolCall',name:'skill_load',args:{command:'private data'}},{type:'toolCall',name:'run_command',output:'private output'}]]])db.run(`INSERT INTO chat_messages VALUES(?,'s','u',?,?,1,?,?,?,?)`,role==='user'?id+'q':id,agent,role,role==='user'?'sent':status,JSON.stringify(blocks),id,new Date().toISOString());
+  };
+  return {db,add};
+}
+test('one manual lesson changes later hints without modifying agent code and can be rolled back',async t=>{
+  const {db,add}=fixture(t),host=new LearningHost(db);
+  const agent=()=>readFileSync(new URL('../plugins/agents/src/index.ts',import.meta.url),'utf8');
+  const before=agent(),ask=()=>host.hints('u','li','给每个圆标注半径');
+  add('m');await host.tick();assert.equal(ask(),'');assert.equal(host.snapshot('u','li').jobs.length,0);
+  assert.equal(await host.manual('v','li','m','fail'),false);
+  assert.equal(await host.manual('u','other','m','fail'),false);
+  assert.ok(await host.manual('u','li','m','fail','先核对圆心范围'));await host.tick();
+  assert.match(ask(),/先核对圆心范围/);assert.equal(before,agent());
+  assert.equal(host.hints('u','li','天气怎么样'),'');assert.equal(host.hints('u','other','标注'),'');
+  assert.ok(!JSON.stringify(host.snapshot('u','li')).includes('private'));
+  await host.manual('u','li','m','fail','先核对圆心范围');await host.tick();assert.equal(host.snapshot('u','li').rules[0].version,1);
+  add('m2');await host.manual('u','li','m2','fail','检查字号');await host.tick();assert.match(ask(),/检查字号/);
+  host.restore('u','li','labels');assert.match(ask(),/先核对圆心范围/);
+  for(const kind of ['skill','memory'])assert.ok(await host.publish('u','li','labels',kind));
+  assert.match(db.get('select content from memories').content,/先核对圆心范围/);
+  assert.match(readFileSync(join(db.dataDir,'skills/user',db.get('select id from skills').id,'SKILL.md'),'utf8'),/先核对圆心范围/);
+  host.configure('u','li','off',0,60);assert.equal(ask(),'');assert.equal(await host.manual('u','li','m','pass'),false);
+});
+test('scheduled review respects start, cycle, foreground priority, agent scope and restarts',async t=>{
+  const {db,add}=fixture(t),host=new LearningHost(db);
+  add('old','other');host.configure('u','other','auto',1000,5,500);add('new','other');add('ignored');
+  await host.tick(999);assert.deepEqual(host.snapshot('u','other').jobs,[]);
+  const busy=host.begin('u','li');await host.tick(1000);assert.deepEqual(host.snapshot('u','other').jobs,[]);busy.close();
+  const next=new LearningHost(db);await next.tick(1001);const snapshot=next.snapshot('u','other');
+  assert.deepEqual(snapshot.jobs.map(j=>j.id),['new']);assert.equal(snapshot.next,301000);assert.equal(snapshot.jobs[0].result.signal,'unknown');
+  add('verified','other','streaming');next.verified('u','other','verified');db.run("update chat_messages set status='done' where id='verified'");
+  await next.tick(301001);assert.match(next.hints('u','other','标注'),/skill_load/);assert.equal(next.hints('u','li','标注'),'');
+  next.remove('u','other','labels');assert.equal(next.hints('u','other','标注'),'');
+});
+test('the configured review model cannot be replaced by response text, and budget is reserved before calls',async t=>{
+  const {db,add}=fixture(t),calls=[];
+  const host=new LearningHost(db,(u,a,m)=>({baseUrl:'https://mock.invalid',model:m.split('::')[1],apiKey:''}));
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{calls.push(JSON.parse(opts.body).model);assert.ok(!opts.body.includes('private'));return Response.json({choices:[{message:{content:'untrusted note'}}]});});
+  const submit=async id=>{add(id);await host.manual('u','li',id,'fail');await host.tick();};
+  await submit('a');assert.equal(calls.length,0);
+  host.setBudget('u','li',{model:'configured::fixed',online:false,maxCost:10,unitCost:10,daily:2});
+  await submit('b');await submit('c');assert.deepEqual(calls,['fixed']);
+  assert.equal(db.get('select count(*) n from learning_wait').n,1);
+  const prior=host.snapshot('u','li').rules;
+  host.setBudget('u','li',{model:'configured::fixed',online:false,maxCost:20,unitCost:10,daily:2});
+  await host.tick();assert.deepEqual(calls,['fixed','fixed']);
+  assert.deepEqual(host.snapshot('u','li').rules,prior);
+  assert.ok(!host.hints('u','li','标注').includes('untrusted note'));
+});
+test('verified trials promote, regressions withdraw, square geometry is never accepted as a circle',()=>{
+  const e=observe('qgis绘制 5 个圆，保存为图片文件',[{type:'toolCall',name:'write_file',args:{path:'data.geojson',content:JSON.stringify({features:[{geometry:{type:'Polygon',coordinates:[[1,2,3,4,1]]}}]})}}],'done',10,'pass');
+  assert.equal(e.verified,false);assert.equal(e.topic,'geometry');
+  let state=evolve(undefined,review(e));
+  for(let i=0;i<3;i++)state=evolve(state,review({...e,square:false,outcome:'ok',verified:true}));
+  assert.equal(state.phase,'active');
+  for(let i=0;i<2;i++)state=evolve(state,review(e));assert.equal(state.phase,'withdrawn');
+});
+test('three turns preserve circle radii and reject changed data',t=>{
+  const {db:{dataDir:dir}}=fixture(t),h=[];
+  for(const [i,q] of ['qgis绘制 5 个圆，保存为图片文件','把5个圆的半径改成不一样大小','给每个圆标注半径数值'].entries()){
+    const edit=followUp(q,h),plan=shapePlan(dir,q,edit,'render_abc'+i,'driver');
+    if(i)assert.equal(edit.method,'qgis');
+    const {path,content}=plan.prepare,features=JSON.parse(content).features;
+    assert.equal(features.length,5);assert.equal(features[0].geometry.coordinates[0].length,97);
+    assert.equal(new Set(features.map(f=>f.properties.radius)).size,i?5:1);
+    assert.ok(features.every(f=>f.properties.label===(i===2)));
+    const usedFor=plan.args.outputs[0],digest=createHash('sha256').update(content).digest('hex');
+    writeFileSync(join(dir,path),content);
+    h.push({role:'user',content:q},{role:'assistant',content:'done',turnFiles:{files:[path,usedFor],sources:[{path,digest,usedFor}],checked:[usedFor]}});
+    assert.equal(plan.confirm('nonuniform'), '');assert.ok(plan.confirm(`verified shapes ${digest} 5 ${i===2?5:0}`));
+    if(i===1){writeFileSync(join(dir,path),'changed');const next='给每个圆标注半径数值';assert.equal(shapePlan(dir,next,followUp(next,h),'render_c','driver'),undefined);writeFileSync(join(dir,path),content);}
+  }
+  const prev=[{role:'user',content:'matlab绘制正弦曲线'},{role:'assistant',content:'done'}];
+  assert.equal(followUp('把定义域改成 [0, 4π] 重新绘制',prev).method,'matlab');
+});

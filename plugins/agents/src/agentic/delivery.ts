@@ -107,7 +107,7 @@ export function delivery(workspace:string,request:string,driver?:{name:string;pr
       // A script or intermediate file without a validator cannot invalidate a
       // checked primary deliverable. Never waive an explicit or broken output.
       if(command && r.deferred?.length && !r.partial && !checkWrite && r.checkedPaths?.some(relevant) &&
-        r.deferred.every(p=>!request.toLowerCase().includes(p.toLowerCase()) && !request.toLowerCase().includes(p.split('.').at(-1)!.toLowerCase()))){
+        r.deferred.every(p=>!request.toLowerCase().includes(p.toLowerCase()) && !request.toLowerCase().includes('.'+p.split('.').at(-1)!.toLowerCase()) && !/脚本|源代码|源码|源文件|script|source code/i.test(request))){
         args.outputs=r.checkedPaths;
         return {...r,unchecked:false};
       }

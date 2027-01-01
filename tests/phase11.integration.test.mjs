@@ -107,6 +107,11 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
   const sess = await api("POST", "/api/v1/chat/sessions", { agentId: "echo" });
   assert.equal(sess.status, 201);
   const sid = sess.data.session.id;
+  const center='/api/v1/agents/learning/li';
+  assert.equal((await api('GET',center)).data.mode,'manual');
+  assert.equal((await api('PUT',center,{mode:'auto',start:Date.now()+60000,minutes:60})).data.minutes,60);
+  assert.equal((await api('PUT',center,{mode:'auto',start:Date.now(),minutes:0})).status,400);
+  assert.equal((await api('PUT',center,{budget:{daily:1,model:'unknown::other',online:false,maxCost:0,unitCost:0}})).status,400);
   assert.equal((await api("POST", `/api/v1/chat/sessions/${sid}/messages`, { content: "请介绍一下地球" })).status, 201);
   for (let i = 0; i < 60; i++) {
     await sleep(150);
@@ -114,13 +119,20 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
     if (!d.running) break;
   }
   const fallback = await api("GET", `/api/v1/chat/sessions/${sid}/suggestions`);
+  const messageId=(await api('GET',`/api/v1/chat/sessions/${sid}`)).data.messages.find(m=>m.role==='assistant').id;
+  assert.equal((await api('PUT',center,{messageId})).status,400);
+  const review=await api('PUT','/api/v1/agents/learning/echo',{messageId,feedback:'fail'});
+  assert.equal(review.status,200);assert.equal(review.data.jobs[0].id,messageId);
   assert.equal(fallback.status, 200);
   assert.equal(fallback.data.source, "fallback");
   assert.ok(Array.isArray(fallback.data.suggestions) && fallback.data.suggestions.length >= 1);
 
-  // Add an OpenAI-compatible provider -> suggestions are generated from conversation context.
+  // Registering a provider does not authorize using it for this agent.
   const prov = await api("POST", "/api/v1/providers", { name: "mock-llm", baseUrl: mockBase, apiKey: "sk-test", models: ["model-a"], defaultModel: "model-a" });
   assert.equal(prov.status, 201);
+  assert.equal((await api('GET',`/api/v1/chat/sessions/${sid}/suggestions`)).data.source,'fallback');
+  assert.equal(calls.length,0);
+  assert.equal((await api('PUT','/api/v1/agents/settings/echo',{llmProviderId:prov.data.provider.id,llmModel:'model-a'})).status,200);
   const llm = await api("GET", `/api/v1/chat/sessions/${sid}/suggestions`);
   assert.equal(llm.status, 200);
   assert.equal(llm.data.source, "llm");
@@ -131,4 +143,25 @@ test("Direct chat prompt suggestions: context-aware LLM suggestions with arrow-f
   assert.equal(call.model, "model-a");
   assert.equal(call.stream, false);
   assert.ok(call.messages.some((m) => String(m.content || "").includes("请介绍一下地球")), "suggestion prompt should include conversation context");
+  assert.equal((await api('PUT','/api/v1/agents/settings/li',{llmProviderId:prov.data.provider.id,llmModel:'model-a'})).status,200);
+  async function ask(){
+    const id=(await api('POST','/api/v1/chat/sessions',{agentId:'li'})).data.session.id;
+    const n=calls.length;
+    assert.equal((await api('POST',`/api/v1/chat/sessions/${id}/messages`,{content:'介绍一下地图标注的常见原则'})).status,201);
+    for(let i=0;i<80;i++){
+      await sleep(100);
+      const d=(await api('GET',`/api/v1/chat/sessions/${id}`)).data;
+      if(d.running)continue;
+      assert.ok(calls.length>n);assert.equal(calls[n].model,'model-a');
+      return {prompt:JSON.stringify(calls[n].messages),messageId:d.messages.find(m=>m.role==='assistant').id};
+    }
+    assert.fail('task timeout');
+  }
+  const lesson='优先说明字号及留白',first=await ask();
+  assert.ok(!first.prompt.includes(lesson));
+  assert.equal((await api('PUT',center,{messageId:first.messageId,feedback:'fail',lesson})).status,200);
+  for(let i=0;i<30&&!(await api('GET',center)).data.rules.length;i++)await sleep(100);
+  assert.ok((await ask()).prompt.includes(lesson));
+  assert.equal((await api('PUT',center,{mode:'off',start:0,minutes:60})).status,200);
+  assert.ok(!(await ask()).prompt.includes(lesson));
 });

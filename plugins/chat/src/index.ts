@@ -612,21 +612,17 @@ export class ChatService extends Service {
       const provider = providers.getProviderById(id);
       if (!accessible(provider)) return null;
       const resolved = providers.resolveRunConfig(id, override);
-      if (!resolved || !resolved.baseUrl || !resolved.model) return null;
+      if (!resolved || !resolved.baseUrl || !resolved.model || (override&&resolved.model!==override)) return null;
       return { baseUrl: resolved.baseUrl, apiKey: resolved.apiKey, model: resolved.model };
     };
     const preferred = tryProvider(providerId, model);
-    if (preferred) return preferred;
+    if (providerId) return preferred;
     const inlineBase = typeof cfg.baseUrl === "string" ? cfg.baseUrl.trim() : "";
     const inlineModel = typeof cfg.model === "string" ? cfg.model.trim() : "";
     if (inlineBase && inlineModel) {
       return { baseUrl: inlineBase, apiKey: typeof cfg.apiKey === "string" ? cfg.apiKey : "", model: inlineModel };
     }
-    const row = this.db.get<any>(
-      "SELECT id FROM llm_providers WHERE enabled = 1 AND (scope = 'system' OR owner_user_id = ?) ORDER BY CASE scope WHEN 'system' THEN 0 ELSE 1 END, created_at ASC LIMIT 1",
-      user.id,
-    );
-    return row?.id ? tryProvider(String(row.id), "") : null;
+    return null;
   }
 
   private async askLlmForSuggestions(user: UserPublic, agent: AgentDefinition | null, contextText: string): Promise<string[] | null> {
@@ -850,7 +846,7 @@ export class ChatService extends Service {
     return images;
   }
 
-  private buildHistory(sessionId: string, excludeMessageId: string, liOwner?:string): AgentHistoryMessage[] {
+  private buildHistory(sessionId: string, excludeMessageId: string, liOwner?:string,agentId='li'): AgentHistoryMessage[] {
     // Only load the most recent messages (DESC) and cap the total context budget; older turns are
     // intentionally dropped so long chats don't inflate the prompt and slow down first-token latency.
     const rows = this.db.all<any>(
@@ -883,7 +879,7 @@ export class ChatService extends Service {
       if (text.length > limit) text = `${text.slice(0, limit)}…`;
       budget -= text.length;
       const turn:AgentHistoryMessage={role:r.role,content:text};
-      if(liOwner&&r.user_id===liOwner&&r.agent_id==='li'&&r.role==='assistant'&&r.status==='done'&&!out.length){
+      if(liOwner&&r.user_id===liOwner&&r.agent_id===agentId&&r.role==='assistant'&&r.status==='done'&&!out.length){
         const files=blocks.flatMap(b=>b.type==='file'&&b.id?.startsWith('ws:')&&b.path&&/^[-\w.\u4e00-\u9fff]{1,96}$/.test(b.path)?[b.path]:[]);
         if(files.length&&files.length<=16){
           const checked=new Set<string>(),sources=new Map<string,string>(),used=new Map<string,string>();
@@ -902,7 +898,10 @@ export class ChatService extends Service {
                 const cmd=b.args.command;
                 if(typeof cmd==='string'&&!/[;&|<>\n\r]/.test(cmd)){
                   const tokens=cmd.split(/\s+/).map(t=>t.replace(/^"|"$/g,''));
-                  for(const path of sources.keys())if(tokens.includes(path)&&tokens.includes(p))used.set(path,p);
+                  for(const path of sources.keys()){
+                    const script=/^sine_[a-f0-9]{16}\.m$/.test(path)&&p===path.slice(0,-2)+'.png'&&cmd.endsWith(` -batch "run('${path}')"`);
+                    if(script||tokens.includes(path)&&tokens.includes(p))used.set(path,p);
+                  }
                 }
               }
             }
@@ -958,7 +957,7 @@ export class ChatService extends Service {
       if (!this.rbac.canUseAgent(user, agentId)) throw new Error("Agent is not authorized for this user");
       const userMsg = this.db.get<any>("SELECT * FROM chat_messages WHERE id = ?", userMessageId);
       const blocks = parseBlocks(userMsg?.content_json);
-      const history = this.buildHistory(sessionId, userMessageId,agentId==='li'?user.id:undefined);
+      const history = this.buildHistory(sessionId, userMessageId,user.id,agentId);
       const stateRow = this.db.get<any>("SELECT native_session_id FROM chat_agent_state WHERE session_id = ? AND agent_id = ?", sessionId, agentId);
       let nativeSessionId = stateRow?.native_session_id ?? null;
 
@@ -1042,6 +1041,7 @@ export class ChatService extends Service {
           this.emitEvent(sessionId,runId,'draft_reset',{messageId:assistantId,text,thinking});
         };
         const result = await this.agents.run(agent, {
+          reviewMessageId:assistantId,
           prompt,
           audience:"direct",live,
           cwd: prep.root,

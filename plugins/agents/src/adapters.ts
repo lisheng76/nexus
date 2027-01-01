@@ -45,6 +45,7 @@ export class LiveInput {
 }
 
 export interface AgentRunInput {
+  reviewMessageId?:string;
   triggerText?:string;
   live?:LiveInput;
   audience?: 'direct'|'group'|'peer';
@@ -923,6 +924,8 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
       userRole: String((agentic as any).userRole || "user"),
       db: (agentic as any).db,
       memoryRoot: agentic.memoryRoot,
+      reviews:agentic.reviews,agentId:agentic.agentId,
+      reviewMessageId:input.reviewMessageId,
       originalRequest: agentic.originalRequest,
       resourceCounts: agentic.resourceCounts,
       unrestricted: !!agentic.unrestricted,

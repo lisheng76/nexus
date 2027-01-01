@@ -15,6 +15,9 @@ import {hostSnapshot} from './result-checks.js';
 import {isolatedLauncher} from './command-plan.js';
 
 export interface AgenticContext {
+  reviews?:import('./learning-host.js').LearningHost;
+  reviewMessageId?:string;
+  agentId?:string;
   alternateSearch?:boolean;
   searchGoal?:string;
   searchFeedback?:import('./web-search.js').SearchFeedback;

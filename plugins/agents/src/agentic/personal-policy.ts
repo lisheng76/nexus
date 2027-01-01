@@ -227,11 +227,14 @@ export function personalPolicy(ctx:AgenticContext,request:string,topic=request) 
         try {
           let candidate:Rule|undefined;
           db.transaction!(()=>{
-            if(ignore || initial.after!==read(kind).after)delete adaptive.trace.transfer;
+            if(ctx.agentId||ignore || initial.after!==read(kind).after)delete adaptive.trace.transfer;
             else planner.finish(reason==='完成');
             db.run('INSERT INTO li_task_metrics(owner,kind,version,at,outcome,rounds,calls,errors,repeats,first_ms,ms,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
               userId,kind,initial.version,new Date().toISOString(),reason,rounds,calls,errors,repeats,firstMs,elapsed,JSON.stringify({...tools,_trace:adaptive.trace}));
             db.run('DELETE FROM li_task_metrics WHERE owner=? AND id <= (SELECT id FROM li_task_metrics WHERE owner=? ORDER BY id DESC LIMIT 1 OFFSET 100)',userId,userId);
+            // Managed sessions persist diagnostics here. Cross-task changes run
+            // only from the explicitly triggered or scheduled skill.
+            if(ctx.agentId)return;
             methods.commit(reason==='完成',calls,errors,elapsed,!!adaptive.trace.partial,!correction(request) && !['中止','追加','超时','异常'].includes(reason) && initial.after===read(kind).after);
             if (!calls || correction(request) || ['中止','追加','超时','异常'].includes(reason) || (ignore && reason!=='上限' && reason!=='停滞')) return;
             const s=read(kind);
@@ -266,7 +269,7 @@ export function personalPolicy(ctx:AgenticContext,request:string,topic=request) 
             save(kind,s);
           });
           if (candidate && Object.hasOwn(rules,candidate)) propose(memoryRoot,candidate);
-          report();
+          if(!ctx.agentId)report();
         } catch { /* never lose a completed response to optional telemetry */ }
       }
     };

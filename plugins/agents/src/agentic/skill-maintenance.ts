@@ -112,7 +112,7 @@ function report(db:Store,userId:string,root:string) {
   finally {try {unlinkSync(tmp);} catch { /* renamed */ }}
 }
 
-export function maintenancePass(db:Store,now=Date.now()) {
+export function maintenancePass(db:Store,now=Date.now(),owner?:string) {
   prepareMaintenance(db);
   let skills=0, memories=0, users=0, phase=0;
   return function step() {
@@ -121,7 +121,7 @@ export function maintenancePass(db:Store,now=Date.now()) {
       const process=()=>{
         const items=db.all<Item & {cursor:number}>(`SELECT s.rowid AS cursor,s.id,s.name,s.owner_user_id,s.updated_at,
           CASE WHEN p.checked>? AND p.digest IS NOT NULL THEN NULL ELSE s.content END AS content,p.last_used,p.checked,p.archived,p.digest
-          FROM skills s LEFT JOIN li_skill_stats p ON p.skill=s.id WHERE s.rowid>? AND ${privateSkill} ORDER BY s.rowid LIMIT ?`,now-7*day,skills,batch);
+          FROM skills s LEFT JOIN li_skill_stats p ON p.skill=s.id WHERE s.rowid>? AND ${privateSkill} AND (? IS NULL OR s.owner_user_id=?) ORDER BY s.rowid LIMIT ?`,now-7*day,skills,owner??null,owner??null,batch);
         const begin=performance.now();
         for (const row of items) {
           if (row.content===null) {
@@ -138,14 +138,14 @@ export function maintenancePass(db:Store,now=Date.now()) {
     } else if (phase===1) {
       const items=db.all<{cursor:number;id:string;owner_user_id:string;title:string;content:string}>(`SELECT m.rowid AS cursor,m.id,m.owner_user_id,m.title,m.content FROM memories m
         LEFT JOIN li_memory_groups g ON g.memory=m.id WHERE m.rowid>? AND g.memory IS NULL AND m.scope='user' AND m.enabled=1
-        AND m.owner_user_id IS NOT NULL ORDER BY m.rowid LIMIT ?`,memories,batch);
+        AND m.owner_user_id IS NOT NULL AND (? IS NULL OR m.owner_user_id=?) ORDER BY m.rowid LIMIT ?`,memories,owner??null,owner??null,batch);
       for (const m of items) {
         db.run('INSERT OR IGNORE INTO li_memory_groups VALUES(?,?,?)',m.id,m.owner_user_id,hash(JSON.stringify([m.title.trim(),m.content.trim()])));
         memories=m.cursor;
       }
       if (items.length<batch) phase++;
     } else {
-      const user=db.get<{cursor:number;id:string}>('SELECT rowid AS cursor,id FROM users WHERE rowid>? ORDER BY rowid LIMIT 1',users);
+      const user=db.get<{cursor:number;id:string}>('SELECT rowid AS cursor,id FROM users WHERE rowid>? AND (? IS NULL OR id=?) ORDER BY rowid LIMIT 1',users,owner??null,owner??null);
       if (!user) return false;
       users=user.cursor;
       if (/^[\w-]+$/.test(user.id)) {

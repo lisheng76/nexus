@@ -1,0 +1,11 @@
+export type Topic='edit'|'artifact'|'search'|'other'|'geometry'|'labels'|'runtime'|'outputs';
+export type Evidence={topic:Topic;verified:boolean;outcome:'ok'|'unconfirmed'|'failed';tools:number;errors:number;ms:number;sequence:string[];feedback:string};
+export const titles:Record<Topic,string>;
+export function relevant(topic:Topic,q:string):boolean;
+export function guidance(topic:Topic,state:Rule):string;
+export function skillDocument(topic:Topic,state:Rule):string;
+export function observe(q:string,blocks:unknown[],status:string,ms:number,feedback:string):Evidence;
+export type Rule={phase:string;wins:number;misses:number;gaps:number;version:number};
+export const advice:Record<Topic,string>;
+export function review(e:Evidence):{topic:Topic;level:number;passed:boolean;signal:string;hint:string};
+export function evolve(prev:Rule|undefined,r:ReturnType<typeof review>):Rule;
