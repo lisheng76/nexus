@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.10.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -332,6 +332,14 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.10.6 — 2027-01-02
+
+- 新增按用户管理的命令执行权限与密码重置，权限仅由超级管理员配置；重置密码会撤销旧登录会话。
+- 普通用户可使用已授权的 HTTP/stdio MCP 服务，系统级 stdio MCP 仍由超级管理员管理。
+- 改进搜索源与失败回退：Exa 限流时由 SearXNG 接管，补充国内搜索源，来源不可用时返回可操作答复。
+- 用户与权限表格改为紧凑单行布局，操作按钮横向排列，手机和平板无需横向滚动。
+- 改进复盘指标、连续追问参数修改、已验证方法复用与文件校验。
 
 ### v1.10.5 — 2027-01-01
 

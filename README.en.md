@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.10.5-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -331,6 +331,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.10.6 — 2027-01-02
+
+- Add per-user host command permission and password reset, managed by superadmins; resetting a password revokes existing sessions.
+- Allow ordinary users to use authorized HTTP and stdio MCP servers; system-level stdio MCPs remain managed by superadmins.
+- Improve search fallback: SearXNG takes over when Exa is limited, add more Chinese search sources, and return actionable replies when sources are unavailable.
+- Make the users and permissions table compact with horizontal action buttons and full mobile/tablet visibility without horizontal scrolling.
+- Improve learning metrics, adjacent follow-up edits, verified method reuse and artifact checks.
 
 ### v1.10.5 — 2027-01-01
 

@@ -2,6 +2,22 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.10.6] - 2027-01-02
+
+### Added
+- Add a per-user host command permission managed by superadmins in Users & permissions. It is separate from system administrator roles and keeps workspace and dangerous-command restrictions.
+- Add password reset for administrators (local regular users) and superadmins (all users, including remote devices); resetting a password revokes existing sessions.
+- Add matched before/after learning metrics in one responsive table, verified follow-up parameter edits and reusable verified methods for image-to-PDF, contour intervals and text edits.
+
+### Changed
+- Improve SearXNG fallback after Exa limits, broaden Chinese search sources and return actionable guidance when sources are unavailable.
+- Allow ordinary users to invoke authorized HTTP and stdio MCP servers; system-level stdio MCPs remain managed by superadmins.
+- Make the users and permissions table compact with one row per user, horizontal action buttons and full mobile/tablet visibility without horizontal scrolling.
+
+### Fixed
+- Preserve place, season and county constraints in searches and avoid false matches from generic city pages.
+- Validate STL artifacts, reduce redundant file reads and preserve the selected application skill across adjacent parameter changes.
+
 ## [1.10.5] - 2027-01-01
 
 ### Changed
@@ -1020,6 +1036,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.10.6]: https://github.com/lisheng76/nexus/releases/tag/v1.10.6
 [1.10.5]: https://github.com/lisheng76/nexus/releases/tag/v1.10.5
 [1.10.4]: https://github.com/lisheng76/nexus/releases/tag/v1.10.4
 [1.10.3]: https://github.com/lisheng76/nexus/releases/tag/v1.10.3
