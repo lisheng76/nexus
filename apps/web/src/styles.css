@@ -82,6 +82,18 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .learning-editor pre, .learning-editor textarea { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; }
 .learning-editor p { margin: 0; }
 .learning-editor button, .table td .learning-editor button { white-space: normal; }
+.learning-comparison { width:100%; table-layout:fixed; border-spacing:0; font-size:.88rem; line-height:1.45; font-variant-numeric:tabular-nums; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.learning-comparison :is(th,td) { padding:9px 6px; text-align:right; overflow-wrap:anywhere; }
+.learning-comparison th:first-child { width:29%; text-align:left; }
+.learning-comparison thead, .learning-comparison tfoot { background:var(--panel2); }
+.learning-comparison small { display:block; font-weight:400; }
+.learning-comparison tbody :is(td,th), .learning-comparison tfoot td { border-top:1px solid var(--border); }
+.learning-comparison tbody tr:nth-child(-n+3) td { font-weight:600; }
+.learning-comparison tfoot td { text-align:left; font-size:.82rem; line-height:1.7; }
+@media (max-width:540px) {
+  .learning-comparison { font-size:13px; }
+  .learning-comparison :is(th,td) { padding:8px 4px; }
+}
 .skill-panel { min-width: 0; scroll-margin-top: 12px; overflow-wrap: anywhere; }
 .skill-panel fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .skill-panel .inline-form input { flex: 1; min-width: 0; }

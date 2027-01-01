@@ -21,32 +21,37 @@ function Scorecard({data,recent}:{data:Comparison;recent:number}){
   const time=(s:{ms:number|null})=>s.ms==null?'无计时':s.ms<1000?`${Math.round(s.ms)} 毫秒`:`${(s.ms/1000).toFixed(2)} 秒`;
   const total=data.overall??data.historical;
   const calls=(s:Stats)=>s.tools==null?'—':`${+s.tools.toFixed(2)} 次`;
-  const done=(s:Stats)=>s.n?`${s.passed}/${s.n} 已验收`:'—';
-  const delta=(x:number|null,y:number|null)=>!paired||x==null||y==null||!x?'':`（${y>x?'+':''}${((y/x-1)*100).toFixed(1)}%）`;
+  const signed=(value:number)=>`${value>0?'+':''}${+value.toFixed(1)}`;
+  const change=(x:number|null,y:number|null,unit:string)=>{
+    if(!paired)return '待配对';
+    if(x==null||y==null)return '缺计时';
+    if(x===y)return '持平';
+    if(!x)return `+${+y.toFixed(2)} ${unit}`;
+    const percent=(y-x)/x*100;
+    return Math.abs(percent)<0.05?(percent>0?'微增':'微降'):`${signed(percent)}%`;
+  };
+  const completion=(s:Stats)=>s.unknown===s.n?'待验收':`${+(100*s.passed/s.n).toFixed(1)}%`;
+  const counts=(x:number,y:number)=>!paired?'待配对':x===y?'持平':`${signed(y-x)} 项`;
+  const metrics:[string,(s:Stats)=>string,string][]=[
+    ['平均完成时间',time,change(a.ms,b.ms,'毫秒')],
+    ['平均工具调用',calls,change(a.tools,b.tools,'次')],
+    ['任务完成度',completion,!paired?'待配对':a.unknown||b.unknown?'待验收':a.passed===b.passed?'持平':`${signed(100*(b.passed-a.passed)/a.n)} 个百分点`],
+    ['已验收',s=>`${s.passed} 项`,counts(a.passed,b.passed)],
+    ['失败',s=>`${s.failed} 项`,counts(a.failed,b.failed)],
+    ['待验收',s=>`${s.unknown} 项`,counts(a.unknown,b.unknown)],
+  ];
   return <section className="stack" aria-label="手动复盘考核">
-    <strong>近期实测 · {total.n} 项已结束任务</strong>
-    {total.n>0?<>
-      <table aria-label="复盘实测" style={{width:'100%',textAlign:'left',lineHeight:1.9,fontVariantNumeric:'tabular-nums'}}><tbody>
-        <tr><th>平均完成时间</th><td>{time(total)}{total.timed<total.n&&`（${total.timed} 项有计时）`}</td></tr>
-        <tr><th>平均工具调用</th><td>{calls(total)}（共 {Math.round((total.tools??0)*total.n)} 次）</td></tr>
-        <tr><th>任务完成度</th><td>{total.unknown===total.n?'全部待验收':done(total)}</td></tr>
-        <tr><th>失败 / 待验收</th><td>{total.failed} / {total.unknown}</td></tr>
-      </tbody></table>
-      {!!data.tasks?.length&&<details><summary>逐项实测（最近优先）</summary>{data.tasks.map((t,i)=><p key={i}>{i+1}. {names[t.topic]||t.topic} · {time(t)} · {t.tools} 次 · {t.status==='verified'?'已验收':t.status==='failed'?'失败':'待验收'} · {t.used==null?'经验使用情况未知':t.used?'已提供经验':'未提供经验'}</p>)}</details>}
-    </>:<small>所选会话暂无已结束的任务，可增加最近会话数。</small>}
     <strong>学习前后对比 · {paired?`${a.n} 对相同请求`:'待配对'}</strong>
-    <small className="muted">最近 {recent} 个私有会话，最多展示 200 项任务。{paired?'按请求原文一对一匹配，文件和运行环境可能不同。':'任务结束后即可查看。相同请求有学习前后两次记录时才计算变化。'}</small>
-    {!paired&&[a,b].map((s,i)=>s.n>0&&<div key={i}><strong>{i?'学习后':'学习前'} · {s.n} 项</strong><div>{time(s)} · 平均调用 {calls(s)} · {done(s)}，待验收 {s.unknown} 项</div></div>)}
-    {!paired&&<small>未提供经验 {a.n} 项 · 已提供经验 {b.n} 项 · 使用情况未知 {data.historical.n} 项</small>}
-    {paired&&<><div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left',lineHeight:1.9,fontVariantNumeric:'tabular-nums'}}>
-      <thead><tr><th>考核指标</th><th>学习前 · {a.n} 项</th><th>学习后 · {b.n} 项</th></tr></thead>
-      <tbody><tr><th>平均完成时间</th><td>{time(a)}</td><td>{time(b)}{delta(a.ms,b.ms)}</td></tr>
-      <tr><th>平均工具调用</th><td>{calls(a)}</td><td>{calls(b)}{delta(a.tools,b.tools)}</td></tr>
-      <tr><th>任务完成度</th><td>{done(a)}</td><td>{done(b)}</td></tr>
-      <tr><th>失败 / 待验收</th><td>{a.failed} / {a.unknown}</td><td>{b.failed} / {b.unknown}</td></tr></tbody>
-    </table></div>
-    <small className="muted">学习后指实际提供了个人经验或复用了方法。耗时含失败任务，计时样本 {a.timed} / {b.timed}。缺少验收不判为失败。复盘不会重跑命令。</small>
-    </>}
+    <small className="muted">最近 {recent} 个私有会话，最多展示 200 项任务。{paired?'仅对比相同请求的配对记录。':!total.n?'暂无已结束任务，可扩大范围。':a.n&&b.n?'两组请求不同，暂不计算变化。':!a.n&&!b.n?'历史任务缺少经验使用记录。':a.n?'等待相同请求使用学习经验。':'缺少学习前的同一请求记录。'}</small>
+    <table className="learning-comparison" aria-label="学习前后指标对比">
+      <thead><tr><th scope="col">考核指标</th><th scope="col">学习前<small>{a.n} 项</small></th><th scope="col">学习后<small>{b.n} 项</small></th><th scope="col">变化</th></tr></thead>
+      <tbody>{metrics.map(([label,format,delta])=><tr key={label}>
+        <th scope="row">{label}</th><td>{a.n?format(a):'—'}</td><td>{b.n?format(b):'—'}</td><td>{delta}</td>
+      </tr>)}</tbody>
+      {total.n>0&&<tfoot><tr><td colSpan={4}>全部 {total.n} 项 · 平均耗时 {time(total)} · 平均调用 {calls(total)}（共 {Math.round((total.tools??0)*total.n)} 次）<br/>已验收 {total.passed} 项 · 失败 {total.failed} 项 · 待验收 {total.unknown} 项{data.historical.n>0&&<><br/>其中 {data.historical.n} 项经验使用情况未知，仅计入汇总。</>}</td></tr></tfoot>}
+    </table>
+    <small className="muted">学习后指已提供个人经验或复用方法。完成度按已验收数占任务总数计算，仍有待验收任务时暂不计算完成度变化。{(a.timed<a.n||b.timed<b.n)&&`有效计时样本为学习前 ${a.timed} 项、学习后 ${b.timed} 项。`}</small>
+    {!!data.tasks?.length&&<details><summary>逐项实测（最近优先）</summary>{data.tasks.map((t,i)=><p key={i}>{i+1}. {names[t.topic]||t.topic} · {time(t)} · {t.tools} 次 · {t.status==='verified'?'已验收':t.status==='failed'?'失败':'待验收'} · {t.used==null?'经验使用情况未知':t.used?'已提供经验':'未提供经验'}</p>)}</details>}
     {paired&&<details><summary>逐项对比</summary>{data.pairs.map((p,i)=><p key={i}>{i+1}. {names[p.topic]||p.topic} · {time(p.before)} → {time(p.after)} · {calls(p.before)} → {calls(p.after)} · {[p.before,p.after].map(s=>s.passed?'已验收':s.failed?'失败':'待验收').join(' → ')}</p>)}</details>}
   </section>;
 }
