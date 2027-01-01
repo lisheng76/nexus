@@ -99,6 +99,11 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 0.84em; backgr
 .skill-panel .inline-form input { flex: 1; min-width: 0; }
 .skill-panel textarea { font-family: monospace; tab-size: 2; }
 .skill-panel .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.upload-progress { margin: 8px 0; display: grid; gap: 6px; font-size: 0.84rem; }
+.upload-progress-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; color: var(--muted); }
+.upload-progress-head span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-progress-track { height: 8px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); overflow: hidden; border: 1px solid var(--border); }
+.upload-progress-bar { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width 0.18s ease; min-width: 2px; }
 button.skill-link, .table td button.skill-link { background: none; color: var(--accent); font-weight: 600; padding: 3px 0; border: none; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 button.skill-link:hover { text-decoration: underline; }
 .skill-assets { max-height: 19rem; overflow: auto; margin: 10px 0; }

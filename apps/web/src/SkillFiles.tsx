@@ -11,16 +11,23 @@ function FilePicker({title,folder=false,accept,choose}:{title:string;folder?:boo
 
 export function SkillInstaller({onChange}:{onChange:()=>Promise<void>}){
   const [source,setSource]=useState(''),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[error,setError]=useState('');
+  const [progress,setProgress]=useState<{percent:number;label:string}|null>(null);
   async function run(files?:File[]){
-    setBusy(true);setError('');setStatus('');
+    setBusy(true);setError('');setStatus('');setProgress(null);
     try{
-      if(files)setStatus(await uploadWorkspace(files,'skill-imports/'+Date.now(),true));
-      else{
+      if(files){
+        setProgress({percent:0,label:`准备上传 ${files.length} 个文件`});
+        const message=await uploadWorkspace(files,'skill-imports/'+Date.now(),true,(percent,_loaded,_total,name)=>{
+          setProgress({percent,label:percent>=100?'正在安装…':`正在上传 ${name} · ${percent}%`});
+        });
+        setProgress({percent:100,label:'正在安装…'});
+        setStatus(message);
+      }else{
         const value=source.trim();
         const result=await api<{installed:string[]}>('/api/v1/skills/install',{method:'POST',body:JSON.stringify(/^https?:/i.test(value)?{url:value}:{path:value})});
         setStatus('已安装个人技能 '+result.installed.join('、'));setSource('');
       }
-    }catch(e){setError(String(e));}finally{await onChange();setBusy(false);}
+    }catch(e){setError(String(e));}finally{setProgress(null);await onChange();setBusy(false);}
   }
   return <section className="card skill-panel"><h3>安装个人技能</h3>
     <fieldset disabled={busy}>
@@ -33,7 +40,14 @@ export function SkillInstaller({onChange}:{onChange:()=>Promise<void>}){
     </fieldset>
     <p className="muted small">文件夹和 ZIP 需包含 SKILL.md，最多 512 个文件、解压后 1 GB，单个文件不超过 1 GB。上传原件保留在工作区 skill-imports 目录，安装后仅供本人使用。请核对来源，安装时不会运行脚本。</p>
     {error&&<div className="banner error" role="alert">{error}</div>}
-    {(busy||status)&&<div role="status">{busy?'正在导入…':status}</div>}
+    {busy&&progress?(
+      <div className="upload-progress" role="status" aria-live="polite">
+        <div className="upload-progress-head"><span>{progress.label}</span><span>{progress.percent}%</span></div>
+        <div className="upload-progress-track" role="progressbar" aria-label="上传进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
+          <div className="upload-progress-bar" style={{width:`${progress.percent}%`}} />
+        </div>
+      </div>
+    ):((busy||status)&&<div role="status">{busy?'正在导入…':status}</div>)}
   </section>;
 }
 
