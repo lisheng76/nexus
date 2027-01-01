@@ -301,7 +301,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
       live?.close();opts.onTextDelta(answer);return {...result,text:answer};
     }
   }
-  const discover=()=>loadMcpToolBindings(opts.ctx.shared || opts.ctx.childMode ? [] : (opts.ctx.mcpServers || []).filter(s=>s.transport==='http'||opts.ctx.userRole==='superadmin')).catch(() => []);
+  const discover=()=>loadMcpToolBindings(opts.ctx.shared || opts.ctx.childMode ? [] : (opts.ctx.mcpServers || [])).catch(() => []);
   const discovery = quick || readTarget || coverage?.first || facts || follow?.kind==='transform' ? [] : discover();
 
   // -- Prepare history with compression --------------------------------------

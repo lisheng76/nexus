@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import {createZipBuffer} from '../plugins/files/src/index.ts';
 import {publicIP,sourceURL} from '../plugins/skills/src/download.ts';
 import {unpack} from '../plugins/skills/src/packages.ts';
-import {BUILTIN_TOOLS,releaseSkillResources} from '../plugins/agents/src/agentic/builtin-tools.ts';
+import {BUILTIN_TOOLS,releaseSkillResources,loadMcpToolBindings,execMcpTool} from '../plugins/agents/src/agentic/builtin-tools.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {readFile,readdir} from 'node:fs/promises';
 
@@ -212,6 +212,7 @@ process.stdin.on("data", (d) => {
     let msg; try { msg = JSON.parse(line); } catch { continue; }
     if (msg.method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fake-mcp" } } }));
     else if (msg.method === "tools/list") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "echo_tool", description: "Echo test" }] } }));
+    else if (msg.method === "tools/call") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "ECHO_OK" }] } }));
   }
 });
 `, "utf8");
@@ -230,7 +231,22 @@ process.stdin.on("data", (d) => {
   assert.ok(testRes.data.tools.some((tool) => tool.name === "echo_tool"));
   const userMcp = await user.api("GET", "/api/v1/mcp/servers");
   assert.equal(userMcp.status, 200);
-  assert.ok(userMcp.data.servers.some((s) => s.name === "FakeMCP"));
+  assert.ok(userMcp.data.servers.some((s) => s.name === "FakeMCP" && s.canUse));
+  // Ordinary users can invoke authorized stdio MCP tools without host command permission
+  const mcpSql = new DatabaseSync(join(dataDir, "nexus.db"));
+  try {
+    const row = mcpSql.prepare("SELECT * FROM mcp_servers WHERE id = ?").get(mcpId);
+    const mcpDb = { dataDir, get: (q, ...a) => mcpSql.prepare(q).get(...a), all: (q, ...a) => mcpSql.prepare(q).all(...a), run: (q, ...a) => mcpSql.prepare(q).run(...a) };
+    const server = { principal: usrId, resource: row.id, revision: row.updated_at, name: row.name, transport: row.transport, command: row.command, url: row.url, args: JSON.parse(row.args_json || "[]"), env: {}, headers: {} };
+    const bindings = await loadMcpToolBindings([server]);
+    assert.ok(bindings.some((b) => b.toolName === "echo_tool"));
+    const result = await execMcpTool(bindings.find((b) => b.toolName === "echo_tool"), {}, { db: mcpDb, workspace: fsDir, userId: usrId, userRole: "user", originalRequest: "test" });
+    assert.equal(result.isError, false, result.text);
+    assert.match(result.text, /ECHO_OK/);
+  } finally {
+    mcpSql.close();
+    (await import('../plugins/agents/src/agentic/mcp-client.ts')).getMcpPool().disposeAll();
+  }
 
   // ---- Runtime injection into agent prompt (echo returns prompt) ----
   const chat = await user.api("POST", "/api/v1/chat/sessions", { agentId: "echo" });
@@ -248,7 +264,7 @@ process.stdin.on("data", (d) => {
   const replyText = (finalMsg?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
   assert.ok(replyText.includes("[可用技能]") && replyText.includes("SystemSkill") && replyText.includes("AdminSkill"), replyText.slice(0, 500));
   assert.ok(replyText.includes("[记忆]") && replyText.includes("SYS_MEM") && replyText.includes("ADM_MEM"), replyText.slice(0, 500));
-  assert.doesNotMatch(replyText,/FakeMCP|echo_tool/);
+  assert.match(replyText,/FakeMCP|echo_tool/);
 
   // ---- Plugin scopes ----
   const pluginsAdmin = await manager.api("GET", "/api/v1/plugins");

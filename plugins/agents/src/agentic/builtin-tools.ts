@@ -623,8 +623,7 @@ export async function execMcpTool(binding: McpToolBinding, args: Record<string, 
     if (!ctx.db || !ctx.userId || ctx.userId!==s.principal || ctx.shared) return err('MCP 身份不可用');
     const row=ctx.db.get<any>(`SELECT m.*,g.granted FROM mcp_servers m LEFT JOIN resource_grants g ON
       g.resource_type='mcp' AND g.resource_id=m.id AND g.user_id=? WHERE m.id=? AND m.enabled=1 AND m.updated_at=?`,ctx.userId,s.resource,s.revision);
-    if (!row || (row.scope==='user' ? row.owner_user_id!==ctx.userId && row.granted!==1 : row.granted===0)
-      || (row.transport!=='http' && (ctx.userRole!=='superadmin' || (row.scope!=='system' && row.owner_user_id!==ctx.userId)))) return err('MCP 已变更或授权已撤销');
+    if (!row || (row.scope==='user' ? row.owner_user_id!==ctx.userId && row.granted!==1 : row.granted===0)) return err('MCP 已变更或授权已撤销');
     const text = await getMcpPool().callTool(binding.server, binding.toolName, args, 120000);
     if (!text.trim()) return {...ok('MCP 未返回内容，无法确认实际效果，请核对状态，勿重复提交'),partial:true};
     return {...ok(text),partial:text.endsWith('[结构化输出已截断]')};
