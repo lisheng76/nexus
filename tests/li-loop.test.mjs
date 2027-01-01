@@ -1019,3 +1019,12 @@ test('repeated errors are stopped, recorded without raw data and recalled next t
   await writeFile(path,'personal file');assert.equal(toolMemory(ctx),undefined);
   assert.equal(await readFile(path,'utf8'),'personal file');
 });
+
+test('failed local searches return a practical answer and a retry time instead of asking for an already known county',async t=>{
+  const {run}=await fixture(t,()=>message('[]'));
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>({isError:true,text:'Exa 限流，50 秒后重试；SearXNG 未提供所需事实；必应 未提供所需事实\n[未核实线索]\nTitle: 阜新市（辽宁省地级市）_百度百科\nURL: https://example.org/city\n阜新市位于辽宁西北部。'}));
+  const season=await run({prompt:'阜新两日游最佳季节是什么时候'});
+  assert.match(season.text,/春秋两季/);assert.match(season.text,/一般出行建议/);assert.doesNotMatch(season.text,/请补充所在城市/);
+  const county=await run({prompt:'阜新蒙古族自治县有什么推荐的餐馆'});
+  assert.match(county.text,/阜新蒙古族自治县.*餐馆/);assert.match(county.text,/地图/);assert.doesNotMatch(county.text,/自治县县|请补充所在城市/);
+});

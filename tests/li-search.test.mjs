@@ -609,3 +609,35 @@ test('natural nearby hotel questions become compact keywords and keep multiple l
   assert.match(result,/example\.org\/a/);assert.match(result,/example\.org\/b/);assert.match(result,/example\.org\/c/);
   assert.doesNotMatch(result,/example\.org\/d/);assert.doesNotMatch(result,/example\.org\/e/);
 });
+
+test('county and seasonal lookups preserve the requested place and season without accepting generic city pages',()=>{
+  const season=placeLookup('阜新两日游最佳季节是什么时候');
+  assert.equal(season.name,'season');assert.match(season.query,/最佳旅游季节/);assert.match(season.retry,/旅游攻略/);assert.equal(season.needsLocation,false);
+  assert.ok(season.match('Title: 阜新秋季旅游指南\n阜新秋季气候凉爽，适合秋季出游，推荐游览海棠山。'));
+  assert.ok(!season.match('Title: 阜新市（辽宁省辖地级市）_百度百科\n阜新位于辽宁西北部。'));
+  const county=placeLookup('阜新蒙古族自治县有什么特色美食推荐');
+  assert.equal(county.topic,'阜新蒙古族自治县');assert.match(county.retry,/^阜新县 /);
+  assert.ok(county.match('Title: 阜新县美食\n蒙古馅饼是阜新蒙古族自治县的传统美食。'));
+  assert.ok(!county.match('Title: 阜新美食\n阜新市区的蒙古馅饼是当地美食。'));
+});
+
+test('SearXNG broadens zero-hit county and season queries while keeping strict evidence filters',async t=>{
+  const {createServer}=await import('node:http');
+  const {searxngSource}=await import('../plugins/agents/src/agentic/web-search.ts');
+  const queries=[];const detail='阜新秋季气候凉爽，适合秋季出游，推荐游览海棠山，欣赏摩崖造像与山林景色。'.repeat(4);
+  const food='阜新蒙古族自治县的蒙古馅饼、羊汤和手把肉是当地特色美食，适合游客品尝。'.repeat(4);
+  const server=createServer((req,res)=>{
+    const q=new URL(req.url,'http://127.0.0.1').searchParams.get('q')||'';queries.push(q);
+    const results=q==='阜新 旅游攻略'?[{title:'阜新旅游攻略',url:'https://example.org/fall',content:detail}]:
+      q==='阜新 美食'?[{title:'阜新县美食',url:'https://example.org/food',content:food}]:
+      [{title:'阜新市（辽宁省辖地级市）_百度百科',url:'https://example.org/city',content:'阜新市位于辽宁省西北部。'.repeat(12)}];
+    res.setHeader('content-type','application/json');res.end(JSON.stringify({results}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const search=createSearch([searxngSource(`http://127.0.0.1:${server.address().port}`)]);
+  for(const [prompt,expected,query] of [['阜新两日游最佳季节是什么时候','阜新 旅游攻略',/海棠山/],['阜新蒙古族自治县有什么特色美食推荐','阜新 美食',/蒙古馅饼/]]){
+    const p=placeLookup(prompt);const out=await search(p.query,5,'u-'+prompt.length,false,prompt);
+    assert.ok(queries.includes(expected));assert.match(out,query);assert.doesNotMatch(out,/百度百科/);
+  }
+});

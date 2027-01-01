@@ -179,7 +179,8 @@ export function placeLookup(q:string) {
     ['weather',/天气|气温/,'天气预报',/天气|气温|温度/,/-?\d+\s*(?:℃|°C|度)/],
     ['bus',/(?:怎么去[，, ]*)?(?:有公交(?:车)?吗|坐几路公交车?|有哪些公交车|公交线路)[？?。]?$/,' 公交站 经过线路',/公交|车站/,/\d{1,4}\s*路(?:公交|车|[（(、，,。\s]|$)/],
   ] as const;
-  const kind=excluded?kinds[2]:kinds.find(([,pattern])=>pattern.test(q));
+  const season=['season',/(?:最佳|最好的?|最适合的?)(?:旅游|旅行|游玩|出游)?(?:季节|月份|时节|时间)|几月份?去最好/,' 最佳旅游季节',/旅游|游玩|旅行|出游|景区|游览/,/(?:春秋|夏秋|春夏|秋冬|[春夏秋冬][季天]|(?:1[0-2]|[1-9])月)/] as const;
+  const kind=excluded?kinds[2]:season[1].test(q)&&/旅游|旅行|出游|游玩|[天日]游|几月份?去最好/.test(q)?season:kinds.find(([,pattern])=>pattern.test(q));
   if (!kind || q.length>80 || /[\n]|预订|订房|预定|下单|帮我订|取消|订票|历史|源码|管理|开发|设计|系统|程序|数据集|文章|论文|图片|视频|翻译|修改|整理成|合同|投诉|发票|怎么做|不联网|不要|别搜|不要搜|离线|无需|密码|账号|用户|手机|邮箱|地址是|电话是/.test(q)) return;
   const [name,pattern,suffix,subject,detail]=kind;
   if(name==='bus'&&/从|出发|换乘|到达|几点|末班|首班|怎么坐|地铁|附近|周边/.test(q))return;
@@ -197,7 +198,8 @@ export function placeLookup(q:string) {
   const duration=name==='route'?q.match(/[一二两三四五六七八九十\d]+[天日]/)?.[0]:undefined;
   const short=target.replace(/^(?:辽宁|吉林|广东|浙江|江苏|四川|河南|河北|山东|湖南|湖北)省?(?=[\u4e00-\u9fff]{2})/,'');
   const locality=/^(?:新区|市区|城区|开发区|高新区|工业园区|自贸区|老城区|大学城|市中心)$/.test(short)?target:short;
-  const topic=name==='dishes'&&!/(?:夜市|早市|集市|市场|超市)$/.test(locality)?locality.replace(/^(.{2,})[县市]$/,'$1'):locality.replace(/^(.{2})市(?=.{2,}温泉$)/,'$1');
+  const county=locality.match(/^(.{2,6}?)(?:蒙古族|满族|回族|朝鲜族|苗族|藏族|彝族|土家族)自治县$/)?.[1];
+  const topic=name==='dishes'&&!/(?:夜市|早市|集市|市场|超市|自治县)$/.test(locality)?locality.replace(/^(.{2,})[县市]$/,'$1'):locality.replace(/^(.{2})市(?=.{2,}温泉$)/,'$1');
   const dayTrip=name==='route'&&/^(一|1)[日天]$/.test(duration||'')&&/^(?:一|1)[日天]游(?:的|行程|路线|怎么|如何|安排|比较好|好|推荐|计划|攻略|规划|[？?。])*$/.test(q.slice(q.indexOf(duration!)));
   const nearby=/附近|周边/.test(q) && (name==='food'||name==='hotel');
     const weekly=name==='weather'&&/这周|本周/.test(q);
@@ -210,7 +212,7 @@ export function placeLookup(q:string) {
   const query=count?`${topic} ${count}道特色名小吃 评选结果 公示名单`:name==='dishes'&&/(?:夜市|早市|集市|市场)$/.test(topic)?topic+' 美食':nearby?nearbyQuery:focus?target+' '+focus:weekly?topic+' 本周天气预报 每日气温':name==='weather' ? topic+(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气' : target+(duration?duration+'游攻略':name==='ticket'?' '+suffix:suffix);
   // Leave qualifiers such as exact dates, budgets, accessibility and multiple goals to the model.
   if ((!count&&/\d{2,}/.test(q))||(!dates&&/周末|下周/.test(q)&&!forecastPlan(q))||/未来|小时|预算|以内|以下|以上|无障碍|儿童|老人|免费|营业|开放时间|评分|亲子|自驾|高铁|宠物|停车|适合|酒店.*餐厅|景点.*美食|行程.*酒店|并|以及|同时/.test(q)) return;
-    const retry=nearby?`${topic} 附近 ${name==='hotel'?'酒店 宾馆':'餐厅 饭店'} 推荐 地址`:topic+' '+({ticket:'门票 成人票 元',hotel:'酒店 地址 交通',dishes:'地方名吃 特色菜',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:weekly?'一周天气预报 最高 最低':(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温',bus:'交通 公交路线 下车'}[name]);
+    const retry=nearby?`${topic} 附近 ${name==='hotel'?'酒店 宾馆':'餐厅 饭店'} 推荐 地址`:((county&&['food','dishes'].includes(name))?county+'县':topic)+' '+({season:'旅游攻略 适合几月去',ticket:'门票 成人票 元',hotel:'酒店 地址 交通',dishes:'地方名吃 特色菜',food:'餐厅 地址',route:(duration||'')+'行程 路线 景点',sights:'旅游攻略 主要景点 路线',weather:weekly?'一周天气预报 最高 最低':(q.match(/今天|明天|后天|昨天/)?.[0]||'')+'天气预报 气温',bus:'交通 公交路线 下车'}[name]);
   const remaining=(s:string)=>excluded?s.replaceAll(excluded,'').replaceAll(excluded.replace('子面','儿面'),''):s;
   const needsLocation=name==='hotel'||name==='food'||name==='bus';
   function keepsLocation(value:string){
@@ -220,7 +222,7 @@ export function placeLookup(q:string) {
     const splitSpa=spa && (compact.includes(stem)|| (stem.length>=4 && compact.includes(stem.slice(0,2)) && compact.includes(stem.slice(2))));
     const splitCity=Array.from({length:Math.max(0,Math.min(3,topic.length-4)+1)},(_,i)=>i+2)
       .some(i=>compact.includes(topic.slice(0,i)) && compact.includes(topic.slice(i)));
-    return splitSpa || compact.includes(topic)|| splitCity;
+    return splitSpa || compact.includes(topic)|| (county?compact.includes(county+'县'):splitCity);
   }
   const second=dayTrip?topic+' 游玩时间 设施 开放时间':quality?topic+' 温泉酒店 水源 矿物质 水质报告':room?topic+' 酒店 客房 大床房 元起':bargain?topic+' 成人票 预订 门票 元起':count?topic+' 特色名小吃 获评名单 店名':retry;
   const split=topic.endsWith('温泉')&&topic.length>=(room?8:6)?topic.slice(0,2)+' '+topic.slice(2):topic;
@@ -229,12 +231,13 @@ export function placeLookup(q:string) {
   const admission=name==='ticket'&&/门票吗|需要买?门票|是否.*门票|需不需要门票/.test(q);
   const ticketTerms=name==='ticket'?(q.match(/今天|今日|现在|当前|最新|现场|窗口|线下|柜台|到店/g)||[]).join(' '):'';
   const primary=ticketTerms?`${topic} ${ticketTerms} 门票 成人票 价格`:admission?`${topic} 门票 开放时间 免费`:room&&!quality&&!nearby?`${split}酒店 房价 每晚 元起${dates?' '+dates.join(' '):''}`:focus&&!nearby?split+' '+focus:query;
-  return {name,query:primary,topic,count,excluded,needsLocation,keepsLocation,quality,bargain,room,entity,dates,dayTrip,alternative,retry:second,match(text:string,now=Date.now()){
+  return {name,query:primary,topic,county,count,excluded,needsLocation,keepsLocation,quality,bargain,room,entity,dates,dayTrip,alternative,retry:second,match(text:string,now=Date.now()){
     const clean=text.replace(/^URL:.*$/gm,'');
     // City and landmark can occur in separate fields of the same listing, in either order.
     const compact=clean.replace(/\s+/g,'');
     const located=keepsLocation(compact) || (name==='ticket'&&topic.endsWith('采摘园')&&topic.length>=6&&compact.includes('采摘')&&compact.includes(topic.slice(0,2))&&compact.includes(topic.slice(2,4)));
     if (!located || /_百度百科|百度地图|高德地图/.test(clean)) return false;
+    if(name==='season')return subject.test(clean)&&clean.replace(/^(?:Title|Published|Author):.*$/gm,'').split(/[。！？\n]/).some(s=>detail.test(s)&&/(?:(?:最佳|最适合|最适宜|适宜|适合).{0,22}(?:旅游|出游|旅行|游览|季节|月份|[春夏秋冬][季天])|(?:[春夏秋冬][季天]|春秋|夏秋|[1-9]月|1[0-2]月).{0,22}(?:最佳|最适合|最适宜|适宜|适合)(?:旅游|出游|旅行|游览|出行|前往))/i.test(s));
     if(name==='route'){
       const text=clean.replace(/^(?:Title|Published|Author):.*$/gm,'');
       const markers=(text.match(/古镇|文庙|寺庙|景区|公园|纪念馆|博物馆|风景区|大桥|断桥|长城|索道|游船|温泉|漂流|湖|山|洞|街|塔|寺|宫|祠|故居|游乐场|美术馆|夜市|度假区|江|岛/g)||[]).length;

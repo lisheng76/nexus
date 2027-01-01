@@ -399,7 +399,12 @@ export function searxngSource(base:string,name='SearXNG'):Source{
       const focus=placeLookup(goal);
       const suffix=focus&&({weather:'天气预报一周',ticket:'门票',hotel:'酒店房价'} as Record<string,string>)[focus.name];
       const compact=coverage&&focus&&suffix&&!/site:|[“"]/.test(primary)?focus.topic+suffix:'';
-      const fallback=hits<3?(compact|| (venue&&primary===venue.query?venue.retry:simplifySearchQuery(primary))):primary;
+      // Some engines only match the first word. Broaden discovery, but keep
+      // the original location and facts mandatory in rankResults below.
+      const refine=!hits&&focus&&!coverage&&!directory&&!/site:|filetype:|[“”"]|https?:|\d/i.test(primary)&&!focus.count&&!focus.excluded&&!/附近|周边/.test(goal);
+      const discovery=refine&&focus?(focus.name==='season'?focus.topic+' 旅游攻略':
+        focus.name==='food'||focus.name==='dishes'?(focus.county||focus.topic)+' 美食':''):'';
+      const fallback=hits<3?(compact||discovery|| (venue&&primary===venue.query?venue.retry:simplifySearchQuery(primary))):primary;
       // A productive first page can justify two parallel pages. Keep weak
       // queries to a single retry and preserve successes on partial failure.
       const pages=hits>=4&&count>=20&&count-hits>=4?[2,3]:[fallback===primary?2:1];
@@ -407,6 +412,17 @@ export function searxngSource(base:string,name='SearXNG'):Source{
       for(const result of extra)if(result.status==='fulfilled')text=mergeSearxng(text,result.value);
       if(signal?.aborted)throw Error('aborted');
       if(!text&&extra[0].status==='rejected')throw extra[0].reason;
+      if(discovery&&focus&&text&&!rankResults(goal,`source\n${text}`)){
+        const candidates=text.split(/\n(?=Title: )/).filter(item=>{
+          const body=item.replace(/^URL:.*$/gm,'');
+          return focus.keepsLocation(body)&&(focus.name==='season'?/旅游|攻略|游玩/:/美食|小吃|特色|餐厅|饭店|餐馆|馅饼|羊汤|饮食|吃货/).test(body);
+        }).slice(0,4);
+        if(candidates.length){
+          const expanded=await expandSearxng(candidates.join('\n'),publicPage,1250);
+          if(signal?.aborted)throw Error('aborted');
+          text=mergeSearxng(expanded,text);
+        }
+      }
     }
     return text;
   }};

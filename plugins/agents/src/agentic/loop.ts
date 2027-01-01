@@ -513,7 +513,15 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   const diagnostics=new Set<string>();
   let retryQuery='';
   const tried=new Set<string>();
-  const locationGap=()=>place?.quality?`未找到足以比较${place.topic}各酒店水质的检测数据。`:place?.room?`未能核实${place.topic}的客房价格。`:place?.needsLocation?`未能核实“${place.topic}”的${place.name==='hotel'?'住宿':place.name==='bus'?'公交':'餐饮'}信息。请补充所在城市或附近地标，以便准确定位。`:'';
+  const locationGap=()=>place?.quality?`未找到足以比较${place.topic}各酒店水质的检测数据。`:place?.room?`未能核实${place.topic}的客房价格。`:place?.needsLocation?`未能核实“${place.topic}”的${place.name==='hotel'?'住宿':place.name==='bus'?'公交':'餐饮'}信息。`+(place.county?'':'请补充所在城市或附近地标，以便准确定位。'):'';
+  const searchGap=(fallback:string)=>{
+    const wait=nextSearchAt>Date.now()?`约 ${Math.ceil((nextSearchAt-Date.now())/1000)} 秒后可重试。`:'';
+    const reason=sourceIssues.size?[...sourceIssues].map(([name,status])=>name+status).join('、')+'。':'';
+    const note=place?.name==='season'?`未能核实${place.topic}当地的最佳出游月份。若以户外观光为主，建议优先比较春秋两季的气温、降水和风力，再按出行日期查预报。这是一般出行建议。`:
+      place?.name==='dishes'&&!place.count&&!place.excluded?`未能核实${place.topic}的特色菜品。可先在当地文旅部门发布的美食名录中查找，再用店铺近期菜单核对。`:
+      place?.name==='food'&&place.county?`未能核实“${place.topic}”内的具体餐馆。可在地图中搜“${place.topic} 餐厅”，按所在乡镇筛选并核对近期营业记录，避免把市区门店混入县内。`:fallback;
+    return note+`已尝试 ${tried.size} 组关键词。`+reason+wait;
+  };
   const priorEvidence=()=>{
     if(fresh||day||/最新|实时|今天|今日|明天|昨天|天气|新闻|快讯|股价|汇率|行情/.test(request))return '';
     const rows=opts.history.slice(-12).filter(m=>m.role==='assistant'&&m.content.length>=20&&(!place||place.keepsLocation(m.content)));
@@ -621,7 +629,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
       body.tool_choice = "auto";
     }
     const readyForExcerpt=quick && satisfied && !!fallback && !steered && !supporting.length;
-    const requestTimeout = AbortSignal.timeout(readyForExcerpt?25_000:300_000);
+    const requestTimeout = AbortSignal.timeout(reviewing?12_000:readyForExcerpt?25_000:300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
     if(iteration===1&&!steered&&coach.advice)messages[0].content+='\n'+coach.advice;
     const planned=!steered&&!finishOnly&&!noSearch&&(retryQuery || (platform&&!simpleCalls)||((venue||pair)&&!searches) || (facts||coverage?.first||publicLookup&&coach.direct)&&iteration===1 || quick && (!!coverage&&!searches || (place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
@@ -656,6 +664,10 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     if(modelTurn)resources.modelMs+=Date.now()-modelStart;
     retryQuery='';
     if (live?.pending && !opts.signal?.aborted) { iteration--; continue; }
+    if(reviewing&&!opts.signal?.aborted&&(requestTimeout.aborted||!outcome.ok)){
+      state.uncertain.set('partial','web_search');result.text=searchGap(locationGap()||'检索结果不足，未能核实所需信息。');
+      live?.close();opts.onTextDelta(result.text);return result;
+    }
     if(readyForExcerpt && !opts.signal?.aborted && (requestTimeout.aborted || (!outcome.ok && outcome.status===200))){
       state.uncertain.set('partial','检索摘要');
       if(policy)policy.adaptive.trace.partial=true;
@@ -706,7 +718,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
       state.uncertain.set('partial','web_search');
       if(policy)policy.adaptive.trace.partial=!!extracts;
       const gap=place?.name==='ticket'?`未能核实${place.topic}的门票或入园费。不能据此认定免费，也不能用其他消费价格代替。`:place?.count?`未能逐条核实${place.count}条名单。`:place?.excluded?`未能确认${place.excluded}以外的当地菜品。`:locationGap()||'未能核实全部要求。';
-      result.text=gap+`已尝试 ${tried.size} 组关键词。`+(extracts?'\n\n检索到的相关原文如下。\n\n'+extracts:'');
+      result.text=extracts?gap+`已尝试 ${tried.size} 组关键词。\n\n检索到的相关原文如下。\n\n`+extracts:searchGap(gap);
       live?.close();opts.onTextDelta(result.text);return result;
     }
     if(quick && !satisfied && !supporting.length && searches>=2 && !outcome.toolCalls.length && review.size && !finishOnly){
@@ -1508,7 +1520,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
           messages[0].content=String(messages[0].content)+'\n搜索源暂不可用。只依据对话中已经出现的资料回答，明确说明本次未重新联网核实，不补充新事实。';
           finishOnly=true;continue;
         }
-        state.stalled=true;live?.close();result.text='当前搜索源均处于限流或暂时不可用状态，未能核实所需信息。';
+        state.stalled=true;live?.close();result.text=searchGap('当前搜索源均处于限流或暂时不可用状态，未能核实所需信息。');
         opts.onTextDelta(result.text);return result;
       }
       if(quick)finishOnly=true;
@@ -1519,7 +1531,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
       if(tryAlternative())continue;
       if(review.size && iteration<maxIterations){finishOnly=true;continue;}
       state.stalled=true;live?.close();
-      result.text=(weekend?weekend.join(' 至 ')+'，':'')+(locationGap()||'这次搜索未能核实所需信息。')+`已尝试 ${tried.size} 组不同关键词。`+(sourceIssues.size?[...sourceIssues].map(([name,status])=>name+status).join('、')+'。':'');
+      result.text=(weekend?weekend.join(' 至 ')+'，':'')+searchGap(locationGap()||'这次搜索未能核实所需信息。');
       opts.onTextDelta(result.text);return result;
     }
     if(!quick && useTools && stalled>=threshold && !live?.pending && retryGap()){
