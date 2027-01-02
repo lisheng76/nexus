@@ -386,6 +386,27 @@ test('trial skill improves after three observations then rolls back on two failu
   sample(true);sample(true);assert.match(row().content,/first/);assert.equal(readFileSync(mirror,'utf8'),row().content);
 });
 
+test('skill_revise accepts explicit user-requested optimization and same-run restore',t=>{
+  const {start,row}=fixture(t);
+  const l=start('帮我优化完善这个技能，完成后恢复到版本 1');
+  l.revise('skl_test','first','last');
+  assert.equal(row().content,'Run check.js last.');
+  l.revise('skl_test','','',1);
+  assert.equal(row().content,'Run check.js first.');
+});
+
+test('skill_revise accepts recovered feedback from an earlier run and tracks normal li tasks',async t=>{
+  const {ctx,start,row}=fixture(t);
+  const a=start();a.observe('read_file','p',true,'ENOENT');a.observe('read_file','p',false,'ok');
+  assert.match(skillLearning(ctx).load(row()),/重试成功/);
+  const b=start('优化这个技能');
+  b.revise('skl_test','first','last');
+  assert.equal(row().content,'Run check.js last.');
+  const {startLearning}=await import('../plugins/agents/src/agentic/learning-session.ts');
+  const learning=startLearning({...ctx,agentId:'li'},'普通绘图任务',undefined).resources().learning;
+  assert.ok(learning);
+});
+
 test('RSI records exhausted loops, latency and tool outcomes, without arguments, results or shared activity',async t=>{
   const {ctx,db}=fixture(t);let n=0;
   t.mock.method(globalThis,'fetch',async(_,init)=>{

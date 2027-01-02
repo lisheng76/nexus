@@ -547,7 +547,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
   },
   {
     name: 'skill_revise',
-    description: '仅修订本轮唯一加载的个人未共享技能。同一目标失败后重试成功，确认原流程有误才可用 before 和 after 精确修正一处。仅用户明确要求恢复时传 restoreVersion。',
+    description: '仅修订本轮唯一加载的个人未共享技能。同一目标失败后重试成功，或用户明确要求优化/完善该技能时，可用 before 和 after 精确修正一处（恢复可在同轮一次修订后执行）。仅用户明确要求恢复时传 restoreVersion。',
     inputSchema: { type:'object', properties:{ id:str('id','技能 ID'), before:str('before','唯一原文'), after:str('after','验证过的替换内容，不含敏感信息'), restoreVersion:{type:'integer',minimum:1} }, required:['id'] },
     exec: async (ctx,args)=>{
       if (!ctx.learning) return err('本轮不支持技能修订');

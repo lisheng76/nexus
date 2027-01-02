@@ -17,8 +17,8 @@ export function startLearning(ctx:AgenticContext,original:string,follow:ReturnTy
   return {policy,
     verify(){verified=true;},
     resources(){
-      if(ctx.agentId&&!/记忆|技能|复盘|回退|回滚|skill|memory/i.test(original))return {lessons:undefined,learning:undefined};
-      return {lessons:toolMemory(ctx),learning:ctx.learning=skillLearning(ctx,original)};
+      const keywordTask=!ctx.agentId||/记忆|技能|复盘|回退|回滚|skill|memory/i.test(original);
+      return {lessons:keywordTask?toolMemory(ctx):undefined,learning:ctx.learning=skillLearning(ctx,original)};
     },
     round(){policy?.round();},
     finish(reason:Parameters<NonNullable<typeof policy>['finish']>[1]){

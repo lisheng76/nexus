@@ -112,7 +112,7 @@ export function skillLearning(ctx:AgenticContext, request = '') {
         loaded = fresh;
         if (!loaded) return '';
         db.run('DELETE FROM li_skill_feedback WHERE skill=? AND owner=? AND revision<>?',row.id,userId,loaded.updated_at);
-        const stats = db.all<Stats>('SELECT * FROM li_skill_feedback WHERE skill=? AND owner=? AND failures>=2',row.id,userId);
+        const stats = db.all<Stats>('SELECT * FROM li_skill_feedback WHERE skill=? AND owner=? AND (failures>=2 OR recovered>0)',row.id,userId);
         const versions = db.all<{version:number}>('SELECT version FROM li_skill_versions WHERE skill=? AND owner=? ORDER BY version DESC',row.id,userId);
         const notes = stats.filter(s=>Object.hasOwn(hints,s.tool)).map(s=>`${s.tool} 在 ${s.failures} 次任务中失败，${s.recovered} 次重试成功。${hints[s.tool]}`);
         if (versions.length) notes.push(`可恢复版本：${versions.map(v=>v.version).join('、')}`);
@@ -154,11 +154,11 @@ export function skillLearning(ctx:AgenticContext, request = '') {
     },
     revise(id:string, before:string, after:string, version?:number) {
       const base=loaded;
-      if (!base || base.id!==id || seen.size!==1 || changed || !db.transaction) throw new Error('请在本轮只加载一项自己的未共享技能，每轮最多修订一次');
+      if (!base || base.id!==id || seen.size!==1 || (changed && version===undefined) || !db.transaction) throw new Error('请在本轮只加载一项自己的未共享技能，每轮最多修订一次');
       const transaction=db.transaction.bind(db);
       const result=transaction(()=>{
         const row=current(id);
-        if (!row || row.updated_at!==base.updated_at || row.content!==base.content) throw new Error('技能或权限已变更，请重新加载');
+        if (!row || (!changed && (row.updated_at!==base.updated_at || row.content!==base.content))) throw new Error('技能或权限已变更，请重新加载');
         let content:string, reason:string;
         if (version!==undefined) {
           if (!Number.isSafeInteger(version) || version<1 || !new RegExp(`(?:恢复|回退|回滚|还原|restore|rollback)[^\\n]{0,80}?(?:版本|version|v|#)\\s*${version}(?!\\d)`,'i').test(request) || /不要|禁止|不能|do not|don't/i.test(request)) throw new Error('仅当用户明确要求恢复指定版本时才能回退');
@@ -166,7 +166,8 @@ export function skillLearning(ctx:AgenticContext, request = '') {
           if (!prior) throw new Error('该技能没有此版本');
           content=prior.content; reason=`恢复版本 ${version} 前`;
         } else {
-          if (!recovered.size) throw new Error('尚无同一目标失败后重试通过的证据');
+          const explicitRevision=/(?:优化|完善|修订|改进|更新|修正|改正|纠正|修复|重写|调整|梳理|整理|optimi[sz]e|improve|revise|update|refine|polish|rewrite|fix)/i.test(request)&&/(?:技能|skill)/i.test(request);
+          if (!recovered.size && !explicitRevision) throw new Error('尚无同一目标失败后重试通过的证据');
           if (db.get('SELECT 1 FROM li_skill_trials WHERE owner=? AND (kind=? OR skill=?) AND kept=0',userId,kind,id) ||
               (db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='li_personal_policy'") &&
                db.get("SELECT 1 FROM li_personal_policy WHERE owner=? AND kind=? AND json_extract(state,'$.phase')='trial'",userId,kind)))

@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { statSync, lstatSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from "node:timers/promises";
 import { copyFile, lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import {startLearning} from './learning-session.js';
 import { requestedSkill } from './skill-catalog.js';
 import {delivery,reviewBudget,skillDriver,immediateReceipt,outputGoal} from './delivery.js';
@@ -374,7 +374,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   if(policy)policy.adaptive.trace.resources=resources;
 
   const builtins = child ? BUILTIN_TOOLS.filter(t => ['read_file','write_file','edit_file','grep','list_dir'].includes(t.name) || (child === 'run' && t.name === 'run_command')) : BUILTIN_TOOLS.filter(t =>
-    (!opts.ctx.agentId||!['memory_save','memory_update','skill_save','skill_revise'].includes(t.name)||/记住|记下|记忆|技能|回退|回滚|remember|skill|memory/i.test(original))&&
+    (!opts.ctx.agentId||!['memory_save','memory_update','skill_save'].includes(t.name)||/记住|记下|记忆|技能|回退|回滚|remember|skill|memory/i.test(original))&&
     (webSearchEnabled || t.name !== 'web_search') && (!offlineRequest(request)||t.name!=='web_search') && (learning || t.name !== 'skill_revise') && (canRun || t.name !== 'run_command') && ((!opts.ctx.shared && opts.ctx.userRole==='superadmin') || t.name !== 'host_info') && (!opts.ctx.shared || !/^(skill|memory)_/.test(t.name)));
   const canTrack=(schema:Record<string,unknown>)=>!quick && !readTarget && schema.type==='object' &&
     !['taskItems','taskItem'].some(k=>Object.hasOwn(schema.properties??{},k));
@@ -1360,7 +1360,10 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
         // A changed command can repair the same output. An unrelated successful
         // invocation of the same command must never clear that failure.
         const artifactStep=call.name==='run_command' && files.length>0;
-        const skillTarget=artifactStep?compressKey(JSON.stringify([item,files.map(f=>resolve(opts.ctx.workspace,f)).sort()])):typeof target==='string'?compressKey(target):undefined;
+        const artifactExts=Array.from(new Set(files.map(f=>extname(f).toLowerCase()))).sort();
+        const skillTarget=call.name==='run_command'
+          ? compressKey(JSON.stringify(['run_command',item||'',artifactExts.length?artifactExts:files.length?files.length:'command']))
+          : typeof target==='string'?compressKey(target):undefined;
         const skillFailure=isError || (artifactStep && (!methodAccepted || partial || verifiedFormats.length!==files.length));
         const feedback = executed && learning?.observe(call.name,skillTarget,skillFailure,outputText);
         if (feedback) outputText += `\n[技能反馈] ${feedback}`;
