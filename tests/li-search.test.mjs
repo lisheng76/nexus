@@ -5,16 +5,17 @@ import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
 import { quickLookup,placeLookup,rankResults,contextualLookup } from '../plugins/agents/src/agentic/lookup.ts';
 
-test('Exa and the configured SearXNG run in order before learned fallbacks, with useful counts',async()=>{
+test('search sources are tried strictly in the configured order and stop on the first usable result',async()=>{
   const events=[],calls=[];
   const search=createSearch([
-    {name:'fast',async run(){calls.push('fast');return 'too early';}},
-    {name:'local',kind:'searxng',async run(){calls.push('local');await new Promise(r=>setTimeout(r,460));return 'Title: asyncio timeout\nURL: https://example.org/a\nPython supports asyncio timeout in coroutines.\nTitle: Wrong\nURL: https://example.org/b\nA different unrelated subject.';}},
-    {name:'Exa',async run(){calls.push('Exa');throw Error('HTTP 429');}}
+    {name:'第一',async run(){calls.push('第一');throw Error('HTTP 429');}},
+    {name:'第二',kind:'searxng',async run(){calls.push('第二');return 'Title: Python asyncio timeout\nURL: https://example.org/a\nPython supports asyncio timeout in coroutines.';}},
+    {name:'第三',async run(){calls.push('第三');return 'Title: 不应该调用\nURL: https://example.org/b\n不应该调用';}},
   ]);
-  const out=await search('Python asyncio timeout',20,'u',true,'',{order:['fast'],weak:['local'],record:e=>events.push(e)});
-  assert.match(out,/搜索来源：local/);assert.deepEqual(calls,['Exa','local']);
-  assert.deepEqual(events.map(e=>[e.status,e.requested,e.candidates,e.accepted]),[['limited',20,undefined,undefined],['hit',20,2,1]]);
+  const out=await search('Python asyncio timeout',20,'u',true,'',{order:['第三'],weak:['第二'],record:e=>events.push(e)});
+  assert.match(out,/搜索来源：第二/);
+  assert.deepEqual(calls,['第一','第二']);
+  assert.deepEqual(events.map(e=>[e.source,e.status]),[['第一','limited'],['第二','hit']]);
 });
 
 test('directory combines partial pages from the priority sources before stopping',async()=>{
@@ -104,19 +105,18 @@ test('place questions keep the entity across seasons, planning verbs and transit
   assert.ok(ticket.match('Title: 石板河景区 门票与游玩信息\nURL: https://example.org/ticket\n内江·威远。石板河景区门票大小同价 ¥25'));
 });
 
-test('recent verified topic evidence survives a full cooldown without crossing users or inventing new facts',async()=>{
-  let phase=0,now=0;const events=[];
+test('successful results are cached per user and expire after one minute',async()=>{
+  let phase=0,now=0;
   const search=createSearch([
     {name:'Exa',async run(){if(phase++)throw Error('HTTP 429');return 'Title: 月亮岛旅游度假区\nURL: https://example.org/moon\n月亮岛位于丹东市，免费开放，适合游玩。'}},
-    {name:'360 搜索',async run(){throw Error('HTTP 429')}},
   ],()=>now);
-  const first=await search('月亮岛 游玩',5,'u1',false,'丹东月亮岛有什么好玩的景点',{order:[],record:e=>events.push(e)});
-  assert.match(first,/免费开放/);
-  const cached=await search('月亮岛 门票',5,'u1',false,'丹东月亮岛需要门票吗',{order:[],record:e=>events.push(e)});
-  assert.match(cached,/近期已验证资料/);assert.match(cached,/免费开放/);
-  await assert.rejects(search('月亮岛 门票',5,'u2',false,'丹东月亮岛需要门票吗',{order:[],record(){}}),/限流/);
-  now=700000;phase=1;
-  await assert.rejects(search('月亮岛 最新门票',5,'u1',false,'丹东月亮岛最新门票',{order:[],record(){}}),/限流/);
+  const goal='丹东月亮岛有什么好玩的景点';
+  assert.match(await search('月亮岛 游玩',5,'u1',false,goal),/免费开放/);
+  assert.match(await search('月亮岛 游玩',5,'u1',false,goal),/免费开放/);
+  assert.equal(phase,1);
+  now=60001;
+  await assert.rejects(search('月亮岛 游玩',5,'u1',false,goal),/限流/);
+  assert.equal(phase,2);
 });
 
 test('search source config merges system defaults and personal overrides without cross-user leakage',()=>{
@@ -351,24 +351,27 @@ test('parse real destinations, deduplicate and reject non-web links', () => {
   assert.equal(parseResults(so, 1, false), 'Title: 天气备用\nURL: https://example.org/b\n正确摘要');
 });
 
-test('coalesce simultaneous requests, isolate users, expire success and recover after cooldown', async () => {
-  let clock = 0, calls = 0, backup = 0;
+test('coalesce simultaneous requests, isolate users and expire successful cache', async () => {
+  let clock = 0, primary = 0, backup = 0;
   const search = createSearch([
-    {name:'primary',run:async()=>{ if (++calls === 1) throw Error('HTTP 429: too many requests'); return 'ok'; }},
+    {name:'primary',run:async()=>{ primary++; if (primary === 1) throw Error('HTTP 429: too many requests'); return 'primary'; }},
     {name:'secondary',run:async()=>{backup++;return 'fallback';}},
   ], () => clock);
   const ask = () => search(' query ', 3, 'u');
   await Promise.all(Array.from({length:20}, ask));
-  await ask(); assert.deepEqual([calls,backup],[1,1]);
-  await search('query',3,'other'); assert.equal(backup,2);
-  clock=61000; await ask(); assert.deepEqual([calls,backup],[1,3]);
-  clock=121001; assert.match(await ask(), /primary/); assert.equal(calls,2);
+  await ask(); assert.deepEqual([primary,backup],[1,1]);
+  assert.match(await search('query',3,'other'), /primary/); assert.deepEqual([primary,backup],[2,1]);
+  clock=61001; assert.match(await ask(), /primary/); assert.deepEqual([primary,backup],[3,1]);
 });
 
-test('a stale hit can be retried via another source without reusing the first cached result',async()=>{
-  const lookup=createSearch([{name:'A',run:async()=> 'old'},{name:'B',run:async()=> 'new'}]);
+test('alternate flag does not reorder sources or bypass the cache',async()=>{
+  let clock=0;const calls=[];
+  const lookup=createSearch([{name:'A',run:async()=>{calls.push('A');return 'old';}},{name:'B',run:async()=>{calls.push('B');return 'new';}}],()=>clock);
   assert.match(await lookup('same',5,'a'),/old/);
-  assert.match(await lookup('same',5,'a',true),/new/);
+  assert.match(await lookup('same',5,'a',true),/old/);
+  assert.deepEqual(calls,['A']);
+  clock=60001;assert.match(await lookup('same',5,'a',true),/old/);
+  assert.deepEqual(calls,['A','A']);
 });
 
 test('built-in search calls anonymous Exa before other engines and stops on useful hits',async t=>{
@@ -442,25 +445,21 @@ test('built-in Exa retries transient errors, falls back locally, and never retri
   assert.equal(calls,2);
 });
 
-test('real tool switches on 429, skips cooled sources and rejects Exa quota text', async t => {
-  let first=0, second=0, exa=0,baidu=0,sogou=0,quark=0;
-  t.mock.method(globalThis,'fetch',async url=>{
-    if(String(url).startsWith('https://m.sogou.com/')){sogou++;return new Response('');}
-    if(String(url).startsWith('https://quark.sm.cn/')){quark++;return new Response('');}
-    if(String(url).startsWith('https://m.baidu.com/s?word=')){baidu++;return new Response('<title>百度安全验证</title>');}
-    if (String(url).includes('bing.com')) { first++; return new Response('',{status:429,headers:{'retry-after':'60'}}); }
-    second++; return new Response(second===1 ? so : '<html>empty</html>');
-  });
-  t.mock.method(getMcpPool(),'httpRpc', async()=>{
-    exa++;return {result:{content:[{type:'text',text:"You've hit Exa's free MCP rate limit. Sign in now"}]}};
-  });
+test('web_search moves to the next configured source after Exa quota and hides sign-in text', async t => {
+  let exa=0,soCalls=0;
+  t.mock.method(globalThis,'fetch',async url=>{soCalls++;assert.match(String(url),/so\.com/);return new Response(so);});
+  t.mock.method(getMcpPool(),'httpRpc',async()=>{exa++;return {result:{content:[{type:'text',text:"You've hit Exa's free MCP rate limit. Sign in now"}]}};});
+  const config=[{id:'exa',type:'exa',name:'Exa',enabled:true},{id:'360',type:'360',name:'360 搜索',url:'https://www.so.com/s?q=',enabled:true}];
+  const db={get(sql,user,key){if(key==='searchSources')return {value:JSON.stringify(config)};return undefined;}};
   const tool=BUILTIN_TOOLS.find(x=>x.name==='web_search');
-  const res=await tool.exec({workspace:'.'},{query:'天气'});
-  assert.equal(res.isError,false);assert.match(res.text,/正确摘要/);
-  const bad=await tool.exec({workspace:'.'},{query:'文档'});
+  const res=await tool.exec({db,userId:'u'},{query:'天气'});
+  assert.equal(res.isError,false,res.text);assert.match(res.text,/搜索来源：360 搜索/);assert.match(res.text,/正确摘要/);
+  assert.equal(exa,1);assert.equal(soCalls,1);
+  const onlyExa=[{id:'exa',type:'exa',name:'Exa',enabled:true}];
+  const dbOnly={get(sql,user,key){if(key==='searchSources')return {value:JSON.stringify(onlyExa)};return undefined;}};
+  const bad=await tool.exec({db:dbOnly,userId:'u'},{query:'文档'});
   assert.equal(bad.isError,true);assert.match(bad.text,/限流/);assert.doesNotMatch(bad.text,/Sign in/);
-  await assert.rejects(webSearch('重试',3,'u'));
-  assert.deepEqual([first,second,exa,baidu,sogou,quark],[1,3,1,1,2,2]);
+  assert.equal(exa,2);
 });
 
 test('independent fallback cards require source links and ignore ads, scripts and mismatched destinations',()=>{
@@ -475,14 +474,19 @@ test('independent fallback cards require source links and ignore ads, scripts an
   }
 });
 
-test('cold Exa and failed legacy backups do not block later queries or cross-user recovery',async()=>{
-  let exa=0,now=0;const events=[];
-  const search=createSearch([{name:'Exa',async run(){if(++exa===1)throw Error('HTTP 429');return 'primary'}},
+test('failed sources fall through in configured order and later queries try the first source again',async()=>{
+  let exa=0;const events=[];
+  const search=createSearch([{name:'Exa',async run(){if(++exa===1)throw Error('HTTP 429');return 'Title: 丹东东汤温泉酒店推荐\nURL: https://example.org/primary\n位于东汤镇的温泉度假酒店，地址在东汤镇'}},
     {name:'百度',async run(){throw Error('HTTP 429')}},{name:'必应',async run(){return 'Title: 单字释义\nURL: https://example.org/b\n无关释义'}},
-    {name:'360 搜索',async run(){throw Error('timeout')}},{name:'搜狗',async run(q){return `Title: 丹东东汤${q}酒店\nURL: https://example.org/h\n位于东汤镇的温泉度假酒店，地址在东汤镇`}}],()=>now);
-  for(const [q,user] of [['甲','a'],['乙','a'],['甲','b']])assert.match(await search(q,5,user,false,'丹东东汤温泉具体有哪些酒店推荐',{order:[],record:e=>events.push(e)}),/搜索来源：搜狗/);
-  assert.equal(exa,1);assert.equal(events.filter(e=>e.source==='搜狗'&&e.status==='hit').length,3);
-  now=120000;assert.match(await search('恢复',5,'a'),/primary/);
+    {name:'360 搜索',async run(){throw Error('timeout')}},{name:'搜狗',async run(q){return `Title: 丹东东汤${q}酒店\nURL: https://example.org/h\n位于东汤镇的温泉度假酒店，地址在东汤镇`}}]);
+  const goal='丹东东汤温泉具体有哪些酒店推荐';
+  assert.match(await search('甲',5,'a',false,goal,{order:[],record:e=>events.push(e)}),/搜索来源：搜狗/);
+  assert.equal(exa,1);
+  assert.match(await search('乙',5,'a',false,goal,{order:[],record:e=>events.push(e)}),/搜索来源：Exa/);
+  assert.equal(exa,2);
+  assert.match(await search('甲',5,'b',false,goal,{order:[],record:e=>events.push(e)}),/搜索来源：Exa/);
+  assert.equal(exa,3);
+  assert.equal(events.filter(e=>e.source==='搜狗'&&e.status==='hit').length,1);
 });
 
 test('preserve prior region, requested attribute and entity, reject incidental prices and ambiguous follow-ups',()=>{
@@ -535,24 +539,22 @@ test('huge Retry-After is bounded so one daily limit cannot lock search for hour
   assert.deepEqual(events.filter(e=>e.status==='limited').map(e=>e.retryMs),[300000,300000]);
 });
 
-test('rate limits honor Retry-After, grow on failed probes, and allow only one recovery request',async()=>{
-  let now=0,attempts=0,release;const events=[];
-  const ask=createSearch([{name:'Exa',async run(){attempts++;if(attempts===1)throw Object.assign(Error('HTTP 429'),{retryAfter:'180'});
-    if(attempts===2)throw Error('HTTP 429');if(attempts===3)return new Promise(r=>release=r);return 'ok';}},{name:'百度',run:async()=>'ok'}],()=>now);
-  const query=q=>ask(q,3,'u',false,'',{order:[],record:e=>events.push(e)});
-  await query('a');now=121000;await query('b');assert.equal(attempts,1);
-  now=180000;await query('c');assert.deepEqual(events.filter(e=>e.status==='limited').map(e=>e.retryMs),[180000,240000]);
-  now+=240000;const probe=query('d');assert.match(await query('e'),/百度/);release('ok');assert.match(await probe,/Exa/);assert.equal(attempts,3);
-  assert.match(await query('f'),/Exa/);
+test('rate limit diagnostics report bounded retry delays while still trying the next source',async()=>{
+  const events=[];
+  const search=createSearch([{name:'Exa',run:async()=>{throw Object.assign(Error('HTTP 429'),{retryAfter:'49038'})}},{name:'百度',run:async()=>'Title: 备用结果\nURL: https://example.org/b\n备用结果说明：服务可用'}],()=>0);
+  const out=await search('备用结果',3,'u',false,'',{order:[],record:e=>events.push(e)});
+  assert.match(out,/搜索来源：百度/);
+  assert.equal(events[0].source,'Exa');assert.equal(events[0].status,'limited');assert.equal(events[0].retryMs,300000);
 });
 
-test('a slow backup is cancelled only when a second backup passes the goal',async()=>{
-  const events=[];let aborted=false;
-  const lookup=createSearch([{name:'Exa',run:async()=>{throw Error('HTTP 429')}},{name:'slow',run:async(q,n,signal)=>new Promise((_,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(Error('cancelled'))}))},
+test('sources run sequentially and stop at the first usable result',async()=>{
+  const events=[];
+  const lookup=createSearch([{name:'Exa',run:async()=>{throw Error('HTTP 429')}},
     {name:'bad',run:async()=>'Title: 其他景区\nURL: https://example.org/other\n门票15元'},
-    {name:'百度',run:async()=>'Title: 本溪水洞门票\nURL: https://example.org/a\n成人票120元'}]);
+    {name:'百度',run:async()=>'Title: 本溪水洞门票\nURL: https://example.org/a\n成人票120元'},
+    {name:'不该调用',run:async()=>{throw Error('should not run')}}]);
   assert.match(await lookup('门票',5,'u',false,'本溪水洞门票多少钱',{order:[],record:e=>events.push(e.status)}),/120元/);
-  assert.ok(aborted);assert.deepEqual(events,['limited','weak','hit']);
+  assert.deepEqual(events,['limited','weak','hit']);
 });
 
 test('relative weather labels never rescue stale dates including in review mode',()=>{
@@ -589,23 +591,25 @@ test('place requests need factual details, not a matching city name or a booking
   assert.equal(placeLookup('帮我订丹东酒店'),undefined);
 });
 
-test('Exa stays first, unrelated hits trigger another source and weak results never poison the cache',async()=>{
+test('sources are tried in configured order and weak results are not cached',async()=>{
   const calls=[];
   const source=(name,body)=>({name,async run(){calls.push(name);return `Title: 鸭绿江断桥门票\nURL: https://example.org/${name}\n${body}`;}});
   const search=createSearch([source('Exa','购票指南'),source('A','全票30元'),source('B','成人票30元')]);
   const goal='鸭绿江断桥门票多少钱';
   assert.match(await search('门票',5,'a',false,goal),/全票30元/);
-  assert.match(await search('门票',5,'a',true,goal),/成人票30元/);
-  assert.deepEqual(calls,['Exa','A','Exa','B']);
+  assert.match(await search('门票',5,'a',false,goal),/全票30元/);
+  assert.deepEqual(calls,['Exa','A']);
   assert.match(await search('门票',5,'a'),/购票指南/);
+  assert.deepEqual(calls,['Exa','A','Exa']);
 });
 
-test('learned order cannot race or displace Exa and fallback cache expires at recovery',async()=>{
-  let clock=0,n=0;const calls=[];
-  const lookup=createSearch([{name:'百度',run:async()=>{calls.push('百度');return 'backup'}},{name:'Exa',run:async()=>{
-    calls.push('Exa');if(!n++)throw Object.assign(Error('HTTP 429'),{retryAfter:'2'});return 'primary';}}],()=>clock);
-  const ask=()=>lookup('same',3,'u',true,'',{order:['百度'],weak:['Exa'],record(){}});
-  await ask();clock=1999;await ask();clock=2000;assert.match(await ask(),/primary/);assert.deepEqual(calls,['Exa','百度','Exa']);
+test('configured source order cannot be overridden by learned feedback',async()=>{
+  let clock=0;const calls=[];
+  const lookup=createSearch([{name:'百度',run:async()=>{calls.push('百度');return 'backup'}},{name:'Exa',run:async()=>{calls.push('Exa');return 'primary';}}],()=>clock);
+  const ask=()=>lookup('same',3,'u',true,'',{order:['Exa'],weak:['百度'],record(){}});
+  assert.match(await ask(),/backup/);
+  clock=60001;assert.match(await ask(),/backup/);
+  assert.deepEqual(calls,['百度','百度']);
 });
 
 test('a completed fallback gets an immediate trial, a weak result demotes it within the run',async()=>{
@@ -627,12 +631,12 @@ test('query strategy transfers only within a device and fact family and backs of
   assert.ok(!prefer([run(false),run(false),run(true)]));
 });
 
-test('consistently weak fallback moves last and remains available when needed',async()=>{
+test('weak source diagnostics do not change the configured order',async()=>{
   const {adaptation}=await import('../plugins/agents/src/agentic/adaptation.ts');
   const rows=Array.from({length:3},()=>({outcome:'未确认',tools:JSON.stringify({_trace:{steps:[],sources:[{source:'必应',status:'weak',turn:0,ms:5}]}})}));
   const trace=adaptation(rows,new Set(['web_search']));const attempts=[];
   const search=createSearch(['Exa','必应','360 搜索'].map(name=>({name,async run(){attempts.push(name);return name==='必应'?'hit':'';}})));
-  assert.match(await search('query',3,'u',false,'',trace.search(0)),/hit/);assert.deepEqual(attempts,['Exa','360 搜索','必应']);
+  assert.match(await search('query',3,'u',false,'',trace.search(0)),/搜索来源：必应/);assert.deepEqual(attempts,['Exa','必应']);
 });
 
 test('nearby listings match separate city and landmark fields without accepting hotels or other neighborhoods',()=>{

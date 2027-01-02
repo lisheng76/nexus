@@ -452,7 +452,7 @@ test('unsupported weekend quotes cannot stream or promote a false completion',as
   assert.equal(db.get('select outcome from li_task_metrics').outcome,'未确认');
 });
 
-test('source outcomes survive 429, separate cooldown from failure and change the next real provider order',async t=>{
+test('source outcomes are recorded in configured order without changing later provider order',async t=>{
   const {ctx}=fixture(t);
   const {createSearch}=await import('../plugins/agents/src/agentic/web-search.ts');
   let clock=0;const log=[];
@@ -461,11 +461,12 @@ test('source outcomes survive 429, separate cooldown from failure and change the
   const goal='搜索航天新闻';
   for(let i=0;i<3;i++){
     const p=personalPolicy(ctx,goal);p.round();const result=await search('query'+i,5,'u',false,goal,p.adaptive.search(0));
-    assert.deepEqual(p.adaptive.trace.sources.map(s=>s.status),i?['skipped','hit']:['limited','weak','hit']);
+    assert.deepEqual(p.adaptive.trace.sources.map(s=>s.status),['limited','weak','hit']);
     p.observe('web_search',false,result);p.finish(false);
   }
+  assert.deepEqual(log,['Exa','360 搜索','必应','Exa','360 搜索','必应','Exa','360 搜索','必应']);
   clock=150000;log.length=0;const p=personalPolicy(ctx,goal);
-  await search('fresh',5,'u',false,goal,p.adaptive.search(0));assert.deepEqual(log,['Exa','必应']);
+  await search('fresh',5,'u',false,goal,p.adaptive.search(0));assert.deepEqual(log,['Exa','360 搜索','必应']);
   assert.match(readFileSync(join(ctx.memoryRoot,'li-rsi.md'),'utf8'),/限流.*不足.*命中/);
 });
 

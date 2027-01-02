@@ -349,7 +349,7 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 ### v1.10.4 — 2026-12-31
 
 - Configure personal search providers and request 1–50 results per search, with a default of 20.
-- li tries enabled Exa first and configured SearXNG second. It combines pages, removes duplicates and checks locations and prices to reduce repeated searches.
+- li tries enabled search sources strictly in the order configured by the user and uses the first usable result. It combines pages, removes duplicates and checks locations and prices to reduce repeated searches.
 
 ### v1.10.3 — 2026-12-31
 

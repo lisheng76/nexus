@@ -411,7 +411,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
           <span className="muted small">1–50 条，默认 20 条。实际数量取决于相关结果。</span>
         </label>
         <p className="muted small">
-          当前状态：{preferences.searchSources ? "个人自定义" : "使用系统默认"}。可增删改来源、启停、编辑地址和调整初始顺序；保存后对后续搜索生效。Exa 仍作为内置主来源优先尝试。
+          当前状态：{preferences.searchSources ? "个人自定义" : "使用系统默认"}。可增删改来源、启停、编辑地址和调整顺序；搜索时按列表从上到下依次尝试，使用第一个可用结果，保存后对后续搜索生效。
         </p>
         {sourcesMsg && <div className="banner ok">{sourcesMsg}</div>}
         {sourcesErr && <div className="banner error">{sourcesErr}</div>}

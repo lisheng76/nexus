@@ -19,6 +19,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Validate STL artifacts, reduce redundant file reads and preserve the selected application skill across adjacent parameter changes.
 - Built-in Exa always uses the current device's local network channel: local Exa MCP endpoint and headers are reused when configured, transient Exa server errors are retried once, and local fallback is automatic without routing through remote devices.
 - Add a per-user switch to disable the built-in `web_search` tool; it is enabled by default.
+- Simplify web search source selection: enabled sources are tried strictly in the order configured in General & Personal › Web Search, returning the first usable result without adaptive reordering, parallel hedging, cooldowns or forced Exa/SearXNG priority.
 
 ## [1.10.5] - 2027-01-01
 
