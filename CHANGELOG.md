@@ -2,6 +2,22 @@
 
 All notable changes to Nexus are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [1.10.7] - 2027-01-02
+
+### Added
+- Add role-scoped settings with precedence user > local system administrator > superadmin global for web search, LLM providers, skills, MCP servers, memories and learned experience. Global and local-administrator writes propagate as defaults to lower layers; administrator scope stays local to its machine; settings pages show the effective layer and mark active or shadowed resources.
+- Add per-user Exa API key editing (write-only, never returned by settings or public endpoints), editable built-in Exa URL, compact one-row mobile search-source rows, and a per-user switch to disable built-in `web_search`.
+- Add local administrator-scope LLM providers; new providers, skills, MCP servers and memories default to the current role's scope.
+
+### Changed
+- Web search sources are tried strictly in the order configured in General & Personal › Web Search, returning the first usable result without adaptive reordering, parallel hedging, cooldowns or forced Exa/SearXNG priority.
+- Built-in Exa always uses the current device's local network channel, reuses configured local Exa MCP endpoint/headers, and switches between keyed/custom and keyless endpoints with a 60-second cooldown on rate limit.
+- Built-in Bing reuses the local Bing MCP server (`bing_search`) when available and ignores remote mirrors. Other built-in sources use corrected endpoints, headers and parsers, and fall back to local Bing MCP, configured SearXNG or Bing HTML when challenged or rate-limited.
+
+### Fixed
+- Make `skill_revise` reliably usable: track personal skill feedback during normal tasks, match `run_command` retry evidence across renamed scripts and output files, allow explicit user-requested skill optimization, accept same-turn restore, and show recovered-only feedback when loading a skill.
+- Reject multi-line Windows `run_command` calls with an explicit error instead of letting `cmd.exe` silently succeed without writing files; multi-line scripts must be written with `write_file` and executed with a single-line command. All tools share the isolated per-session workspace.
+
 ## [1.10.6] - 2027-01-02
 
 ### Added
@@ -17,16 +33,6 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 ### Fixed
 - Preserve place, season and county constraints in searches and avoid false matches from generic city pages.
 - Validate STL artifacts, reduce redundant file reads and preserve the selected application skill across adjacent parameter changes.
-- Built-in Exa always uses the current device's local network channel: local Exa MCP endpoint and headers are reused when configured, transient Exa server errors are retried once, and local fallback is automatic without routing through remote devices.
-- Add a per-user switch to disable the built-in `web_search` tool; it is enabled by default.
-- Simplify web search source selection: enabled sources are tried strictly in the order configured in General & Personal › Web Search, returning the first usable result without adaptive reordering, parallel hedging, cooldowns or forced Exa/SearXNG priority.
-- Built-in Bing reuses the local Bing MCP server (`bing_search`) when available; remote Bing MCP mirrors are ignored. Other built-in sources use corrected mobile/desktop endpoints, browser or mobile headers, updated parsers (360 mobile, Baidu embedded data, Bing MCP JSON) and automatic fallback to local Bing MCP, configured SearXNG or Bing HTML when a source is challenged or rate-limited.
-- Allow editing the built-in Exa source URL in General & Personal › Web Search; custom URLs are used directly, while empty/default values keep reusing the local Exa MCP configuration.
-- Built-in Exa automatically switches between keyed/custom and keyless endpoints when rate-limited, cools down a limited endpoint for 60 seconds, and prefers the healthy endpoint until recovery.
-- Add per-user Exa API key editing, compact one-row mobile search-source rows, and role-scoped search settings: user settings override local system administrator settings, which override superadmin global defaults; superadmin global search defaults sync across federated devices. Search sources are tried strictly in order and stop at the first source that satisfies the request. Exa API keys are write-only and never returned by settings or public endpoints.
-- Make `skill_revise` reliably usable: track personal skill feedback during normal tasks, match `run_command` retry evidence across renamed scripts/output files, allow revision when the user explicitly asks to optimize/revise the skill, accept a same-turn restore, and show recovered-only feedback when loading a skill.
-- Reject multi-line Windows `run_command` calls with an explicit error instead of letting `cmd.exe` silently succeed without writing files; multi-line scripts must be written with `write_file` and executed with a single-line command. All tools continue to share the isolated per-session workspace.
-- Add local administrator-scope LLM providers and apply the same priority order (user > local system administrator > superadmin global) to LLM providers, skills, MCP servers, memories and learned experience: conflicting same-name or same-title resources prefer the higher-priority layer at runtime, listings order by the same priority, higher-level writes propagate to lower-level defaults (including clearing stale lower-scope overrides for changed search fields and updating matching lower-scope skills/MCP servers/memories), new resources default to the current role's scope, and administrator scope remains local to the current machine. Settings pages show the effective layer/active resource so inherited or shadowed settings are visible instead of silently stale; Exa keys remain write-only.
 
 ## [1.10.5] - 2027-01-01
 
@@ -1046,6 +1052,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Friends & invites, group chat (agents/users/channel contacts, sequential/parallel, shared context, attachments), channels (generic webhook, QQ, WeCom), TTS (edge-tts + OpenAI-compatible), LLM providers with encrypted keys, steer/queue behavior, non-destructive chat/group rollback
 - Third-party external Cordis plugin install (upload/local/url/npm), runtime enable/disable/uninstall, persistence across restarts, example `hello-nexus` plugin
 
+[1.10.7]: https://github.com/lisheng76/nexus/releases/tag/v1.10.7
 [1.10.6]: https://github.com/lisheng76/nexus/releases/tag/v1.10.6
 [1.10.5]: https://github.com/lisheng76/nexus/releases/tag/v1.10.5
 [1.10.4]: https://github.com/lisheng76/nexus/releases/tag/v1.10.4

@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-1.10.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -332,6 +332,14 @@ pnpm test          # 运行全部集成测试
 - npm 插件安装禁用生命周期脚本（`--ignore-scripts`）
 
 ## 版本记录
+
+### v1.10.7 — 2027-01-02
+
+- 网络搜索、LLM 供应商、技能、MCP、记忆与学习经验支持按用户 > 本机系统管理员 > 超级管理员全局的作用域优先级；高层修改会同步为下级默认值，设置页会显示实际生效来源，避免旧设置或覆盖关系误判。
+- 网络搜索支持 Exa API Key（只写不回显）、自定义 Exa 地址、手机单行搜索源布局和按账号关闭内置搜索；搜索源严格按配置顺序尝试，首个可用结果生效，并改进必应 MCP、国内搜索源解析与失败兜底。
+- 新增本机管理员级 LLM 供应商；新建技能、MCP、记忆和供应商默认使用当前角色层级。
+- 修复 `skill_revise` 的启用条件、重试证据匹配、用户明确要求优化技能时的修订以及同轮恢复。
+- Windows 下拒绝多行 `run_command` 并提示改用 `write_file` 写脚本后单行执行，避免 `cmd.exe` 静默未执行；文件隔离保持为按会话共享工作区。
 
 ### v1.10.6 — 2027-01-02
 

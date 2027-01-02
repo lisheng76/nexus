@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[![Version](https://img.shields.io/badge/version-1.10.6-5b5bd6)](https://github.com/lisheng76/nexus/releases)
+[![Version](https://img.shields.io/badge/version-1.10.7-5b5bd6)](https://github.com/lisheng76/nexus/releases)
 [![Tests](https://img.shields.io/badge/tests-11%2F11%20passing-1f9d6b)](tests)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-9.12.3-f69220)](https://pnpm.io)
@@ -331,6 +331,14 @@ Tests use temporary data directories and local mocks. Coverage includes: gateway
 - npm plugin installation disables lifecycle scripts (`--ignore-scripts`)
 
 ## Release History
+
+### v1.10.7 — 2027-01-02
+
+- Role-scoped settings with precedence user > local system administrator > superadmin global for web search, LLM providers, skills, MCP servers, memories and learned experience. Higher-level writes propagate as lower defaults, and settings pages show the effective source and shadowed resources.
+- Web search adds write-only Exa API keys, editable Exa URL, compact mobile source rows and a per-user web_search toggle. Sources run strictly in configured order and stop at the first usable result; Bing MCP, Chinese source parsers and fallbacks are improved.
+- Add local administrator-scope LLM providers; new providers, skills, MCP servers and memories default to the current role's scope.
+- Fix `skill_revise` availability, retry-evidence matching across renamed files, explicit user-requested skill optimization and same-turn restore.
+- Reject multi-line Windows `run_command` calls and direct multi-line scripts to `write_file` plus a single-line execution, preventing silent `cmd.exe` no-ops while keeping the isolated per-session workspace.
 
 ### v1.10.6 — 2027-01-02
 
