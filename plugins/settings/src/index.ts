@@ -276,8 +276,8 @@ export class SettingsService extends Service {
   }
   updateScopedSearch(user: Pick<UserPublic, "id" | "role">, patch: Record<string, unknown>): ScopedSearchSettings {
     let sources: SearchSourceConfig[] | null | undefined;
-    let resultCount: number | undefined;
-    let webSearchEnabled: boolean | undefined;
+    let resultCount: number | null | undefined;
+    let webSearchEnabled: boolean | null | undefined;
     if (patch.searchSources !== undefined) {
       if (patch.searchSources === null) sources = null;
       else {
@@ -286,24 +286,26 @@ export class SettingsService extends Service {
         sources = this.preserveSearchKeys(raw, normalized, this.effectiveRawSearchSources(user.role, user.id));
       }
     }
-    if (patch.searchResultCount !== undefined) {
+    if (patch.searchResultCount === null) resultCount = null;
+    else if (patch.searchResultCount !== undefined) {
       const n = patch.searchResultCount;
       if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > MAX_SEARCH_RESULTS) throw new HttpError(400, 'VALIDATION_ERROR', `searchResultCount must be an integer between 1 and ${MAX_SEARCH_RESULTS}`);
       resultCount = n;
     }
-    if (patch.webSearchEnabled !== undefined) webSearchEnabled = asBoolean(patch.webSearchEnabled, "webSearchEnabled");
+    if (patch.webSearchEnabled === null) webSearchEnabled = null;
+    else if (patch.webSearchEnabled !== undefined) webSearchEnabled = asBoolean(patch.webSearchEnabled, "webSearchEnabled");
     if (user.role === "superadmin") {
       if (sources !== undefined) { if (sources === null) this.deleteSettingValue("searchSources"); else this.setSettingValue("searchSources", sources); }
-      if (resultCount !== undefined) this.setSettingValue("searchResultCount", resultCount);
-      if (webSearchEnabled !== undefined) this.setSettingValue("webSearchEnabled", webSearchEnabled);
+      if (resultCount !== undefined) { if (resultCount === null) this.deleteSettingValue("searchResultCount"); else this.setSettingValue("searchResultCount", resultCount); }
+      if (webSearchEnabled !== undefined) { if (webSearchEnabled === null) this.deleteSettingValue("webSearchEnabled"); else this.setSettingValue("webSearchEnabled", webSearchEnabled); }
       if (sources !== undefined || resultCount !== undefined || webSearchEnabled !== undefined) {
         this.setSettingValue("searchDefaultsUpdatedAt", nowIso());
         this.notifyFederationSearchDefaults();
       }
     } else if (user.role === "admin") {
       if (sources !== undefined) { if (sources === null) this.deleteSettingValue("deviceSearchSources"); else this.setSettingValue("deviceSearchSources", sources); }
-      if (resultCount !== undefined) this.setSettingValue("deviceSearchResultCount", resultCount);
-      if (webSearchEnabled !== undefined) this.setSettingValue("deviceWebSearchEnabled", webSearchEnabled);
+      if (resultCount !== undefined) { if (resultCount === null) this.deleteSettingValue("deviceSearchResultCount"); else this.setSettingValue("deviceSearchResultCount", resultCount); }
+      if (webSearchEnabled !== undefined) { if (webSearchEnabled === null) this.deleteSettingValue("deviceWebSearchEnabled"); else this.setSettingValue("deviceWebSearchEnabled", webSearchEnabled); }
     } else {
       const now = nowIso();
       const write = (key: "searchSources" | "searchResultCount" | "webSearchEnabled", value: unknown) => {
@@ -312,10 +314,15 @@ export class SettingsService extends Service {
           user.id, key, JSON.stringify(value), now,
         );
       };
-      if (sources === null) this.db.run("DELETE FROM user_preferences WHERE user_id = ? AND key = ?", user.id, "searchSources");
+      const clear = (key: "searchSources" | "searchResultCount" | "webSearchEnabled") => {
+        this.db.run("DELETE FROM user_preferences WHERE user_id = ? AND key = ?", user.id, key);
+      };
+      if (sources === null) clear("searchSources");
       else if (sources !== undefined) write("searchSources", sources);
-      if (resultCount !== undefined) write("searchResultCount", resultCount);
-      if (webSearchEnabled !== undefined) write("webSearchEnabled", webSearchEnabled);
+      if (resultCount === null) clear("searchResultCount");
+      else if (resultCount !== undefined) write("searchResultCount", resultCount);
+      if (webSearchEnabled === null) clear("webSearchEnabled");
+      else if (webSearchEnabled !== undefined) write("webSearchEnabled", webSearchEnabled);
     }
     return this.getScopedSearch(user);
   }

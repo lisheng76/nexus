@@ -287,11 +287,11 @@ function GeneralTab({ user, system, preferences, search, isAdmin, onUserUpdated,
   async function resetSearchSources() {
     setSourcesMsg(""); setSourcesErr("");
     try {
-      const res = await api<{ search: SearchSettings; preferences: Preferences }>("/api/v1/settings/search", { method: "PUT", body: JSON.stringify({ searchSources: null, searchResultCount: 20 }) });
+      const res = await api<{ search: SearchSettings; preferences: Preferences }>("/api/v1/settings/search", { method: "PUT", body: JSON.stringify({ searchSources: null, searchResultCount: null, webSearchEnabled: null }) });
       onSearchUpdated(res.search);
       setResultCount(String(res.search.resultCount));
       setSearchSources(res.search.sources);
-      setSourcesMsg(`已恢复默认搜索源和每次 20 条（作用于${SEARCH_SCOPE_LABEL[res.search.scope]}）`);
+      setSourcesMsg(`已恢复默认设置（跟随上级默认，作用于${SEARCH_SCOPE_LABEL[res.search.scope]}）`);
     } catch (e) { setSourcesErr(errMessage(e)); }
   }
 

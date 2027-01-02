@@ -8,7 +8,7 @@ function errMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 const SCOPES = ["system", "admin", "user"] as const;
-const SCOPE_LABEL: Record<string, string> = { system: "系统管理员级", admin: "管理员级", user: "用户级" };
+const SCOPE_LABEL: Record<string, string> = { system: "超级管理员全局级", admin: "系统管理员级（本机）", user: "用户级（个人）" };
 
 function canUseScope(role: string, scope: string): boolean {
   if (role === "superadmin") return true;
@@ -41,7 +41,7 @@ export function SkillsTab({ role }: { role: string }) {
     setErr(""); setMsg("");
     setShowForm(true);
     requestAnimationFrame(()=>editor.current?.scrollIntoView({block:'start'}));
-    if (!s) { setEditing(null); setForm({ name: "", description: "", content: "", tags: "", scope: "user", enabled: true }); return; }
+    if (!s) { setEditing(null); setForm({ name: "", description: "", content: "", tags: "", scope: role === "superadmin" ? "system" : role === "admin" ? "admin" : "user", enabled: true }); return; }
     setEditing(s);
     setForm({ name: s.name, description: s.description || "", content: s.content || "", tags: (s.tags || []).join(", "), scope: s.scope, enabled: s.enabled });
   }
@@ -74,6 +74,7 @@ export function SkillsTab({ role }: { role: string }) {
       <SkillInstaller onChange={load}/>
       <section className="card">
         <div className="card-head"><h3>技能列表（{regular.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建技能</button></div>
+        <p className="muted small">默认级由角色决定：超级管理员全局级对管理员和所有用户生效，系统管理员级对本机用户生效，用户级仅自己生效。冲突时优先级从高到低为用户级 &gt; 系统管理员级 &gt; 超级管理员全局级。</p>
         {role==='superadmin'&&<label className="check-row"><input type="checkbox" checked={manageAll} onChange={e=>{setManageAll(e.target.checked);setItems([]);setShowForm(false);setEditing(null);}}/>管理全部账号的已登记技能</label>}
         <div className="inline-form"><input type="search" placeholder="搜索名称、说明或标签" value={filter} onChange={e=>setFilter(e.target.value)}/><button type="button" onClick={()=>void load()}>刷新</button></div>
         {!manageAll&&<p className="muted small">「个人记忆」表示有使用记录，尚未创建独立技能。给记忆添加「技能:工具名」标签也可在这里显示。</p>}
@@ -164,6 +165,7 @@ export function MemoryTab({ role }: { role: string }) {
       {msg && <div className="banner ok">{msg}</div>}
       <section className="card">
         <div className="card-head"><h3>记忆（{items.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建记忆</button></div>
+        <p className="muted small">超级管理员全局级对管理员和所有用户生效，系统管理员级对本机用户生效，用户级仅自己生效。冲突时优先级从高到低为用户级 &gt; 系统管理员级 &gt; 超级管理员全局级。</p>
         <table className="table">
           <thead><tr><th>标题</th><th>级别</th><th>标签</th><th>状态</th><th></th></tr></thead>
           <tbody>
@@ -280,6 +282,7 @@ export function McpTab({ role }: { role: string }) {
       {msg && <div className="banner ok">{msg}</div>}
       <section className="card">
         <div className="card-head"><h3>MCP 服务（{items.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建 MCP</button></div>
+        <p className="muted small">超级管理员全局级对管理员和所有用户生效，系统管理员级仅对当前电脑的用户生效，用户级仅自己生效。冲突时优先级从高到低为用户级 &gt; 系统管理员级 &gt; 超级管理员全局级。</p>
         <table className="table">
           <thead><tr><th>名称</th><th>来源</th><th>传输</th><th>级别</th><th>工具/状态</th><th></th></tr></thead>
           <tbody>
@@ -327,8 +330,8 @@ export function McpTab({ role }: { role: string }) {
             <h3>共享 MCP · {grantServer.name}</h3>
             <p className="muted small">
               {grantServer.scope === "system"
-                ? "系统管理员级 MCP 会共享到已配对的 Nexus 设备；本机用户默认可见可用，取消勾选可禁止该用户使用。"
-                : "管理员级 MCP 仅在其所在电脑对本机用户可见可用，取消勾选可禁止该用户使用。"}
+                ? "超级管理员全局级 MCP 会共享到已配对的 Nexus 设备；管理员和本机用户默认可见可用，取消勾选可禁止该用户使用。"
+                : "系统管理员级 MCP 仅作用于当前电脑，本机用户默认可见可用，取消勾选可禁止该用户使用。"}
             </p>
             <div className="checkbox-list">
               {grantUsers.map((u) => (
