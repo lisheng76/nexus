@@ -8,7 +8,7 @@ import {datedRate,roomRates,tripFacts} from './search-answer.js';
 import {searchCoverage} from './search-coverage.js';
 import {factChecklist} from './fact-checklist.js';
 
-type Source = { name: string; kind?: SearchSourceType; run: (query: string, count: number,signal?:AbortSignal,goal?:string) => Promise<string> };
+type Source = { name: string; kind?: SearchSourceType; run: (query: string, count: number,signal?:AbortSignal,goal?:string) => Promise<string>; reset?: () => void };
 class Throttled extends Error {
   constructor(readonly retryAfter?:string) { super("限流"); }
 }
@@ -622,26 +622,38 @@ function exaPayloadText(raw: string) {
 }
 
 const DEFAULT_EXA_URL = "https://mcp.exa.ai/mcp";
+const EXA_COOLDOWN_MS = 60_000;
 
 function exaSource(name: string, route?: ExaRoute, configUrl?: string): Source {
   const customUrl = configUrl?.trim() && configUrl.trim().replace(/\/+$/, "") !== DEFAULT_EXA_URL ? configUrl.trim() : "";
-  const callHttp = async (url: string, headers: Record<string, string>, timeoutMs: number, query: string, numResults: number) => {
-    const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url, headers }, 3, "tools/call",
-      { name: "web_search_exa", arguments: { query, numResults } }, timeoutMs);
+  const routeUrl = String(route?.url || "").trim();
+  const routeHeaders = route?.headers || {};
+  const routeDiffers = !!routeUrl && (routeUrl.replace(/\/+$/, "") !== DEFAULT_EXA_URL || Object.keys(routeHeaders).length > 0);
+  const envKey = process.env.NEXUS_EXA_API_KEY?.trim() || process.env.EXA_API_KEY?.trim() || "";
+  type Candidate = { key: string; url: string; headers: Record<string, string>; timeoutMs: number };
+  const candidates: Candidate[] = [];
+  const add = (candidate: Candidate) => {
+    if (!candidate.url) return;
+    const signature = candidate.url + "|" + JSON.stringify(candidate.headers);
+    if (candidates.some((c) => c.url + "|" + JSON.stringify(c.headers) === signature)) return;
+    candidates.push(candidate);
+  };
+  // Prefer keyed/custom endpoints first, keep the keyless endpoint as automatic fallback.
+  if (customUrl) add({ key: "custom", url: customUrl, headers: {}, timeoutMs: route?.timeoutMs ?? 10000 });
+  if (routeUrl && routeDiffers) add({ key: "local", url: routeUrl, headers: routeHeaders, timeoutMs: route?.timeoutMs ?? 10000 });
+  if (envKey) add({ key: "env", url: DEFAULT_EXA_URL + "?exaApiKey=" + encodeURIComponent(envKey), headers: {}, timeoutMs: 7000 });
+  if (routeUrl && !routeDiffers) add({ key: "local", url: routeUrl, headers: routeHeaders, timeoutMs: route?.timeoutMs ?? 10000 });
+  add({ key: "keyless", url: DEFAULT_EXA_URL, headers: {}, timeoutMs: 7000 });
+  const cooling = new Map<string, number>();
+  let lastRateMessage = "";
+  const callHttp = async (candidate: Candidate, query: string, numResults: number) => {
+    const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url: candidate.url, headers: candidate.headers }, 3, "tools/call",
+      { name: "web_search_exa", arguments: { query, numResults } }, candidate.timeoutMs);
     const text = mcpResultText(response?.result).trim();
     if (response?.error || response?.result?.isError) {
       throw new Error(response?.error?.message || text || "empty");
     }
     return exaPayloadText(text);
-  };
-  const anonymous = (query: string, numResults: number) => {
-    const key=process.env.NEXUS_EXA_API_KEY?.trim()||process.env.EXA_API_KEY?.trim();
-    const url = DEFAULT_EXA_URL+(key?'?exaApiKey='+encodeURIComponent(key):'');
-    return callHttp(url, {}, 7000, query, numResults);
-  };
-  const configured = (query: string, numResults: number) => {
-    const url = customUrl || String(route?.url || DEFAULT_EXA_URL);
-    return callHttp(url, customUrl ? {} : (route?.headers || {}), route?.timeoutMs ?? 10000, query, numResults);
   };
   const once = async (run: () => Promise<string>) => {
     try { return await run(); }
@@ -652,27 +664,28 @@ function exaSource(name: string, route?: ExaRoute, configUrl?: string): Source {
     }
   };
   return { name, kind: "exa", async run(query, numResults) {
-    const routeUrl = String(route?.url || "").trim();
-  const routeDiffers = !!routeUrl && (routeUrl.replace(/\/+$/, "") !== DEFAULT_EXA_URL || Object.keys(route?.headers || {}).length > 0);
-  const hasPrimaryRoute = !!(customUrl || routeUrl);
-  const primary = hasPrimaryRoute
-    ? () => configured(query, numResults)
-    : () => anonymous(query, numResults);
-    try {
-      return await once(primary);
-    } catch (error) {
-      if (!customUrl && !routeDiffers) throw error;
+    const now = Date.now();
+    const ready = candidates.filter((c) => (cooling.get(c.key) || 0) <= now);
+    if (!ready.length) throw new Error(lastRateMessage || "Exa 限流");
+    let lastError: unknown;
+    let rateError = "";
+    for (const candidate of ready) {
       try {
-        return await once(() => anonymous(query, numResults));
-      } catch (fallbackError) {
-        const first = String((error as Error)?.message || error || "");
-        const second = String((fallbackError as Error)?.message || fallbackError || "");
-        throw new Error(exaRateLimited(first) || exaRateLimited(second)
-          ? (exaRateLimited(first) ? first : second)
-          : (first || second || "empty"));
+        const text = await once(() => callHttp(candidate, query, numResults));
+        cooling.delete(candidate.key);
+        return text;
+      } catch (error) {
+        lastError = error;
+        const message = String((error as Error)?.message || error || "");
+        if (exaRateLimited(message)) {
+          cooling.set(candidate.key, Date.now() + EXA_COOLDOWN_MS);
+          rateError = message;
+          lastRateMessage = message;
+        }
       }
     }
-  } };
+    throw rateError ? new Error(rateError) : lastError instanceof Error ? lastError : new Error(String(lastError || "empty"));
+  }, reset() { cooling.clear(); lastRateMessage = ""; } };
 }
 export type SearchTrace={source:string;status:'hit'|'weak'|'limited'|'offline'|'skipped';ms:number;retryMs?:number;requested?:number;candidates?:number;accepted?:number};
 export type SearchFeedback={order:string[];weak?:string[];probe?:string;record:(event:SearchTrace)=>void};
@@ -775,7 +788,7 @@ export function createSearch(sources: Source[], now = Date.now) {
     pending.set(key, job);
     return job;
   };
-  search.reset = () => { cache.clear(); pending.clear(); };
+  search.reset = () => { cache.clear(); pending.clear(); for (const source of sources) source.reset?.(); };
   return search;
 }
 

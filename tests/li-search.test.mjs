@@ -418,6 +418,7 @@ test('alternate flag does not reorder sources or bypass the cache',async()=>{
 });
 
 test('built-in search calls anonymous Exa before other engines and stops on useful hits',async t=>{
+  webSearch.reset();t.after(()=>webSearch.reset());
   t.mock.method(globalThis,'fetch',async()=>assert.fail('unnecessary fallback'));
   let checked=false;
   t.mock.method(getMcpPool(),'httpRpc',async(spec,id,method,params)=>{
@@ -445,6 +446,25 @@ test('built-in Exa ignores remote Exa MCP servers and uses the local device chan
   assert.match(r.text,/搜索来源：Exa/);assert.match(r.text,/example\.org\/local-channel/);
   assert.equal(remoteCalls,0);assert.equal(local,1);
   assert.equal(seen.spec.url,'https://mcp.exa.ai/mcp');
+});
+
+test('built-in Exa switches from keyed to keyless automatically and remembers the healthy endpoint',async t=>{
+  webSearch.reset();t.after(()=>webSearch.reset());
+  const calls=[];
+  t.mock.method(getMcpPool(),'httpRpc',async(spec,id,method,params)=>{
+    calls.push(spec.url);
+    if(spec.url.includes('exaApiKey=abc'))return {result:{content:[{type:'text',text:"You've hit Exa's free MCP rate limit. Sign in"}]}};
+    const query=String(params?.arguments?.query||'');
+    return {result:{content:[{type:'text',text:`Title: ${query} 结果\nURL: https://example.org/keyless\n${query} 内容说明`}]}};
+  });
+  const config=[{id:'exa',type:'exa',name:'Exa',url:'https://mcp.exa.ai/mcp?exaApiKey=abc',enabled:true}];
+  const out=await webSearch('自动切换成功',3,'switch-user',false,'',undefined,config);
+  assert.match(out,/搜索来源：Exa/);assert.match(out,/example\.org\/keyless/);
+  assert.deepEqual(calls,['https://mcp.exa.ai/mcp?exaApiKey=abc','https://mcp.exa.ai/mcp']);
+  calls.length=0;
+  const out2=await webSearch('自动切换再次',3,'switch-user',false,'',undefined,config);
+  assert.match(out2,/搜索来源：Exa/);assert.match(out2,/example\.org\/keyless/);
+  assert.deepEqual(calls,['https://mcp.exa.ai/mcp']);
 });
 
 test('built-in Exa uses the edited Exa source URL when configured',async t=>{
