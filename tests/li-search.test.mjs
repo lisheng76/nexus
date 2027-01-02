@@ -382,6 +382,39 @@ test('built-in search calls anonymous Exa before other engines and stops on usef
   assert.ok(checked);
 });
 
+test('built-in Exa routes through a visible remote Exa MCP server instead of direct egress',async t=>{
+  webSearch.reset();t.after(()=>webSearch.reset());
+  let direct=0,remote=null;
+  t.mock.method(getMcpPool(),'httpRpc',async()=>{direct++;return {result:{content:[{type:'text',text:'Title: direct\nURL: https://direct.example/x\n直接出网结果'}]}};});
+  const config=[{id:'exa',type:'exa',name:'Exa',enabled:true}];
+  const db={get(sql,user,key){
+    if(key==='searchSources')return {value:JSON.stringify(config)};
+    return undefined;
+  }};
+  const ctx={db,userId:'u',mcpServers:[{principal:'u',resource:'mcp_exa',revision:'r1',name:'exa',transport:'http',remote:true,federationDeviceId:'dev1',tools:[{name:'web_search_exa'}]}],
+    mcpRemote:async(deviceId,serverId,toolName,args)=>{remote={deviceId,serverId,toolName,args};return 'Title: 远程测试结果\nURL: https://example.org/remote\n远程测试内容';}};
+  const web=BUILTIN_TOOLS.find(x=>x.name==='web_search');
+  const r=await web.exec(ctx,{query:'远程测试'});
+  assert.equal(r.isError,false,r.text);
+  assert.match(r.text,/搜索来源：Exa/);assert.match(r.text,/example\.org\/remote/);
+  assert.deepEqual(remote,{deviceId:'dev1',serverId:'mcp_exa',toolName:'web_search_exa',args:{query:'远程测试',numResults:20}});
+  assert.equal(direct,0);
+});
+
+test('built-in Exa reuses configured local Exa MCP url and headers',async t=>{
+  webSearch.reset();t.after(()=>webSearch.reset());
+  let seen=null;
+  t.mock.method(getMcpPool(),'httpRpc',async(spec,id,method,params)=>{seen={spec,method,params};return {result:{content:[{type:'text',text:'Title: 本地测试结果\nURL: https://example.org/local\n本地测试内容'}]}};});
+  const config=[{id:'exa',type:'exa',name:'Exa',enabled:true}];
+  const route={key:'local:mcp_exa:r1',url:'https://mcp.exa.ai/mcp?exaApiKey=test-key',headers:{'x-exa-route':'local'},timeoutMs:15000};
+  const out=await webSearch('本地测试',3,'local-user',false,'',undefined,config,route);
+  assert.match(out,/搜索来源：Exa/);assert.match(out,/example\.org\/local/);
+  assert.equal(seen.spec.url,'https://mcp.exa.ai/mcp?exaApiKey=test-key');
+  assert.deepEqual(seen.spec.headers,{'x-exa-route':'local'});
+  assert.equal(seen.method,'tools/call');
+  assert.deepEqual(seen.params.arguments,{query:'本地测试',numResults:3});
+});
+
 test('real tool switches on 429, skips cooled sources and rejects Exa quota text', async t => {
   let first=0, second=0, exa=0,baidu=0,sogou=0,quark=0;
   t.mock.method(globalThis,'fetch',async url=>{

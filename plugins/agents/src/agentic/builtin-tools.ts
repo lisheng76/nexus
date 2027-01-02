@@ -7,7 +7,7 @@ import {fileAt,inventory} from '../../../skills/src/packages.js';
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { getMcpPool } from "./mcp-client.js";
-import { webSearch,resolveSearchConfig,searchCount } from "./web-search.js";
+import { webSearch,resolveSearchConfig,searchCount,type ExaRoute } from "./web-search.js";
 import { MAX_SEARCH_RESULTS, type ToolPriorityCategory } from '@nexus/contracts';
 import type { skillLearning } from './skill-learning.js';
 import { findSkill } from './skill-catalog.js';
@@ -503,7 +503,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { query: str("query", "一次写全核心实体、目标事实和必要的地点、日期、版本或站点限制，避免拆成同义查询"), evidenceGoal:str('evidenceGoal','首次检索失败后可指定支撑原任务的可核实子问题，保留原实体，不含私人信息'), numResults: { type: "integer", minimum:1, maximum:MAX_SEARCH_RESULTS, description: "通常省略，采用个人设置（默认 20）。仅用户明确指定搜索条数时填写。" } }, required: ["query"] },
     exec: async (ctx, args) => {
       try {
-        return ok(await webSearch(String(args?.query ?? ""), searchCount(ctx,args?.numResults), ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal,ctx.searchFeedback,resolveSearchConfig(ctx.db,ctx.userId,ctx.shared)));
+        return ok(await webSearch(String(args?.query ?? ""), searchCount(ctx,args?.numResults), ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal,ctx.searchFeedback,resolveSearchConfig(ctx.db,ctx.userId,ctx.shared),resolveExaRoute(ctx)));
       } catch (e) { return err(`搜索失败：${String((e as Error)?.message || e)}`); }
     },
   },
@@ -581,6 +581,47 @@ export interface McpToolBinding {
   def: { name: string; description: string; inputSchema: Record<string, unknown> };
   server: any;
   toolName: string;
+}
+
+/** Reuse the user's visible Exa MCP server (remote source device first, then local URL/headers). */
+export function resolveExaRoute(ctx: AgenticContext): ExaRoute | undefined {
+  const servers = Array.isArray(ctx.mcpServers) ? ctx.mcpServers : [];
+  const candidates = servers.filter((s: any) => {
+    const name = String(s?.name || "").toLowerCase();
+    const url = String(s?.url || "").toLowerCase();
+    const tools = Array.isArray(s?.tools) ? s.tools : [];
+    return name.includes("exa") || url.includes("mcp.exa.ai") || tools.some((t: any) => String(t?.name || "") === "web_search_exa");
+  });
+  const scored = candidates.map((s: any) => {
+    const url = String(s?.url || "");
+    const headers = s?.headers && typeof s.headers === "object" ? s.headers as Record<string, string> : {};
+    const tools = Array.isArray(s?.tools) ? s.tools : [];
+    const remote = !!s?.remote && !!s?.federationDeviceId && !!ctx.mcpRemote && !!(s?.resource || s?.id);
+    const local = !s?.remote && String(s?.transport || "http") === "http" && !!url;
+    const hasAuth = url.toLowerCase().includes("exaapikey=") || Object.keys(headers).length > 0;
+    const score = (remote || local ? 100 : 0) + (hasAuth ? 10 : 0)
+      + (tools.some((t: any) => String(t?.name || "") === "web_search_exa") ? 5 : 0)
+      + (String(s?.name || "").toLowerCase() === "exa" ? 2 : 0);
+    return { s, headers, url, remote, local, score };
+  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+  const best = scored[0];
+  if (!best) return undefined;
+  const id = String(best.s.resource || best.s.id || "");
+  const revision = String(best.s.revision || "");
+  if (best.remote) {
+    const deviceId = String(best.s.federationDeviceId);
+    return {
+      key: `remote:${deviceId}:${id}:${revision}`,
+      timeoutMs: 15000,
+      remote: (toolName, args) => ctx.mcpRemote!(deviceId, id, toolName, args),
+    };
+  }
+  return {
+    key: `local:${id}:${revision}`,
+    timeoutMs: 15000,
+    url: best.url,
+    headers: best.headers,
+  };
 }
 
 const loadedMcpTools = new Map<string, { at: number; tools: McpToolBinding[] }>();

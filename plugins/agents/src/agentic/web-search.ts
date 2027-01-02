@@ -477,18 +477,48 @@ function htmlSource(name: string, base: string, bing: boolean|'baidu'|'quark'|'s
   } };
 }
 
-const exa:Source = { name: "Exa", kind: "exa", async run(query, numResults) {
-    const key=process.env.NEXUS_EXA_API_KEY?.trim()||process.env.EXA_API_KEY?.trim();
-    const url = "https://mcp.exa.ai/mcp"+(key?'?exaApiKey='+encodeURIComponent(key):'');
-    const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url }, 3, "tools/call",
-      { name: "web_search_exa", arguments: { query, numResults } }, 7000);
-    const text = mcpResultText(response?.result).trim();
-    if (response?.error || response?.result?.isError || /^(?:you.ve hit |error: ).{0,90}rate limit/i.test(text) || !/^URL:\s*https?:\/\//im.test(text)) {
-      throw new Error(response?.error?.message || text || "empty");
+export interface ExaRoute {
+  /** Stable, non-secret cache key for this route. */
+  key: string;
+  /** Local Exa MCP endpoint (may contain exaApiKey) and headers. */
+  url?: string;
+  headers?: Record<string, string>;
+  /** Execute through the federated source device's Exa MCP server. */
+  remote?: (toolName: string, args: Record<string, unknown>) => Promise<string>;
+  timeoutMs?: number;
+}
+
+function exaSource(name: string, route?: ExaRoute): Source {
+  return { name, kind: "exa", async run(query, numResults) {
+    let text = "";
+    if (route?.remote) {
+      const timeout = route.timeoutMs ?? 15000;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const call = route.remote("web_search_exa", { query, numResults });
+        const timed = new Promise<string>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Exa 连接超时")), timeout);
+        });
+        text = (await Promise.race([call, timed])).trim();
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } else {
+      const key=route?.url?'':process.env.NEXUS_EXA_API_KEY?.trim()||process.env.EXA_API_KEY?.trim();
+      const url = route?.url || "https://mcp.exa.ai/mcp"+(key?'?exaApiKey='+encodeURIComponent(key):'');
+      const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url, headers: route?.headers || {} }, 3, "tools/call",
+        { name: "web_search_exa", arguments: { query, numResults } }, route?.timeoutMs ?? (route?.url ? 15000 : 7000));
+      text = mcpResultText(response?.result).trim();
+      if (response?.error || response?.result?.isError) {
+        throw new Error(response?.error?.message || text || "empty");
+      }
+    }
+    if (/^(?:you.ve hit |error: ).{0,90}rate limit/i.test(text) || !/^URL:\s*https?:\/\//im.test(text)) {
+      throw new Error(text || "empty");
     }
     return text;
   } };
-
+}
 export type SearchTrace={source:string;status:'hit'|'weak'|'limited'|'offline'|'skipped';ms:number;retryMs?:number;requested?:number;candidates?:number;accepted?:number};
 export type SearchFeedback={order:string[];weak?:string[];probe?:string;record:(event:SearchTrace)=>void};
 export function createSearch(sources: Source[], now = Date.now) {
@@ -737,9 +767,9 @@ function duckSource(name:string,base:string):Source{
   }};
 }
 
-function sourceFromConfig(cfg:SearchSourceConfig):Source|undefined{
+function sourceFromConfig(cfg:SearchSourceConfig, exaRoute?:ExaRoute):Source|undefined{
   if(!cfg.enabled)return undefined;
-  if(cfg.type==='exa')return {...exa,name:cfg.name};
+  if(cfg.type==='exa')return exaSource(cfg.name, exaRoute);
   if(cfg.type==='searxng')return cfg.url?searxngSource(cfg.url,cfg.name):undefined;
   if(cfg.type==='duckduckgo'){
     const base=cfg.url||defaultSearchSources('').find(s=>s.type==='duckduckgo')?.url||'';
@@ -748,8 +778,8 @@ function sourceFromConfig(cfg:SearchSourceConfig):Source|undefined{
   return htmlByType(cfg);
 }
 
-function sourcesFromConfig(config:SearchSourceConfig[]):Source[]{
-  return config.map(sourceFromConfig).filter((s):s is Source=>!!s);
+function sourcesFromConfig(config:SearchSourceConfig[], exaRoute?:ExaRoute):Source[]{
+  return config.map(cfg=>sourceFromConfig(cfg, exaRoute)).filter((s):s is Source=>!!s);
 }
 
 function readSearchConfig(db:any,userId:string|undefined,shared:boolean|undefined){
@@ -792,11 +822,11 @@ export function resolveSearchConfig(db:any,userId?:string,shared?:boolean):Searc
 }
 
 const configuredSearches=new Map<string,ReturnType<typeof createSearch>>();
-function configuredSearch(config:SearchSourceConfig[]){
-  const key=JSON.stringify(config);
+function configuredSearch(config:SearchSourceConfig[], exaRoute?:ExaRoute){
+  const key=JSON.stringify(config)+'|'+(exaRoute?.key||'');
   let search=configuredSearches.get(key);
   if(!search){
-    search=createSearch(sourcesFromConfig(config));
+    search=createSearch(sourcesFromConfig(config, exaRoute));
     configuredSearches.set(key,search);
     if(configuredSearches.size>32)configuredSearches.delete(configuredSearches.keys().next().value!);
   }
@@ -805,8 +835,11 @@ function configuredSearch(config:SearchSourceConfig[]){
 
 const defaultConfig=defaultSearchSources(process.env.NEXUS_SEARXNG_URL||'');
 const defaultSearch=createSearch(sourcesFromConfig(defaultConfig));
-const webSearchImpl=async (raw:string,requested:number,user:string,alternate=false,goal='',feedback?:SearchFeedback,config?:SearchSourceConfig[])=>{
-  const search=config===undefined||JSON.stringify(config)===JSON.stringify(defaultConfig)?defaultSearch:configuredSearch(config);
+const webSearchImpl=async (raw:string,requested:number,user:string,alternate=false,goal='',feedback?:SearchFeedback,config?:SearchSourceConfig[],exaRoute?:ExaRoute)=>{
+  const baseConfig=config??defaultConfig;
+  const search=!exaRoute&&(config===undefined||JSON.stringify(baseConfig)===JSON.stringify(defaultConfig))
+    ? defaultSearch
+    : configuredSearch(baseConfig, exaRoute);
   return search(raw,requested,user,alternate,goal,feedback);
 };
 webSearchImpl.reset=()=>{defaultSearch.reset();for(const s of configuredSearches.values())s.reset();configuredSearches.clear();};
