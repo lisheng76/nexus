@@ -931,6 +931,8 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
       resourceCounts: agentic.resourceCounts,
       unrestricted: !!agentic.unrestricted,
       mcpServers: Array.isArray((agentic as any).mcpServers) ? (agentic as any).mcpServers : [],
+      mcpRemote: typeof (agentic as any).mcpRemote === "function" ? (agentic as any).mcpRemote : undefined,
+      toolPriority: Array.isArray((agentic as any).toolPriority) ? (agentic as any).toolPriority : undefined,
     };
     const out = await runAgenticLoop({
       live: input.live,

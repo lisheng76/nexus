@@ -262,6 +262,77 @@ test("Federation: relay discovery, remote agents/files, P2P fallback, manual tok
   assert.equal(limitedPaste.status, 413);
   assert.equal((await a.api("PUT", "/api/v1/settings/preferences", { remoteTransferMaxBytes: 1024 * 1024 * 1024 })).status, 200);
 
+  // System MCP servers are shared across devices; admin/user MCP servers stay local/private.
+  const fakeMcp = join(previewDir, "mcp-echo.mjs");
+  await writeFile(fakeMcp, `let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => {
+  buf += d; let i;
+  while ((i = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+    if (!line) continue;
+    let msg; try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.method === "initialize") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "echo" } } }));
+    else if (msg.method === "tools/list") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "echo_tool", description: "Echo", inputSchema: { type: "object", properties: {} } }] } }));
+    else if (msg.method === "tools/call") console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "ECHO_OK" }] } }));
+  }
+});
+`, "utf8");
+  const systemMcp = await a.api("POST", "/api/v1/mcp/servers", { name: "SystemEcho", transport: "stdio", command: process.execPath, args: [fakeMcp], scope: "system" });
+  assert.equal(systemMcp.status, 201, JSON.stringify(systemMcp.data));
+  const systemMcpId = systemMcp.data.server.id;
+  const systemTest = await a.api("POST", `/api/v1/mcp/servers/${systemMcpId}/test`, {});
+  assert.equal(systemTest.status, 200, JSON.stringify(systemTest.data));
+  assert.equal(systemTest.data.ok, true, JSON.stringify(systemTest.data));
+  const adminMcp = await a.api("POST", "/api/v1/mcp/servers", { name: "AdminEcho", transport: "stdio", command: process.execPath, args: [fakeMcp], scope: "admin" });
+  assert.equal(adminMcp.status, 201, JSON.stringify(adminMcp.data));
+  const adminMcpId = adminMcp.data.server.id;
+  const userMcp = await a.api("POST", "/api/v1/mcp/servers", { name: "UserEcho", transport: "stdio", command: process.execPath, args: [fakeMcp], scope: "user" });
+  assert.equal(userMcp.status, 201, JSON.stringify(userMcp.data));
+  const userMcpId = userMcp.data.server.id;
+  const peerList = await fetch(`${baseA}/api/v1/peer/mcp/servers`, { headers: { "x-nexus-device-token": infoA.token, "x-nexus-device-id": infoB.id } });
+  const peerListText = await peerList.text();
+  assert.equal(peerList.status, 200, peerListText);
+  assert.ok((JSON.parse(peerListText).servers || []).some((s) => s.id === systemMcpId), peerListText);
+  assert.equal((await b.api("POST", `/api/v1/federation/devices/${infoA.id}/refresh`, {})).status, 200);
+  const getBServers = async () => (await b.api("GET", "/api/v1/mcp/servers")).data.servers || [];
+  const mirrored = await waitUntil(async () => (await getBServers()).find((s) => s.id === systemMcpId), 10000, "system MCP sync");
+  const bServers = await getBServers();
+  assert.equal(mirrored.remote, true);
+  assert.equal(mirrored.federationDeviceId, infoA.id);
+  assert.equal(mirrored.federationDeviceName, infoA.name);
+  assert.equal(mirrored.canManage, false);
+  assert.equal(mirrored.canUse, true);
+  assert.ok((mirrored.tools || []).some((t) => t.name === "echo_tool"));
+  assert.ok(!bServers.some((s) => s.id === adminMcpId || s.id === userMcpId), "admin/user MCP must not sync");
+  const bUserRes = await b.api("POST", "/api/v1/users", { username: "mcpuser", password: "mcpuser123", displayName: "MCP User" });
+  assert.equal(bUserRes.status, 201, JSON.stringify(bUserRes.data));
+  const bUser = makeClient(baseB);
+  assert.equal((await bUser.api("POST", "/api/v1/auth/login", { username: "mcpuser", password: "mcpuser123" })).status, 200);
+  assert.ok((await bUser.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === systemMcpId && s.canUse && s.remote));
+  const bLocalAdmin = await b.api("POST", "/api/v1/mcp/servers", { name: "LocalAdminEcho", transport: "http", url: "https://example.invalid/mcp", scope: "admin" });
+  assert.equal(bLocalAdmin.status, 201, JSON.stringify(bLocalAdmin.data));
+  const bLocalAdminId = bLocalAdmin.data.server.id;
+  assert.ok((await bUser.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === bLocalAdminId && s.canUse && !s.canManage));
+  assert.equal((await a.api("POST", `/api/v1/federation/devices/${infoB.id}/refresh`, {})).status, 200);
+  assert.ok(!(await a.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === bLocalAdminId), "admin MCP must stay on its own device");
+  const peerCall = await fetch(`${baseA}/api/v1/peer/mcp/call`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-nexus-device-token": infoA.token, "x-nexus-device-id": infoB.id },
+    body: JSON.stringify({ id: systemMcpId, tool: "echo_tool", args: {} }),
+  });
+  const peerCallText = await peerCall.text();
+  assert.equal(peerCall.status, 200, peerCallText);
+  assert.match(JSON.parse(peerCallText).text, /ECHO_OK/);
+  const peerDenied = await fetch(`${baseA}/api/v1/peer/mcp/call`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-nexus-device-token": infoA.token, "x-nexus-device-id": infoB.id },
+    body: JSON.stringify({ id: adminMcpId, tool: "echo_tool", args: {} }),
+  });
+  assert.equal(peerDenied.status, 404);
+  assert.equal((await a.api("DELETE", `/api/v1/mcp/servers/${systemMcpId}`)).status, 204);
+  await waitUntil(async () => !(await getBServers()).some((s) => s.id === systemMcpId), 10000, "system MCP removal sync");
+
   const remoteCreate = await a.api("POST", `/api/v1/federation/devices/${infoB.id}/agents`, {
     name: "Remote Writer", description: "writes a file", kind: "local", scope: "system", enabled: true,
     config: { adapter: "echo" },

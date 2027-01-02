@@ -203,10 +203,37 @@ export function McpTab({ role }: { role: string }) {
   const [editing, setEditing] = useState<any | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ name: "", description: "", transport: "stdio", command: "", args: "", url: "", env: "", headers: "", scope: "user", enabled: true });
+  const [grantServer, setGrantServer] = useState<any | null>(null);
+  const [grantUsers, setGrantUsers] = useState<any[]>([]);
+  const [grantMap, setGrantMap] = useState<Record<string, boolean>>({});
+  const [grantBusy, setGrantBusy] = useState(false);
   const load = useCallback(async () => {
     try { setItems((await api<{ servers: any[] }>("/api/v1/mcp/servers")).servers || []); } catch (e) { setErr(errMessage(e)); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  async function openGrants(s: any) {
+    setErr(""); setMsg("");
+    try {
+      const [u, g] = await Promise.all([
+        api<{ users: any[] }>("/api/v1/users"),
+        api<{ grants: Array<{ userId: string; granted: boolean }> }>(`/api/v1/mcp/servers/${s.id}/grants`),
+      ]);
+      setGrantUsers(u.users || []);
+      setGrantMap(Object.fromEntries((g.grants || []).map((x) => [x.userId, x.granted])));
+      setGrantServer(s);
+    } catch (e) { setErr(errMessage(e)); }
+  }
+  async function toggleGrant(u: any, allowed: boolean) {
+    if (!grantServer) return;
+    setErr(""); setMsg(""); setGrantBusy(true);
+    try {
+      const res = await api<{ grants: Array<{ userId: string; granted: boolean }> }>(`/api/v1/mcp/servers/${grantServer.id}/grants`, {
+        method: "PUT", body: JSON.stringify({ userId: u.id, granted: allowed }),
+      });
+      setGrantMap(Object.fromEntries((res.grants || []).map((x) => [x.userId, x.granted])));
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setGrantBusy(false); }
+  }
   function startEdit(s: any | null) {
     setErr(""); setMsg("");
     if (!s) { setEditing(null); setShowForm(true); setForm({ name: "", description: "", transport: "stdio", command: "", args: "", url: "", env: "", headers: "", scope: role === "superadmin" ? "system" : role === "admin" ? "admin" : "user", enabled: true }); return; }
@@ -244,18 +271,26 @@ export function McpTab({ role }: { role: string }) {
       <section className="card">
         <div className="card-head"><h3>MCP 服务（{items.length}）</h3><button className="primary small-btn" type="button" onClick={() => startEdit(null)}>新建 MCP</button></div>
         <table className="table">
-          <thead><tr><th>名称</th><th>传输</th><th>级别</th><th>工具/状态</th><th></th></tr></thead>
+          <thead><tr><th>名称</th><th>来源</th><th>传输</th><th>级别</th><th>工具/状态</th><th></th></tr></thead>
           <tbody>
             {items.map((s) => (
               <tr key={s.id}>
                 <td><b>{s.name}</b><div className="muted small">{s.description}</div></td>
+                <td>{s.remote ? <span className="tag">{s.federationDeviceName || s.federationDeviceId}</span> : <span className="muted small">本机</span>}</td>
                 <td>{s.transport}</td>
-                <td>{SCOPE_LABEL[s.scope] || s.scope}</td>
+                <td>{SCOPE_LABEL[s.scope] || s.scope}{s.scope === "user" && <div className="muted small">仅本人可见</div>}</td>
                 <td className="muted small">{s.lastStatus === "ok" ? `正常 · ${(s.tools || []).map((t: any) => t.name).join(", ")}` : s.lastStatus === "error" ? `失败：${s.lastError}` : "未测试"}</td>
-                <td>{s.canManage ? <><button className="small-btn" type="button" onClick={() => void test(s)}>测试</button> <button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></> : <span className="muted small">只读</span>}</td>
+                <td>
+                  <div className="actions">
+                    {s.canManageGrants && <button className="small-btn" type="button" onClick={() => void openGrants(s)}>共享</button>}
+                    {s.canManage && <><button className="small-btn" type="button" onClick={() => void test(s)}>测试</button> <button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></>}
+                    {s.remote && <span className="muted small">跨设备共享</span>}
+                    {!s.canManage && !s.canManageGrants && !s.remote && <span className="muted small">只读</span>}
+                  </div>
+                </td>
               </tr>
             ))}
-            {!items.length && <tr><td colSpan={5} className="muted">暂无 MCP 服务</td></tr>}
+            {!items.length && <tr><td colSpan={6} className="muted">暂无 MCP 服务</td></tr>}
           </tbody>
         </table>
       </section>
@@ -274,6 +309,29 @@ export function McpTab({ role }: { role: string }) {
             <div className="form-actions"><button className="primary" type="submit">{editing ? "保存" : "创建"}</button><button type="button" onClick={() => { setShowForm(false); setEditing(null); }}>取消</button></div>
           </form>
         </section>
+      )}
+      {grantServer && (
+        <div className="modal-backdrop" onClick={() => { if (!grantBusy) setGrantServer(null); }}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>共享 MCP · {grantServer.name}</h3>
+            <p className="muted small">
+              {grantServer.scope === "system"
+                ? "系统管理员级 MCP 会共享到已配对的 Nexus 设备；本机用户默认可见可用，取消勾选可禁止该用户使用。"
+                : "管理员级 MCP 仅在其所在电脑对本机用户可见可用，取消勾选可禁止该用户使用。"}
+            </p>
+            <div className="checkbox-list">
+              {grantUsers.map((u) => (
+                <label key={u.id} className="check-row">
+                  <input type="checkbox" checked={grantMap[u.id] !== false} disabled={grantBusy} onChange={(e) => void toggleGrant(u, e.target.checked)} />
+                  <span>{u.displayName || u.username} <span className="muted small">@{u.username}</span></span>
+                  <span className="muted small">{u.role}</span>
+                </label>
+              ))}
+              {!grantUsers.length && <p className="muted small">暂无用户</p>}
+            </div>
+            <div className="modal-actions"><button type="button" onClick={() => setGrantServer(null)} disabled={grantBusy}>关闭</button></div>
+          </div>
+        </div>
       )}
     </div>
   );

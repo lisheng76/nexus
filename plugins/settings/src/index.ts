@@ -1,5 +1,5 @@
 import { Context, Service } from "@deepseek-ai/cordis";
-import { DEFAULT_REMOTE_TRANSFER_BYTES, DEFAULT_SEARCH_RESULTS, MAX_REMOTE_TRANSFER_BYTES, MAX_SEARCH_RESULTS, MIN_REMOTE_TRANSFER_BYTES, defaultSearchSources, type SearchSourceConfig, type SearchSourceType, type SystemSettings, type UserPreferences, type UserPublic } from "@nexus/contracts";
+import { DEFAULT_REMOTE_TRANSFER_BYTES, DEFAULT_SEARCH_RESULTS, DEFAULT_TOOL_PRIORITY, MAX_REMOTE_TRANSFER_BYTES, MAX_SEARCH_RESULTS, MIN_REMOTE_TRANSFER_BYTES, defaultSearchSources, normalizeToolPriority, type SearchSourceConfig, type SearchSourceType, type SystemSettings, type UserPreferences, type UserPublic } from "@nexus/contracts";
 import { HttpError, asBoolean, asString, isRecord, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
 
@@ -59,6 +59,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   promptSuggestionsCount: 1,
   searchResultCount: DEFAULT_SEARCH_RESULTS,
   remoteTransferMaxBytes: DEFAULT_REMOTE_TRANSFER_BYTES,
+  toolPriority: [...DEFAULT_TOOL_PRIORITY],
 };
 
 export class SettingsService extends Service {
@@ -157,6 +158,13 @@ export class SettingsService extends Service {
         } catch { /* ignore */ }
         continue;
       }
+      if (key === "toolPriority") {
+        try {
+          const parsed = normalizeToolPriority(JSON.parse(row.value));
+          if (parsed) out.toolPriority = parsed;
+        } catch { /* ignore */ }
+        continue;
+      }
       const typed = key as keyof UserPreferences;
       if (!(typed in out)) continue;
       try {
@@ -195,6 +203,11 @@ export class SettingsService extends Service {
       if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < MIN_REMOTE_TRANSFER_BYTES || n > MAX_REMOTE_TRANSFER_BYTES) throw new HttpError(400, 'VALIDATION_ERROR', `remoteTransferMaxBytes must be an integer between ${MIN_REMOTE_TRANSFER_BYTES} and ${MAX_REMOTE_TRANSFER_BYTES}`);
       next.remoteTransferMaxBytes = n;
     }
+    if (patch.toolPriority !== undefined) {
+      const priority = normalizeToolPriority(patch.toolPriority);
+      if (!priority) throw new HttpError(400, 'VALIDATION_ERROR', 'toolPriority must contain builtin, skill and mcp exactly once');
+      next.toolPriority = priority;
+    }
     let searchSources: SearchSourceConfig[] | undefined;
     if (patch.searchSources !== undefined) {
       if (patch.searchSources === null) {
@@ -206,7 +219,7 @@ export class SettingsService extends Service {
       }
     }
     const now = nowIso();
-    for (const key of ["theme", "locale", "ttsVoice", "ttsProvider", "promptSuggestionsEnabled", "promptSuggestionsCount", "searchResultCount", "remoteTransferMaxBytes"] as (keyof UserPreferences)[]) {
+    for (const key of ["theme", "locale", "ttsVoice", "ttsProvider", "promptSuggestionsEnabled", "promptSuggestionsCount", "searchResultCount", "remoteTransferMaxBytes", "toolPriority"] as (keyof UserPreferences)[]) {
       if (patch[key] === undefined) continue;
       this.db.run(
         "INSERT INTO user_preferences (user_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",

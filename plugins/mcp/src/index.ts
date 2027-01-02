@@ -3,26 +3,40 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import type { UserPublic } from "@nexus/contracts";
 import { HttpError, asString, decryptSecret, encryptSecret, isRecord, loadMasterKey, newId, nowIso, type HttpServer, type RouteContext } from "@nexus/core";
 import type { SqliteDatabase } from "@nexus/plugin-storage-sqlite";
+import { getMcpPool } from "../../agents/src/agentic/mcp-client";
 
 type Scope = "system" | "admin" | "user";
 interface AuthLike { requireUser(rc: RouteContext): Promise<UserPublic>; }
 interface AuditLike { log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void; }
 
 function normScope(v: unknown): Scope { return v === "system" || v === "admin" ? v : "user"; }
+function isFederated(row: any): boolean { return !!String(row?.federation_device_id || ""); }
 function canManage(user: UserPublic, row: any): boolean {
-  if (user.role === "superadmin") return true;
+  if (isFederated(row)) return false;
   const scope = normScope(row.scope);
+  if (scope === "user") return String(row.owner_user_id || "") === user.id;
+  if (user.role === "superadmin") return true;
   if (scope === "system") return false;
   if (scope === "admin") return user.role === "admin";
-  return String(row.owner_user_id || "") === user.id;
+  return false;
 }
 function canSee(user: UserPublic, row: any, grant: number | null): boolean {
-  if (canManage(user, row)) return true;
+  if (isFederated(row)) {
+    if (normScope(row.scope) !== "system" || Number(row.enabled) === 0) return false;
+    return grant !== 0;
+  }
   const scope = normScope(row.scope);
-  if (scope === "user") return grant === 1;
+  if (scope === "user") return String(row.owner_user_id || "") === user.id;
+  if (canManage(user, row)) return true;
   if (Number(row.enabled) === 0) return false;
   if (grant === 0) return false;
   return true;
+}
+function canManageGrants(user: UserPublic, row: any): boolean {
+  const scope = normScope(row.scope);
+  if (scope === "user") return false;
+  if (user.role === "superadmin") return true;
+  return scope === "admin" && !isFederated(row) && user.role === "admin";
 }
 function parseArgs(v: unknown): string[] {
   if (Array.isArray(v)) return v.map(String);
@@ -157,6 +171,8 @@ export class McpService extends Service {
       resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, user_id TEXT NOT NULL,
       granted INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, PRIMARY KEY (resource_type, resource_id, user_id)
     )`);
+    try { db.run("ALTER TABLE mcp_servers ADD COLUMN federation_device_id TEXT NOT NULL DEFAULT ''"); } catch { /* already present */ }
+    try { db.run("ALTER TABLE mcp_servers ADD COLUMN federation_device_name TEXT NOT NULL DEFAULT ''"); } catch { /* already present */ }
 
     http.get("/api/v1/mcp/servers", async (rc) => {
       const user = await this.requireUser(rc);
@@ -194,6 +210,7 @@ export class McpService extends Service {
         scope, scope === "system" ? null : user.id, body.enabled === false ? 0 : 1, now, now,
       );
       this.auditLog(user, "mcp.create", id, { scope, name, transport });
+      this.notifyPeers();
       rc.sendJson(201, { server: this.rowToServer(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", id), user, null) });
     });
 
@@ -226,6 +243,7 @@ export class McpService extends Service {
         name, description, transport, command, JSON.stringify(args), envEnc, url, headersEnc, scope, enabled ? 1 : 0, nowIso(), row.id,
       );
       this.auditLog(user, "mcp.update", row.id, { scope, name, transport, enabled });
+      this.notifyPeers();
       rc.sendJson(200, { server: this.rowToServer(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", row.id), user, null) });
     });
 
@@ -236,6 +254,7 @@ export class McpService extends Service {
       db.run("DELETE FROM mcp_servers WHERE id = ?", row.id);
       db.run("DELETE FROM resource_grants WHERE resource_type = 'mcp' AND resource_id = ?", row.id);
       this.auditLog(user, "mcp.delete", row.id, { name: row.name, scope: row.scope });
+      this.notifyPeers();
       rc.sendNoContent();
     });
 
@@ -250,6 +269,7 @@ export class McpService extends Service {
         const now = nowIso();
         db.run("UPDATE mcp_servers SET tools_json = ?, last_status = 'ok', last_error = '', last_checked_at = ?, updated_at = ? WHERE id = ?", JSON.stringify(result.tools), now, now, row.id);
         this.auditLog(user, "mcp.test", row.id, { tools: result.tools.length });
+        this.notifyPeers();
         rc.sendJson(200, { ok: true, tools: result.tools, serverInfo: result.serverInfo || null });
       } catch (e) {
         const msg = String((e as Error)?.message || e);
@@ -260,10 +280,21 @@ export class McpService extends Service {
       }
     });
 
+    http.get("/api/v1/mcp/servers/:id/grants", async (rc) => {
+      const user = await this.requireUser(rc);
+      const row = this.requireServer(rc.params.id);
+      if (!canManageGrants(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this MCP server");
+      rc.sendJson(200, { grants: this.listGrants("mcp", row.id) });
+    });
+
     http.put("/api/v1/mcp/servers/:id/grants", async (rc) => {
       const user = await this.requireUser(rc);
       const row = this.requireServer(rc.params.id);
-      if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this MCP server");
+      if (normScope(row.scope) === "user") {
+        if (String(row.owner_user_id || "") !== user.id) throw new HttpError(403, "FORBIDDEN", "Cannot manage this MCP server");
+        throw new HttpError(400, "VALIDATION_ERROR", "用户级 MCP 仅本人可用，不能共享");
+      }
+      if (!canManageGrants(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this MCP server");
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
       const targetUserId = asString(body.userId, "userId", { min: 1, max: 100 });
@@ -280,7 +311,7 @@ export class McpService extends Service {
     http.delete("/api/v1/mcp/servers/:id/grants/:userId", async (rc) => {
       const user = await this.requireUser(rc);
       const row = this.requireServer(rc.params.id);
-      if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this MCP server");
+      if (!canManageGrants(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this MCP server");
       db.run("DELETE FROM resource_grants WHERE resource_type = 'mcp' AND resource_id = ? AND user_id = ?", row.id, rc.params.userId);
       rc.sendJson(200, { ok: true, grants: this.listGrants("mcp", row.id) });
     });
@@ -293,6 +324,82 @@ export class McpService extends Service {
   }
   private auditLog(user: UserPublic, action: string, id: string, detail: Record<string, unknown>) {
     try { this.audit?.log(user, action, "mcp_server", id, detail); } catch { /* ignore */ }
+  }
+  private notifyPeers() {
+    try {
+      const fed = (this.ctx as any).get?.("federation");
+      if (fed && typeof fed.syncDevicesNow === "function") void fed.syncDevicesNow();
+    } catch { /* ignore */ }
+  }
+  listSystemForPeer() {
+    const rows = this.db.all<any>("SELECT * FROM mcp_servers WHERE scope = 'system' AND coalesce(federation_device_id, '') = '' ORDER BY name ASC");
+    return rows.map((r) => ({
+      id: String(r.id), name: String(r.name), description: String(r.description || ""),
+      transport: String(r.transport || "stdio"), tools: parseTools(r.tools_json),
+      enabled: Number(r.enabled) !== 0, lastStatus: String(r.last_status || ""),
+      lastError: String(r.last_error || ""), lastCheckedAt: r.last_checked_at ?? null,
+      createdAt: String(r.created_at), updatedAt: String(r.updated_at),
+    }));
+  }
+  upsertFederatedMcp(deviceId: string, deviceName: string, p: any): void {
+    if (!deviceId || !p || typeof p.id !== "string" || !p.id.trim()) return;
+    const id = p.id.trim();
+    const existing = this.db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", id);
+    if (existing && String(existing.federation_device_id || "") !== deviceId) return;
+    const name = asString(p.name, "name", { min: 1, max: 120 });
+    const description = typeof p.description === "string" ? p.description.slice(0, 1000) : "";
+    const transport = p.transport === "http" ? "http" : "stdio";
+    const tools = Array.isArray(p.tools) ? p.tools : [];
+    const enabled = p.enabled === undefined ? true : !!p.enabled;
+    const now = nowIso();
+    const createdAt = typeof p.createdAt === "string" && p.createdAt ? p.createdAt : now;
+    const updatedAt = typeof p.updatedAt === "string" && p.updatedAt ? p.updatedAt : now;
+    const lastStatus = typeof p.lastStatus === "string" ? p.lastStatus.slice(0, 40) : "";
+    const lastError = typeof p.lastError === "string" ? p.lastError.slice(0, 1000) : "";
+    const lastCheckedAt = typeof p.lastCheckedAt === "string" && p.lastCheckedAt ? p.lastCheckedAt : null;
+    const devName = String(deviceName || deviceId);
+    if (existing) {
+      this.db.run(
+        `UPDATE mcp_servers SET name = ?, description = ?, transport = ?, command = '', args_json = '[]',
+          env_encrypted = '', url = '', headers_encrypted = '', scope = 'system', owner_user_id = NULL,
+          enabled = ?, tools_json = ?, last_status = ?, last_error = ?, last_checked_at = ?,
+          federation_device_id = ?, federation_device_name = ?, updated_at = ? WHERE id = ?`,
+        name, description, transport, enabled ? 1 : 0, JSON.stringify(tools), lastStatus, lastError,
+        lastCheckedAt, deviceId, devName, updatedAt, id,
+      );
+    } else {
+      this.db.run(
+        `INSERT INTO mcp_servers (id, name, description, transport, command, args_json, env_encrypted, url, headers_encrypted,
+          scope, owner_user_id, enabled, tools_json, last_status, last_error, last_checked_at,
+          federation_device_id, federation_device_name, created_at, updated_at)
+         VALUES (?, ?, ?, ?, '', '[]', '', '', '', 'system', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id, name, description, transport, enabled ? 1 : 0, JSON.stringify(tools), lastStatus, lastError,
+        lastCheckedAt, deviceId, devName, createdAt, updatedAt,
+      );
+    }
+  }
+  removeFederatedMcp(deviceId: string, keepIds?: string[]): void {
+    const rows = this.db.all<any>("SELECT id FROM mcp_servers WHERE federation_device_id = ?", deviceId);
+    const keep = keepIds ? new Set(keepIds) : null;
+    for (const row of rows) {
+      const id = String(row.id);
+      if (keep && keep.has(id)) continue;
+      this.db.run("DELETE FROM mcp_servers WHERE id = ? AND federation_device_id = ?", id, deviceId);
+      this.db.run("DELETE FROM resource_grants WHERE resource_type = 'mcp' AND resource_id = ?", id);
+    }
+  }
+  async callSystemForPeer(id: string, toolName: string, args: Record<string, unknown>): Promise<{ text: string }> {
+    const row = this.db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", id);
+    if (!row || normScope(row.scope) !== "system" || isFederated(row) || Number(row.enabled) === 0) {
+      throw new HttpError(404, "MCP_NOT_FOUND", "MCP server not found");
+    }
+    const spec = {
+      principal: "peer", resource: String(row.id), revision: String(row.updated_at), name: String(row.name),
+      transport: String(row.transport || "stdio"), command: String(row.command || ""), args: parseArgs(row.args_json),
+      env: this.decryptRecord(row.env_encrypted), url: String(row.url || ""), headers: this.decryptRecord(row.headers_encrypted),
+    };
+    const text = await getMcpPool().callTool(spec, toolName, args, 120000);
+    return { text };
   }
   private requireUser(rc: RouteContext): Promise<UserPublic> { return (this.ctx as any).auth.requireUser(rc); }
   private requireServer(id: string): any {
@@ -318,7 +425,8 @@ export class McpService extends Service {
       scope: normScope(r.scope), ownerUserId: r.owner_user_id ?? null, enabled: Number(r.enabled) !== 0,
       tools: parseTools(r.tools_json), lastStatus: String(r.last_status || ""), lastError: String(r.last_error || ""),
       lastCheckedAt: r.last_checked_at ?? null, createdAt: String(r.created_at), updatedAt: String(r.updated_at),
-      canManage: canManage(user, r), canUse: canSee(user, r, grant),
+      federationDeviceId: String(r.federation_device_id || ""), federationDeviceName: String(r.federation_device_name || ""),
+      remote: isFederated(r), canManage: canManage(user, r), canManageGrants: canManageGrants(user, r), canUse: canSee(user, r, grant),
     };
   }
   private grantMap(type: string, userId: string): Map<string, number> {

@@ -252,6 +252,19 @@ process.stdin.on("data", (d) => {
   const userMcp = await user.api("GET", "/api/v1/mcp/servers");
   assert.equal(userMcp.status, 200);
   assert.ok(userMcp.data.servers.some((s) => s.name === "FakeMCP" && s.canUse));
+  // Admin-level MCP is shared with local users by default and can be hidden per user.
+  assert.equal((await manager.api("PUT", `/api/v1/mcp/servers/${mcpId}/grants`, { userId: usrId, granted: false })).status, 200);
+  assert.ok(!(await user.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === mcpId));
+  assert.equal((await manager.api("PUT", `/api/v1/mcp/servers/${mcpId}/grants`, { userId: usrId, granted: true })).status, 200);
+  assert.ok((await user.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === mcpId && s.canUse));
+  // User-level MCP is private to its owner and cannot be shared.
+  const privateMcp = await user.api("POST", "/api/v1/mcp/servers", { name: "PrivateMCP", transport: "http", url: "https://example.invalid/mcp", scope: "user" });
+  assert.equal(privateMcp.status, 201, JSON.stringify(privateMcp.data));
+  const privateId = privateMcp.data.server.id;
+  assert.ok((await user.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === privateId && s.canUse && s.canManage));
+  assert.ok(!(await manager.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === privateId));
+  assert.ok(!(await admin.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === privateId));
+  assert.equal((await user.api("PUT", `/api/v1/mcp/servers/${privateId}/grants`, { userId: mgrId, granted: true })).status, 400);
   // Ordinary users can invoke authorized stdio MCP tools without host command permission
   const mcpSql = new DatabaseSync(join(dataDir, "nexus.db"));
   try {
@@ -263,6 +276,22 @@ process.stdin.on("data", (d) => {
     const result = await execMcpTool(bindings.find((b) => b.toolName === "echo_tool"), {}, { db: mcpDb, workspace: fsDir, userId: usrId, userRole: "user", originalRequest: "test" });
     assert.equal(result.isError, false, result.text);
     assert.match(result.text, /ECHO_OK/);
+    mcpSql.prepare(`INSERT INTO mcp_servers (id,name,description,transport,command,args_json,env_encrypted,url,headers_encrypted,
+      scope,owner_user_id,enabled,tools_json,last_status,last_error,last_checked_at,federation_device_id,federation_device_name,created_at,updated_at)
+      VALUES (?,?,?,?,'','[]','','','','system',NULL,1,'[]','ok','',NULL,?,?,?,?)`).run("remote-mcp-1", "RemoteMCP", "", "stdio", "dev_remote", "Remote Device", "2027-01-01T00:00:00.000Z", "v1");
+    const remoteBinding = {
+      def: { name: "mcp_remote_echo_tool", description: "", inputSchema: { type: "object", properties: {} } },
+      server: { principal: usrId, resource: "remote-mcp-1", revision: "v1", name: "RemoteMCP", transport: "stdio", remote: true, federationDeviceId: "dev_remote" },
+      toolName: "echo_tool",
+    };
+    let remoteCall = null;
+    const remoteResult = await execMcpTool(remoteBinding, { q: 1 }, {
+      db: mcpDb, workspace: fsDir, userId: usrId, userRole: "user", originalRequest: "test",
+      mcpRemote: async (deviceId, serverId, toolName, args) => { remoteCall = { deviceId, serverId, toolName, args }; return "REMOTE_OK"; },
+    });
+    assert.equal(remoteResult.isError, false, remoteResult.text);
+    assert.equal(remoteResult.text, "REMOTE_OK");
+    assert.deepEqual(remoteCall, { deviceId: "dev_remote", serverId: "remote-mcp-1", toolName: "echo_tool", args: { q: 1 } });
   } finally {
     mcpSql.close();
     (await import('../plugins/agents/src/agentic/mcp-client.ts')).getMcpPool().disposeAll();

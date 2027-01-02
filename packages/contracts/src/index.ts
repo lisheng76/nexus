@@ -113,7 +113,22 @@ export interface UserPreferences {
   promptSuggestionsCount: number;
   searchResultCount: number;
   remoteTransferMaxBytes: number;
+  toolPriority: ToolPriorityCategory[];
   searchSources?: SearchSourceConfig[];
+}
+export type ToolPriorityCategory = "builtin" | "skill" | "mcp";
+export const DEFAULT_TOOL_PRIORITY: ToolPriorityCategory[] = ["builtin", "skill", "mcp"];
+export function normalizeToolPriority(value: unknown): ToolPriorityCategory[] | null {
+  if (!Array.isArray(value) || value.length !== 3) return null;
+  const valid: ToolPriorityCategory[] = ["builtin", "skill", "mcp"];
+  const seen = new Set<string>();
+  const out: ToolPriorityCategory[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !valid.includes(item as ToolPriorityCategory) || seen.has(item)) return null;
+    seen.add(item);
+    out.push(item as ToolPriorityCategory);
+  }
+  return out;
 }
 
 export interface PluginManifest {

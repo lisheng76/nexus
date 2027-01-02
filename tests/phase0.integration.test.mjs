@@ -165,6 +165,11 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   assert.equal(prefsDefault.data.preferences.promptSuggestionsCount, 1);
   assert.equal(prefsDefault.data.preferences.searchResultCount, 20);
   assert.equal(prefsDefault.data.preferences.remoteTransferMaxBytes, 1024 * 1024 * 1024);
+  assert.deepEqual(prefsDefault.data.preferences.toolPriority, ["builtin", "skill", "mcp"]);
+  for(const toolPriority of [["builtin","skill"],["builtin","builtin","mcp"],["builtin","skill","other"],"builtin",null]){
+    assert.equal((await api('PUT','/api/v1/settings/preferences',{toolPriority})).status,400);
+  }
+  assert.equal((await api('PUT','/api/v1/settings/preferences',{toolPriority:["mcp","builtin","skill"]})).status,200);
   for(const searchResultCount of [0,51,2.5,"20",null]){
     assert.equal((await api('PUT','/api/v1/settings/preferences',{searchResultCount})).status,400);
   }
@@ -176,6 +181,7 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   const personal=(await api('GET','/api/v1/settings')).data.preferences;
   assert.equal(personal.searchResultCount,37);
   assert.equal(personal.remoteTransferMaxBytes,512*1024*1024);
+  assert.deepEqual(personal.toolPriority,["mcp","builtin","skill"]);
   assert.equal(personal.searchSources,undefined);
   const prefs = await api("PUT", "/api/v1/settings/preferences", { theme: "dark", ttsVoice: "zh-CN-YunxiNeural", promptSuggestionsEnabled: false, promptSuggestionsCount: 3 });
   assert.equal(prefs.status, 200);

@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { Context, Service } from "@deepseek-ai/cordis";
-import type { AgentDefinition, UserPublic } from "@nexus/contracts";
+import { DEFAULT_TOOL_PRIORITY, normalizeToolPriority, type AgentDefinition, type ToolPriorityCategory, type UserPublic } from "@nexus/contracts";
 import {
   HttpError,
   asBoolean,
@@ -947,10 +947,11 @@ export class AgentsService extends Service {
     delete cfg._agentic;
     delete cfg._mcpServers;
     // Inject visible skills / memories / MCP catalog for the acting user into the prompt.
+    const toolPriority = this.getToolPriority(shared ? undefined : input.userId);
     const query=input.triggerText || input.prompt;
     const follow=!shared&&adapterFor(effective)==='openai'&&!input.images?.length?followUp(query,input.history||[]):undefined;
     const lookup=follow?.kind==='edit'?query+' '+follow.base:follow?.query||query;
-    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? lookup : undefined,agent.id);
+    const runtimeCtx = this.buildRuntimeContext(shared ? undefined : input.userId, adapterFor(effective) === 'openai' ? lookup : undefined,agent.id,toolPriority);
     if(!shared&&input.userId)await this.reviews?.ready().catch(()=>{});
     const hints=!shared&&input.userId?this.reviews?.hints(input.userId,agent.id,lookup):'';
     if(!shared&&input.userId&&input.reviewMessageId)this.reviews?.recordUse(input.userId,agent.id,input.reviewMessageId,!!hints);
@@ -1000,6 +1001,12 @@ export class AgentsService extends Service {
           canRunCommands,
           unrestricted: userRole==='superadmin' && cfg.unrestricted === true,
           mcpServers: runtimeCtx.mcp,
+          mcpRemote: async (deviceId: string, serverId: string, toolName: string, args: Record<string, unknown>) => {
+            const fed = (this.ctx as any).get?.("federation") as { callRemoteMcpTool?: (deviceId: string, serverId: string, toolName: string, args: Record<string, unknown>) => Promise<string> } | undefined;
+            if (!fed?.callRemoteMcpTool) throw new Error("设备互联服务不可用");
+            return await fed.callRemoteMcpTool(deviceId, serverId, toolName, args);
+          },
+          toolPriority,
           resourceCounts: runtimeCtx.counts,
         };
       }
@@ -1035,7 +1042,19 @@ export class AgentsService extends Service {
     return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
   }
 
-  private buildRuntimeContext(userId?: string, query?: string, agentId=''): { text: string; mcp: any[];counts?:{memories:number;skills:number} } {
+  private getToolPriority(userId?: string): ToolPriorityCategory[] {
+    if (!userId) return [...DEFAULT_TOOL_PRIORITY];
+    try {
+      const row = this.db.get<any>("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'toolPriority'", userId);
+      if (row) {
+        const parsed = normalizeToolPriority(JSON.parse(row.value));
+        if (parsed) return parsed;
+      }
+    } catch { /* use default */ }
+    return [...DEFAULT_TOOL_PRIORITY];
+  }
+
+  private buildRuntimeContext(userId?: string, query?: string, agentId='', toolPriority?: ToolPriorityCategory[]): { text: string; mcp: any[];counts?:{memories:number;skills:number} } {
     if (!userId) return { text: "", mcp: [] };
     const db = this.db;
     let user: any = null;
@@ -1102,7 +1121,7 @@ export class AgentsService extends Service {
     const mcp: any[] = [];
     try {
       const servers = db.all<any>(`SELECT m.* FROM mcp_servers m LEFT JOIN resource_grants a ON a.resource_type='mcp'
-        AND a.resource_id=m.id AND a.user_id=? WHERE m.enabled=1 AND ((m.scope='user' AND (m.owner_user_id=? OR a.granted=1))
+        AND a.resource_id=m.id AND a.user_id=? WHERE m.enabled=1 AND ((m.scope='user' AND m.owner_user_id=?)
         OR (m.scope IN ('admin','system') AND coalesce(a.granted,1)=1)) ORDER BY m.scope ASC,m.updated_at DESC LIMIT 10`,userId,userId);
       if (servers.length) {
         const lines = servers.map((r) => {
@@ -1110,12 +1129,23 @@ export class AgentsService extends Service {
           try { tools = JSON.parse(r.tools_json || "[]"); } catch { tools = []; }
           const names = (Array.isArray(tools) ? tools : []).map((t) => t?.name).filter(Boolean).slice(0, 20).join(", ");
           const note=r.scope==='user'&&r.owner_user_id===userId?this.reviews?.mcpNote(userId,agentId,r.id,r.updated_at):'';
-          return `- ${r.name} (${r.transport}${names ? `: ${names}` : ""})${note?' '+note:''}`;
+          const source=String(r.federation_device_id||'')?` · 来自 ${r.federation_device_name || r.federation_device_id}`:'';
+          return `- ${r.name} (${r.transport}${names ? `: ${names}` : ""})${source}${note?' '+note:''}`;
         });
         parts.push(`[可用 MCP 服务]\n${lines.join("\n")}`);
         let masterKey: Buffer | null = null;
         for (const r of servers.slice(0, 10)) {
+          let tools: any[] = [];
+          try { tools = JSON.parse(r.tools_json || "[]"); } catch { tools = []; }
           const item: any = { principal:userId, resource:r.id, revision:r.updated_at, name: r.name, transport: r.transport, command: r.command, url: r.url };
+          if (String(r.federation_device_id || "")) {
+            item.remote = true;
+            item.federationDeviceId = String(r.federation_device_id);
+            item.federationDeviceName = String(r.federation_device_name || "");
+            item.tools = Array.isArray(tools) ? tools : [];
+            mcp.push(item);
+            continue;
+          }
           try { item.args = JSON.parse(r.args_json || "[]"); } catch { item.args = []; }
           try {
             if (r.env_encrypted) { masterKey = masterKey || loadMasterKey(db.dataDir); item.env = JSON.parse(decryptSecret(r.env_encrypted, masterKey)); }
@@ -1125,7 +1155,16 @@ export class AgentsService extends Service {
         }
       }
     } catch { /* ignore */ }
-    return { text: parts.join("\n\n"), mcp,counts };
+    const orderedParts = [...parts];
+    if (toolPriority && toolPriority.indexOf("mcp") < toolPriority.indexOf("skill")) {
+      const mcpIndex = orderedParts.findIndex((p) => p.startsWith("[可用 MCP 服务]"));
+      const skillIndex = orderedParts.findIndex((p) => p.startsWith("[可用技能]"));
+      if (mcpIndex >= 0 && skillIndex >= 0 && mcpIndex > skillIndex) {
+        const [mcpPart] = orderedParts.splice(mcpIndex, 1);
+        orderedParts.splice(skillIndex, 0, mcpPart);
+      }
+    }
+    return { text: orderedParts.join("\n\n"), mcp,counts };
   }
 
   /** Resolve the effective Nexus LLM provider/model currently configured for an agent (respecting user overrides and remote proxy targets). */

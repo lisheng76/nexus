@@ -79,6 +79,12 @@ interface ProvidersLike {
   upsertFederatedProvider(deviceId: string, p: any): void;
   removeFederatedProviders(deviceId: string, keepIds?: string[]): void;
 }
+interface McpLike {
+  listSystemForPeer(): any[];
+  upsertFederatedMcp(deviceId: string, deviceName: string, server: any): void;
+  removeFederatedMcp(deviceId: string, keepIds?: string[]): void;
+  callSystemForPeer(id: string, toolName: string, args: Record<string, unknown>): Promise<{ text: string }>;
+}
 
 type LocalDeviceRow = {
   device_id: string;
@@ -238,6 +244,9 @@ export class FederationService extends Service {
   }
   private get providers(): ProvidersLike {
     return (this.ctx as any).providers as ProvidersLike;
+  }
+  private get mcp(): McpLike | null {
+    try { return ((this.ctx as any).get?.("mcp") || null) as McpLike | null; } catch { return null; }
   }
 
   private ensureLocalDevice(): LocalDeviceRow {
@@ -683,6 +692,19 @@ export class FederationService extends Service {
     });
     wrap("GET", "/api/v1/peer/global-providers", (rc) => {
       rc.sendJson(200, { providers: this.providers.listGlobalProviderSecrets() });
+    });
+    wrap("GET", "/api/v1/peer/mcp/servers", (rc) => {
+      const mcp = this.mcp;
+      rc.sendJson(200, { servers: mcp ? mcp.listSystemForPeer() : [] });
+    });
+    wrap("POST", "/api/v1/peer/mcp/call", async (rc, _fromId, body) => {
+      const mcp = this.mcp;
+      if (!mcp) throw new HttpError(503, "MCP_UNAVAILABLE", "MCP service unavailable");
+      const id = String(body?.id || "").trim();
+      const tool = String(body?.tool || "").trim();
+      const args = isRecord(body?.args) ? body.args : {};
+      if (!id || !tool) throw new HttpError(400, "VALIDATION_ERROR", "id and tool are required");
+      rc.sendJson(200, await mcp.callSystemForPeer(id, tool, args));
     });
     wrap("POST", "/api/v1/peer/agents/:id/run", async (rc, fromId, body) => {
       rc.res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
@@ -1201,6 +1223,16 @@ export class FederationService extends Service {
     if (m && method === "DELETE") { this.peerDeleteAgent(decodeURIComponent(m[1])); return { ok: true }; }
     if (method === "GET" && p === "/api/v1/peer/providers") return this.peerProviders();
     if (method === "GET" && p === "/api/v1/peer/global-providers") return { providers: this.providers.listGlobalProviderSecrets() };
+    if (method === "GET" && p === "/api/v1/peer/mcp/servers") return { servers: this.mcp ? this.mcp.listSystemForPeer() : [] };
+    if (method === "POST" && p === "/api/v1/peer/mcp/call") {
+      const mcp = this.mcp;
+      if (!mcp) throw new HttpError(503, "MCP_UNAVAILABLE", "MCP service unavailable");
+      const id = String(body?.id || "").trim();
+      const tool = String(body?.tool || "").trim();
+      const args = isRecord(body?.args) ? body.args : {};
+      if (!id || !tool) throw new HttpError(400, "VALIDATION_ERROR", "id and tool are required");
+      return await mcp.callSystemForPeer(id, tool, args);
+    }
     if (method === "GET" && p === "/api/v1/peer/fs/roots") return { roots: this.files.hostListRootsForPeer() };
     if (method === "GET" && p === "/api/v1/peer/fs/list") return await this.files.hostListForPeer(String(url.searchParams.get("path") || ""));
     if (method === "GET" && p === "/api/v1/peer/fs/read") return await this.files.hostReadTextForPeer(String(url.searchParams.get("path") || ""));
@@ -1684,6 +1716,7 @@ export class FederationService extends Service {
   }
   private removeDeviceProxies(deviceId: string): void {
     try { this.providers.removeFederatedProviders(deviceId); } catch { /* ignore */ }
+    try { this.mcp?.removeFederatedMcp(deviceId); } catch { /* ignore */ }
     const rows = this.db.all<any>("SELECT * FROM agents WHERE config_json LIKE '%\"federationDeviceId\"%'");
     for (const r of rows) {
       let cfg: any = {};
@@ -1737,6 +1770,7 @@ export class FederationService extends Service {
         else this.db.run("DELETE FROM agents WHERE id = ?", id);
       }
       try { await this.syncDeviceProviders(device); } catch { /* older peer or transient failure */ }
+      try { await this.syncDeviceMcp(device); } catch { /* older peer or transient failure */ }
       this.db.run("UPDATE devices SET online = 1, last_seen = ?, updated_at = ? WHERE id = ?", now, now, device.id);
     } catch {
       // leave proxies as-is; offline marking is handled by relay presence
@@ -1755,6 +1789,35 @@ export class FederationService extends Service {
       keep.push(p.id.trim());
     }
     this.providers.removeFederatedProviders(device.id, keep);
+  }
+
+  private async syncDeviceMcp(device: DeviceRow): Promise<void> {
+    const mcp = this.mcp;
+    if (!mcp) return;
+    const res = await this.callPeer(device, "GET", "/api/v1/peer/mcp/servers");
+    const list: any[] = Array.isArray(res?.servers) ? res.servers : [];
+    const keep: string[] = [];
+    for (const s of list) {
+      if (!s || typeof s.id !== "string" || !s.id.trim()) continue;
+      mcp.upsertFederatedMcp(device.id, device.name || device.id, s);
+      keep.push(s.id.trim());
+    }
+    mcp.removeFederatedMcp(device.id, keep);
+  }
+
+  async syncDevicesNow(): Promise<void> {
+    const rows = this.db.all<DeviceRow>("SELECT * FROM devices WHERE online != 0");
+    await Promise.allSettled(rows.map(async (dev) => {
+      if (!this.canUseRelay(dev) && !dev.address) return;
+      await this.syncDeviceAgents(dev);
+    }));
+  }
+
+  async callRemoteMcpTool(deviceId: string, serverId: string, toolName: string, args: Record<string, unknown>): Promise<string> {
+    const res = await this.callPeer(deviceId, "POST", "/api/v1/peer/mcp/call", { id: serverId, tool: toolName, args });
+    const text = typeof res?.text === "string" ? res.text : "";
+    if (!text.trim()) throw new Error("MCP 未返回内容");
+    return text;
   }
 
   // ---------- Remote management helpers (used by routes/RPC) ----------

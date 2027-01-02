@@ -976,9 +976,16 @@ test('private memory stays private for admin, grant types and MCP caches are ind
   const bind=async principal=>(await loadMcpToolBindings([{principal,resource:'same',name:'svc',transport:'http',revision:'v'}]))[0];
   const a=await bind('a'),b=await bind('b');await bind('b');assert.equal(discoveries,2);
   assert.ok((await execMcpTool(a,{},ctx)).isError);
+  assert.ok(!(await execMcpTool(a,{}, {...ctx,userId:'a'})).isError);
   db.run("INSERT INTO resource_grants VALUES('mcp','same','b',1)");
-  assert.ok(!(await execMcpTool(b,{},ctx)).isError);
-  db.run('DELETE FROM resource_grants');assert.ok((await execMcpTool(b,{},ctx)).isError);assert.equal(executions,1);
+  assert.ok((await execMcpTool(b,{},ctx)).isError);
+  assert.equal(executions,1);
+  db.run("UPDATE mcp_servers SET scope='admin', owner_user_id=NULL WHERE id='same'");
+  const c=await bind('c');
+  assert.ok(!(await execMcpTool(c,{}, {...ctx,userId:'c'})).isError);
+  db.run("INSERT OR REPLACE INTO resource_grants VALUES('mcp','same','c',0)");
+  assert.ok((await execMcpTool(c,{}, {...ctx,userId:'c'})).isError);
+  assert.equal(executions,2);
 });
 
 test('user Markdown merges sessions, remembers recovery, preserves notes, retires and forgets',async t=>{
@@ -1046,4 +1053,21 @@ test('explicit command permission enables run_command for a normal user without 
   const {run:runNormal}=await fixture(t,({tools})=>{normalTools=tools;return message('done');});
   await runNormal({prompt:'测试命令执行权限',ctx:{workspace,userRole:'user'}});
   assert.ok(!normalTools?.some(t=>t.function.name==='run_command'));
+});
+
+test('tool priority preference changes prompt order and tool schema ordering',async t=>{
+  const pool=getMcpPool();
+  t.mock.method(pool,'listTools',async()=>[{name:'ext_tool',description:'External',inputSchema:{type:'object',properties:{}}}]);
+  const bodies=[];
+  const {workspace,run}=await fixture(t,(body)=>{bodies.push(body);return message('完成');});
+  const mcpServers=[{principal:'u',resource:'s1',revision:'v1',name:'svc',transport:'http',url:'https://example.invalid/mcp'}];
+  await run({prompt:'请分析这段材料',ctx:{workspace,toolPriority:['mcp','builtin','skill'],mcpServers}});
+  const custom=bodies[0];
+  assert.ok(custom.tools[0].function.name.startsWith('mcp_svc_'),custom.tools.slice(0,3).map(t=>t.function.name).join(','));
+  assert.match(custom.messages[0].content,/工具调用优先级（从高到低）：MCP 服务 > 内置工具 > 技能/);
+  bodies.length=0;
+  await run({prompt:'请分析这段材料',ctx:{workspace,mcpServers}});
+  const defaults=bodies[0];
+  assert.ok(!defaults.tools[0].function.name.startsWith('mcp_svc_'));
+  assert.match(defaults.messages[0].content,/工具调用优先级（从高到低）：内置工具 > 技能 > MCP 服务/);
 });

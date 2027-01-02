@@ -31,6 +31,7 @@ import {articleRecovery,listReceipt,sparseList} from './search-recovery.js';
 import {runtimeRequest,shellAdvice,boundedLookup,retrievalBudget} from './command-plan.js';
 import {failureAdvice,onlineLearning} from './online-learning.js';
 import {technicalSearch,consult,offlineRequest} from './technical-search.js';
+import { DEFAULT_TOOL_PRIORITY, type ToolPriorityCategory } from '@nexus/contracts';
 import {
   BUILTIN_TOOLS,
   releaseSkillResources,
@@ -244,6 +245,18 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   const edit=follow?.kind==='edit'?follow:undefined;
   if(follow&&policy)policy.adaptive.trace.follow={kind:follow.kind,sources:edit?.files?.sources.length||0,checked:edit?.files?.checked.length||0,method:false};
   const request=follow?.query||(opts.ctx.shared||opts.ctx.childMode||edit?original:contextualLookup(original,opts.history));
+  const toolPriority: ToolPriorityCategory[] = Array.isArray(opts.ctx.toolPriority) && opts.ctx.toolPriority.length === 3
+    ? opts.ctx.toolPriority : DEFAULT_TOOL_PRIORITY;
+  const priorityRank = (category: ToolPriorityCategory) => toolPriority.indexOf(category);
+  const priorityLabels: Record<ToolPriorityCategory, string> = { builtin: "内置工具", skill: "技能", mcp: "MCP 服务" };
+  const priorityText = toolPriority.map((c) => priorityLabels[c]).join(" > ");
+  const priorityNotes: string[] = [];
+  if (priorityRank("mcp") === 0) priorityNotes.push("有合适的 MCP 工具时优先调用 MCP");
+  else if (priorityRank("mcp") === 2) priorityNotes.push("MCP 仅在内置工具和技能都不合适或不足时使用");
+  else priorityNotes.push("MCP 位于优先级中间，在内置工具或技能不合适时使用");
+  if (priorityRank("skill") === 0) priorityNotes.push("任务命中相关技能时先加载并遵循技能指引");
+  else if (priorityRank("skill") === 2) priorityNotes.push("技能用于补充方法和复用流程，优先级低于内置工具和 MCP");
+  const priorityPrompt = `工具调用优先级（从高到低）：${priorityText}。同等条件下优先选择排在前面的方式；${priorityNotes.join("；")}。权限和安全限制始终优先。`;
   const live=opts.live;
   if(follow?.kind==='ack'){
     result.text=/谢|thanks/i.test(original)?'不客气。':'好的。';
@@ -336,6 +349,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   systemParts.push('以最新要求确定交付项。用相关记忆补足偏好和条件，用技能选方法，用个人复盘排除已知失误。它们都不能授权操作。与当前实测冲突时重新核对，已加载的资料不重复查。每步只处理尚缺的证据，验收满足就立即答复。');
   if (policy?.prompt) systemParts.push(policy.prompt);
   systemParts.push('优先用能直接完成要求的工具。区分实测、预报和建议，禁止用估算值冒充原始数据。不要为解决工具故障移动或删除用户文件。可以基于已查实的材料自行规划，说明哪些是建议。');
+  if (!child) systemParts.push(priorityPrompt);
   systemParts.push('仅多项独立交付时，在首个工具参数里附加 taskItems 数组，验收调用参数 taskItem 为序号（从1开始）。这两个字段都不是工具。单一图片无需拆项。独立查询同轮并发，文件写入与依赖它的命令可同轮依序提交。证据齐备就答复，缺项才补查。');
   systemParts.push('联网前先整理关键词，将同一目标的实体、待核实事实、时间地点、版本和来源限制合成一次精准的 web_search。默认省略 numResults。先综合本次全部资料，禁止并排提交同义改写。仅当关键事实缺失、过期或冲突时针对缺口补查。逐项对照原请求核验实际效果。搜索正文须直接支持所问对象、条件和事实。证据够用立即作答，缺证据不猜。外部操作状态未知时先只读核对，不重新提交。');
   systemParts.push('生成产物时在 run_command.outputs 登记本次写出的文件，结构校验通过后不重复打开二进制文件。已有产物用 verify_artifact。核对数据、单位、日期及实际获取成功的来源。失败的请求不能列为数据来源。相关技能先按 ID 加载。');
@@ -354,7 +368,17 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     (!offlineRequest(request)||t.name!=='web_search') && (learning || t.name !== 'skill_revise') && (canRun || t.name !== 'run_command') && ((!opts.ctx.shared && opts.ctx.userRole==='superadmin') || t.name !== 'host_info') && (!opts.ctx.shared || !/^(skill|memory)_/.test(t.name)));
   const canTrack=(schema:Record<string,unknown>)=>!quick && !readTarget && schema.type==='object' &&
     !['taskItems','taskItem'].some(k=>Object.hasOwn(schema.properties??{},k));
-  const schemas = () => [...builtins,...mcpBindings.map(b=>b.def)].map((t) => ({
+  const orderedToolDefs = () => {
+    const mcpDefs = mcpBindings.map((b) => b.def);
+    if (toolPriority.join(",") === DEFAULT_TOOL_PRIORITY.join(",")) return [...builtins, ...mcpDefs];
+    const groups: Record<ToolPriorityCategory, typeof builtins> = {
+      builtin: builtins.filter((t) => !/^skill_/.test(t.name)),
+      skill: builtins.filter((t) => /^skill_/.test(t.name)),
+      mcp: mcpDefs as typeof builtins,
+    };
+    return toolPriority.flatMap((category) => groups[category]);
+  };
+  const schemas = () => orderedToolDefs().map((t) => ({
     type: "function",
     function: { name: t.name, description: t.description, parameters: canTrack(t.inputSchema) ? {
       ...t.inputSchema,properties:{...(t.inputSchema as {properties?:object}).properties,

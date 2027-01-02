@@ -67,7 +67,16 @@ type SystemSettings = {
   telemetryEnabled: boolean;
   searchSources: SearchSourceConfig[];
 };
-type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchResultCount?: number; remoteTransferMaxBytes?: number; searchSources?: SearchSourceConfig[] };
+type ToolPriorityCategory = "builtin" | "skill" | "mcp";
+const DEFAULT_TOOL_PRIORITY: ToolPriorityCategory[] = ["builtin", "skill", "mcp"];
+const TOOL_PRIORITY_LABEL: Record<ToolPriorityCategory, string> = { builtin: "内置工具", skill: "技能", mcp: "MCP 服务" };
+function normalizeToolPriorityState(value: unknown): ToolPriorityCategory[] {
+  if (Array.isArray(value) && value.length === 3 && new Set(value).size === 3 && value.every((v) => v === "builtin" || v === "skill" || v === "mcp")) {
+    return value as ToolPriorityCategory[];
+  }
+  return [...DEFAULT_TOOL_PRIORITY];
+}
+type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchResultCount?: number; remoteTransferMaxBytes?: number; toolPriority?: ToolPriorityCategory[]; searchSources?: SearchSourceConfig[] };
 const DEFAULT_REMOTE_TRANSFER_BYTES = 1024 * 1024 * 1024;
 function splitRemoteLimit(bytes: number): { value: string; unit: "GB" | "MB" } {
   if (bytes >= 1024 * 1024 * 1024 && bytes % (1024 * 1024 * 1024) === 0) return { value: String(bytes / (1024 * 1024 * 1024)), unit: "GB" };
@@ -175,11 +184,15 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
   const [remoteUnit, setRemoteUnit] = useState<"GB" | "MB">(() => splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES).unit);
   const [remoteMsg, setRemoteMsg] = useState("");
   const [remoteErr, setRemoteErr] = useState("");
+  const [toolPriority, setToolPriority] = useState<ToolPriorityCategory[]>(() => normalizeToolPriorityState(preferences.toolPriority));
+  const [priorityMsg, setPriorityMsg] = useState("");
+  const [priorityErr, setPriorityErr] = useState("");
   useEffect(() => setResultCount(String(preferences.searchResultCount ?? 20)), [preferences.searchResultCount]);
   useEffect(() => {
     const split = splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES);
     setRemoteLimit(split.value); setRemoteUnit(split.unit);
   }, [preferences.remoteTransferMaxBytes]);
+  useEffect(() => { setToolPriority(normalizeToolPriorityState(preferences.toolPriority)); }, [preferences.toolPriority]);
   const [sourcesMsg, setSourcesMsg] = useState("");
   const [sourcesErr, setSourcesErr] = useState("");
   const [tokens, setTokens] = useState<ApiToken[]>([]);
@@ -224,6 +237,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
       delete body.searchSources;
       delete body.searchResultCount;
       delete body.remoteTransferMaxBytes;
+      delete body.toolPriority;
       const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify(body) });
       onPreferences(res.preferences);
       setMsg("偏好设置已保存");
@@ -276,6 +290,29 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
       setRemoteLimit(split.value); setRemoteUnit(split.unit);
       setRemoteMsg("远程传输设置已保存（仅对当前账号生效）");
     } catch (e) { setRemoteErr(errMessage(e)); }
+  }
+
+  function moveToolPriority(index: number, delta: number) {
+    const target = index + delta;
+    if (target < 0 || target >= toolPriority.length) return;
+    const next = [...toolPriority];
+    [next[index], next[target]] = [next[target], next[index]];
+    setToolPriority(next); setPriorityMsg(""); setPriorityErr("");
+  }
+
+  async function saveToolPriority(order = toolPriority) {
+    setPriorityMsg(""); setPriorityErr("");
+    try {
+      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ toolPriority: order }) });
+      onPreferences(res.preferences);
+      setToolPriority(normalizeToolPriorityState(res.preferences.toolPriority));
+      setPriorityMsg("工具调用优先级已保存（仅对当前账号生效）");
+    } catch (e) { setPriorityErr(errMessage(e)); }
+  }
+
+  function resetToolPriority() {
+    setToolPriority([...DEFAULT_TOOL_PRIORITY]);
+    void saveToolPriority([...DEFAULT_TOOL_PRIORITY]);
   }
 
   async function createToken(e: React.FormEvent) {
@@ -331,6 +368,27 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
           </label>
           <div className="form-actions"><button className="primary" type="submit">保存偏好</button></div>
         </form>
+      </section>
+      <section className="card">
+        <h3>工具调用优先级</h3>
+        <p className="muted small">从高到低排列。默认：内置工具 → 技能 → MCP 服务。</p>
+        <div className="stack" style={{ gap: 6 }}>
+          {toolPriority.map((category, index) => (
+            <div key={category} className="inline-form" style={{ justifyContent: "space-between", marginBottom: 0 }}>
+              <span>{index + 1}. {TOOL_PRIORITY_LABEL[category]}</span>
+              <span className="actions">
+                <button type="button" className="small-btn" disabled={index === 0} onClick={() => moveToolPriority(index, -1)}>上移</button>
+                <button type="button" className="small-btn" disabled={index === toolPriority.length - 1} onClick={() => moveToolPriority(index, 1)}>下移</button>
+              </span>
+            </div>
+          ))}
+        </div>
+        {priorityMsg && <div className="banner ok">{priorityMsg}</div>}
+        {priorityErr && <div className="banner error">{priorityErr}</div>}
+        <div className="form-actions">
+          <button className="primary" type="button" onClick={() => void saveToolPriority()}>保存优先级</button>
+          <button className="small-btn" type="button" onClick={resetToolPriority}>恢复默认</button>
+        </div>
       </section>
       <section className="card">
         <h3>网络搜索</h3>
@@ -842,7 +900,7 @@ export default function App() {
   const [setup, setSetup] = useState<SetupInfo>({ needsSetup: false, registrationEnabled: false, registrationRequiresApproval: false });
   const [user, setUser] = useState<User | null>(null);
   const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false, searchSources: [] });
-  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1, remoteTransferMaxBytes: DEFAULT_REMOTE_TRANSFER_BYTES });
+  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1, remoteTransferMaxBytes: DEFAULT_REMOTE_TRANSFER_BYTES, toolPriority: [...DEFAULT_TOOL_PRIORITY] });
   const [view, setView] = useState("chat");
   const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
   const [runningActivity, setRunningActivity] = useState({ chat: false, group: false });

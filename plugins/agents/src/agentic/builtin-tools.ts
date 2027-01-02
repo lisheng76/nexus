@@ -8,7 +8,7 @@ import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { getMcpPool } from "./mcp-client.js";
 import { webSearch,resolveSearchConfig,searchCount } from "./web-search.js";
-import { MAX_SEARCH_RESULTS } from '@nexus/contracts';
+import { MAX_SEARCH_RESULTS, type ToolPriorityCategory } from '@nexus/contracts';
 import type { skillLearning } from './skill-learning.js';
 import { findSkill } from './skill-catalog.js';
 import { formatOf,inspectArtifact } from './artifacts.js';
@@ -45,6 +45,8 @@ export interface AgenticContext {
   originalRequest?: string;
   learning?: ReturnType<typeof skillLearning>;
   mcpServers?: any[];
+  mcpRemote?: (deviceId: string, serverId: string, toolName: string, args: Record<string, unknown>) => Promise<string>;
+  toolPriority?: ToolPriorityCategory[];
   resourceCounts?:{memories:number;skills:number};
 }
 
@@ -590,12 +592,14 @@ function sanitizeName(s: string): string {
 export async function loadMcpToolBindings(servers: any[]): Promise<McpToolBinding[]> {
   const pool = getMcpPool();
   const groups = await Promise.all((servers || []).slice(0, 10).map(async server => {
-    const key = createHash('sha256').update(JSON.stringify([server.principal,server.resource,server.revision,server.name, server.transport, server.url, server.command, server.args, server.env, server.headers])).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify([server.principal,server.resource,server.revision,server.name, server.transport, server.url, server.command, server.args, server.env, server.headers,server.remote,server.federationDeviceId,server.tools])).digest('hex');
     const cached = loadedMcpTools.get(key);
     if (cached && Date.now() - cached.at < MCP_TOOLS_CACHE_MS) return cached.tools;
     try {
-      const spec = { principal:server.principal,resource:server.resource,revision:server.revision,name: server.name, transport: server.transport, command: server.command, args: server.args || [], env: server.env || {}, url: server.url, headers: server.headers || {} };
-      const tools = await pool.listTools(spec);
+      const spec = { principal:server.principal,resource:server.resource,revision:server.revision,name: server.name, transport: server.transport, command: server.command, args: server.args || [], env: server.env || {}, url: server.url, headers: server.headers || {}, remote: !!server.remote, federationDeviceId: server.federationDeviceId || '' };
+      const tools = server.remote
+        ? (Array.isArray(server.tools) ? server.tools : [])
+        : await pool.listTools(spec);
       const bindings: McpToolBinding[] = [];
       for (const t of tools.slice(0, 30)) {
         if (!t?.name) continue;
@@ -623,8 +627,17 @@ export async function execMcpTool(binding: McpToolBinding, args: Record<string, 
     if (!ctx.db || !ctx.userId || ctx.userId!==s.principal || ctx.shared) return err('MCP 身份不可用');
     const row=ctx.db.get<any>(`SELECT m.*,g.granted FROM mcp_servers m LEFT JOIN resource_grants g ON
       g.resource_type='mcp' AND g.resource_id=m.id AND g.user_id=? WHERE m.id=? AND m.enabled=1 AND m.updated_at=?`,ctx.userId,s.resource,s.revision);
-    if (!row || (row.scope==='user' ? row.owner_user_id!==ctx.userId && row.granted!==1 : row.granted===0)) return err('MCP 已变更或授权已撤销');
-    const text = await getMcpPool().callTool(binding.server, binding.toolName, args, 120000);
+    if (!row) return err('MCP 已变更或授权已撤销');
+    const scope=row.scope==='system'||row.scope==='admin'?row.scope:'user';
+    if (scope==='user' ? row.owner_user_id!==ctx.userId : row.granted===0) return err('MCP 已变更或授权已撤销');
+    let text:string;
+    if (String(row.federation_device_id || '')) {
+      if (scope !== 'system') return err('MCP 已变更或授权已撤销');
+      if (!ctx.mcpRemote) return err('MCP 调用失败：设备互联服务不可用');
+      text=await ctx.mcpRemote(String(row.federation_device_id), String(row.id), binding.toolName, args);
+    } else {
+      text=await getMcpPool().callTool(binding.server, binding.toolName, args, 120000);
+    }
     if (!text.trim()) return {...ok('MCP 未返回内容，无法确认实际效果，请核对状态，勿重复提交'),partial:true};
     return {...ok(text),partial:text.endsWith('[结构化输出已截断]')};
   } catch (e) {
