@@ -256,7 +256,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   else priorityNotes.push("MCP 位于优先级中间，在内置工具或技能不合适时使用");
   if (priorityRank("skill") === 0) priorityNotes.push("任务命中相关技能时先加载并遵循技能指引");
   else if (priorityRank("skill") === 2) priorityNotes.push("技能用于补充方法和复用流程，优先级低于内置工具和 MCP");
-  const priorityPrompt = `工具调用优先级（从高到低）：${priorityText}。同等条件下优先选择排在前面的方式；${priorityNotes.join("；")}。权限和安全限制始终优先。`;
+  const priorityPrompt = `工具调用优先级（从高到低）：${priorityText}。同等条件下优先选择排在前面的方式；${priorityNotes.join("；")}。用户本轮明确指定，或相关记忆中有明确说明时，不受此顺序约束，按用户指定或记忆说明执行。权限和安全限制始终优先。`;
   const live=opts.live;
   if(follow?.kind==='ack'){
     result.text=/谢|thanks/i.test(original)?'不客气。':'好的。';

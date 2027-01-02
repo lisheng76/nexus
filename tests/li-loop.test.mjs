@@ -1065,6 +1065,7 @@ test('tool priority preference changes prompt order and tool schema ordering',as
   const custom=bodies[0];
   assert.ok(custom.tools[0].function.name.startsWith('mcp_svc_'),custom.tools.slice(0,3).map(t=>t.function.name).join(','));
   assert.match(custom.messages[0].content,/工具调用优先级（从高到低）：MCP 服务 > 内置工具 > 技能/);
+  assert.match(custom.messages[0].content,/用户本轮明确指定，或相关记忆中有明确说明时，不受此顺序约束/);
   bodies.length=0;
   await run({prompt:'请分析这段材料',ctx:{workspace,mcpServers}});
   const defaults=bodies[0];
