@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSearch, parseResults, parseBaidu, parseCards, parseSearxng, webSearch, resolveSearchConfig } from '../plugins/agents/src/agentic/web-search.ts';
+import { createSearch, parseResults, parseBaidu, parseCards, parseSearxng, parseSo360, parseBingMcp, webSearch, resolveSearchConfig } from '../plugins/agents/src/agentic/web-search.ts';
 import { getMcpPool } from '../plugins/agents/src/agentic/mcp-client.ts';
 import { BUILTIN_TOOLS } from '../plugins/agents/src/agentic/builtin-tools.ts';
 import { quickLookup,placeLookup,rankResults,contextualLookup } from '../plugins/agents/src/agentic/lookup.ts';
@@ -343,6 +343,49 @@ test('fresh lookups require dated facts and reject unrelated or stale pages even
     assert.equal(rankResults(request,page.replace(title,'无关标题'),now),'');
   }
   assert.equal(quickLookup('帮我从接口抓取上证指数实时数据'),false);
+});
+
+test('360 mobile, Baidu embedded data and Bing MCP results parse into citable rows',async t=>{
+  const so360='<div class="res-list"><a class=alink href="https://m.so.com/jump?u=http%3A%2F%2Fexample.org%2Fa&m=1&from=m.so.com" data-md=\'{"b":"title"}\'><h3 class="res-title"> <em>辽宁温泉</em>排名TOP10 </h3></a><a class=alink href="https://m.so.com/jump?u=http%3A%2F%2Fexample.org%2Fa&m=1&from=m.so.com"><div class="res-con"><div class="summary sumext-line-3">沈阳本地宝提供辽宁温泉排名信息与门票攻略。</div></div></a></div>';
+  const soOut=parseSo360(so360,5);
+  assert.match(soOut,/Title: 辽宁温泉排名TOP10/);assert.match(soOut,/URL: http:\/\/example\.org\/a/);
+  const baidu='<!--s-data:{"referenceList":[{"url":"https://example.org/baidu","text":"辽宁温泉攻略","abstract":"辽宁温泉推荐与避坑指南，含地址、门票和营业时间信息。"}],"style":"a\\\\-b"}-->';
+  const baiduOut=parseBaidu(baidu,5);
+  assert.match(baiduOut,/Title: 辽宁温泉攻略/);assert.match(baiduOut,/example\.org\/baidu/);
+  const bingMcp=JSON.stringify({query:'辽宁温泉',results:[{title:'辽宁温泉攻略',url:'https://example.org/bing',snippet:'辽宁温泉推荐与门票信息。'},{title:'Bad',url:'javascript:alert(1)',snippet:'忽略'}]});
+  const bingOut=parseBingMcp(bingMcp,5);
+  assert.match(bingOut,/Title: 辽宁温泉攻略/);assert.match(bingOut,/example\.org\/bing/);assert.doesNotMatch(bingOut,/javascript/);
+});
+
+test('built-in Bing uses the local Bing MCP server and ignores remote Bing MCP mirrors',async t=>{
+  const { resolveBingRoute } = await import('../plugins/agents/src/agentic/builtin-tools.ts');
+  assert.equal(resolveBingRoute({userId:'u',mcpServers:[{name:'bing-search',resource:'b1',revision:'r1',remote:true,federationDeviceId:'dev1'}]}),undefined);
+  const route=resolveBingRoute({userId:'u',mcpServers:[{name:'bing-search',resource:'b1',revision:'r1',transport:'stdio',command:'cmd.exe',args:['/d','/s','/c','bing'],env:{}}]});
+  assert.equal(route.spec.command,'cmd.exe');assert.deepEqual(route.spec.args,['/d','/s','/c','bing']);
+  webSearch.reset();t.after(()=>webSearch.reset());
+  let called=null;
+  t.mock.method(getMcpPool(),'callTool',async(spec,tool,args)=>{called={spec,tool,args};return JSON.stringify({query:args.query,results:[{title:'辽宁温泉推荐',url:'https://example.org/mcp',snippet:'辽宁温泉推荐与门票攻略信息。'}]});});
+  const config=[{id:'bing',type:'bing',name:'必应',url:'https://cn.bing.com/search?q=',enabled:true}];
+  const db={get(_sql,_user,key){if(key==='searchSources')return {value:JSON.stringify(config)};if(key==='searchResultCount')return {value:'5'};return undefined;}};
+  const tool=BUILTIN_TOOLS.find(x=>x.name==='web_search');
+  const r=await tool.exec({db,userId:'u',mcpServers:[{name:'bing-search',resource:'b1',revision:'r1',transport:'stdio',command:'cmd.exe',args:['/d','/s','/c','bing'],env:{}}]},{query:'辽宁温泉推荐'});
+  assert.equal(r.isError,false,r.text);
+  assert.match(r.text,/搜索来源：必应/);assert.match(r.text,/example\.org\/mcp/);
+  assert.equal(called.tool,'bing_search');assert.deepEqual(called.args,{query:'辽宁温泉推荐',count:5});
+});
+
+test('blocked HTML sources fall back to local Bing MCP when direct access is challenged',async t=>{
+  webSearch.reset();t.after(()=>webSearch.reset());
+  let mcpCalls=0;
+  t.mock.method(getMcpPool(),'callTool',async(spec,tool,args)=>{mcpCalls++;assert.equal(tool,'bing_search');return JSON.stringify({results:[{title:'北京今天天气',url:'https://example.org/fallback',snippet:'北京今天天气晴，气温适宜。'}]});});
+  t.mock.method(globalThis,'fetch',async()=>new Response('',{status:302,headers:{location:'http://qcaptcha.so.com/?x=1'}}));
+  const config=[{id:'360',type:'360',name:'360 搜索',url:'https://www.so.com/s?q=',enabled:true}];
+  const db={get(_s,_u,k){if(k==='searchSources')return {value:JSON.stringify(config)};if(k==='searchResultCount')return {value:'5'};return undefined;}};
+  const tool=BUILTIN_TOOLS.find(x=>x.name==='web_search');
+  const r=await tool.exec({db,userId:'u',mcpServers:[{name:'bing-search',resource:'b1',revision:'r1',transport:'stdio',command:'cmd.exe',args:['/c','bing'],env:{}}]},{query:'北京今天天气'});
+  assert.equal(r.isError,false,r.text);
+  assert.match(r.text,/搜索来源：360 搜索/);assert.match(r.text,/example\.org\/fallback/);
+  assert.equal(mcpCalls,1);
 });
 
 test('parse real destinations, deduplicate and reject non-web links', () => {

@@ -1,4 +1,4 @@
-import { getMcpPool, mcpResultText, rawHttpGet } from "./mcp-client.js";
+import { getMcpPool, mcpResultText, rawHttpGet, type McpServerSpec } from "./mcp-client.js";
 import { DEFAULT_SEARCH_RESULTS, MAX_SEARCH_RESULTS, defaultSearchSources, type SearchSourceConfig, type SearchSourceType } from "@nexus/contracts";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -134,25 +134,113 @@ export function parseResults(html: string, count: number, bing: boolean) {
 
 // Only use structured citations with their own destination and excerpt. Never
 // evaluate page scripts or attribute generated summaries to the cited sites.
+function extractJsonObject(source:string,start:number){
+  let depth=0,inString=false,escaped=false;
+  for(let i=start;i<source.length;i++){
+    const ch=source[i];
+    if(inString){
+      if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')inString=false;
+      continue;
+    }
+    if(ch==='"'){inString=true;continue;}
+    if(ch==='{')depth++;
+    else if(ch==='}'&&--depth===0)return source.slice(start,i+1);
+  }
+  return '';
+}
+
 export function parseBaidu(html:string,count:number){
   const found=new Map<string,string>();
-  for(const m of html.matchAll(/<script\b[^>]*\btype=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi)){
-    if(!m[1].includes('"abstract"')||m[1].length>800000)continue;
-    const stack:unknown[]=[];
-    try{stack.push(JSON.parse(m[1]));}catch{continue;}
+  const collect=(root:unknown)=>{
+    const stack:unknown[]=[root];
     while(stack.length){
       const value=stack.pop();if(!value||typeof value!=='object')continue;
-      const {title,url,abstract}=value as Record<string,unknown>;
-      if(typeof title==='string'&&typeof url==='string'&&typeof abstract==='string'){
+      const {title,text,url,abstract}=value as Record<string,unknown>;
+      const headingText=typeof title==='string'?title:typeof text==='string'?text:'';
+      if(headingText&&typeof url==='string'&&typeof abstract==='string'){
         if(url.length>1500||/[\s<>]/.test(url))continue;
         let link:URL;try{link=new URL(decode(url));}catch{continue;}
         if(!/^https?:$/.test(link.protocol)||link.username||link.password||/^(?:nourl\.ubs|map|m|www)\.baidu\.com$/.test(link.hostname))continue;
-        const heading=plain(title).slice(0,180),body=plain(abstract).slice(0,550);
+        const heading=plain(headingText).slice(0,180),body=plain(abstract).slice(0,550);
         const entry=`Title: ${heading}\nURL: ${link.href}\n${body}`;
-        if(heading && hasFacts(entry))found.set(link.href,entry);
-        if(found.size>=count)return [...found.values()].join('\n\n');
+        if(heading&&hasFacts(entry)&&!found.has(link.href))found.set(link.href,entry);
+        if(found.size>=count)return;
       }else for(const child of Object.values(value).reverse())if(child&&typeof child==='object')stack.push(child);
     }
+  };
+  const parseJson=(raw:string)=>{
+    try{return JSON.parse(raw);}catch{
+      try{return JSON.parse(raw.replace(/\\(?!["\\/bfnrtu])/g,''));}catch{return undefined;}
+    }
+  };
+  for(const m of html.matchAll(/<script\b[^>]*\btype=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi)){
+    if(!m[1].includes('"abstract"')||m[1].length>1500000)continue;
+    const parsed=parseJson(m[1]);if(parsed!==undefined)collect(parsed);
+    if(found.size>=count)break;
+  }
+  if(found.size<count){
+    for(const m of html.matchAll(/<!--s-data:/g)){
+      const start=html.indexOf('{',m.index||0);
+      if(start<0||start>(m.index||0)+80)continue;
+      const raw=extractJsonObject(html,start);
+      if(!raw)continue;
+      const parsed=parseJson(raw);if(parsed!==undefined)collect(parsed);
+      if(found.size>=count)break;
+    }
+  }
+  if(found.size<count){
+    for(const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)){
+      const script=m[1];
+      if(!script.includes('"abstract"')||script.length>2000000)continue;
+      const start=script.indexOf('{');
+      if(start<0)continue;
+      const raw=extractJsonObject(script,start);
+      if(!raw)continue;
+      const parsed=parseJson(raw);if(parsed!==undefined)collect(parsed);
+      if(found.size>=count)break;
+    }
+  }
+  return [...found.values()].join('\n\n');
+}
+
+export function parseSo360(html:string,count:number){
+  const found=new Map<string,string>();
+  const re=/<a\b([^>]*\bhref=["']([^"']+)["'][^>]*)>\s*<h3\s+class=["']res-title["'][^>]*>([\s\S]*?)<\/h3>/gi;
+  for(const m of html.matchAll(re)){
+    const rawHref=decode(m[2]),title=plain(m[3]).slice(0,180);
+    if(!title)continue;
+    let link:URL;
+    try{
+      const u=new URL(rawHref,'https://m.so.com');
+      if(/(^|\.)so\.com$/i.test(u.hostname)&&u.pathname.startsWith('/jump')){
+        const target=u.searchParams.get('u');if(!target)continue;
+        link=new URL(target);
+      }else link=u;
+    }catch{continue}
+    if(!/^https?:$/.test(link.protocol)||link.username||link.password||/(^|\.)(so\.com|360\.cn|360tres\.com)$/i.test(link.hostname))continue;
+    const tail=html.slice((m.index||0)+m[0].length,(m.index||0)+m[0].length+2500);
+    const summary=tail.match(/<div\b[^>]*class=["'][^"']*\bsummary\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1]||'';
+    const row=`Title: ${title}\nURL: ${link.href}\n${plain(summary).slice(0,550)}`;
+    if(hasFacts(row)&&!found.has(link.href))found.set(link.href,row);
+    if(found.size>=count)break;
+  }
+  return [...found.values()].join('\n\n');
+}
+
+export function parseBingMcp(raw:string,count:number){
+  let data:any;try{data=JSON.parse(raw);}catch{return '';}
+  const rows=Array.isArray(data?.results)?data.results:[];
+  const found=new Map<string,string>();
+  for(const r of rows){
+    if(!r||typeof r.title!=='string'||typeof r.url!=='string')continue;
+    const url=decode(r.url);
+    if(!url||url.length>1500||/[\s<>]/.test(url))continue;
+    let link:URL;try{link=new URL(url);}catch{continue;}
+    if(!/^https?:$/.test(link.protocol)||link.username||link.password)continue;
+    const title=plain(r.title).slice(0,180),snippet=plain(typeof r.snippet==='string'?r.snippet:'').slice(0,550);
+    const row=`Title: ${title}\nURL: ${link.href}\n${snippet}`;
+    if(title&&hasFacts(row)&&!found.has(link.href))found.set(link.href,row);
+    if(found.size>=count)break;
   }
   return [...found.values()].join('\n\n');
 }
@@ -449,14 +537,30 @@ export function parseSights(html:string,count:number){
   return rows.join('\n\n');
 }
 
-function htmlSource(name: string, base: string, bing: boolean|'baidu'|'quark'|'sogou'|'sights'): Source {
+const WEB_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+  'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+};
+const MOBILE_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+function htmlSource(name: string, base: string, kind: boolean|'baidu'|'quark'|'sogou'|'sights'|'so360'): Source {
   return { name, async run(query, count,signal) {
-    const deadline=AbortSignal.timeout(3000);
-    const res = await fetch(base + encodeURIComponent(query), { redirect:'manual',signal:signal?AbortSignal.any([signal,deadline]):deadline,
-      ...(bing==='baidu'?{redirect:'manual',headers:{Accept:'text/html','Accept-Language':'zh-CN,zh;q=0.9','User-Agent':'Nexus/1.10 (web search)'}}:{}) });
+    if(kind==='sights'&&!/温泉|景区|门票|景点|公园|乐园|博物馆|滑雪|旅游|好玩|一日游|度假区|风景|山|湖|岛|寺|古镇/.test(query))return '';
+    const deadline=AbortSignal.timeout(6000);
+    const headers:Record<string,string>={};
+    if(kind==='baidu')Object.assign(headers,WEB_HEADERS,{'User-Agent':IPHONE_UA,Referer:'https://www.baidu.com/'});
+    else if(kind===true)Object.assign(headers,WEB_HEADERS,{Referer:'https://cn.bing.com/'});
+    else if(kind==='so360')Object.assign(headers,WEB_HEADERS,{'User-Agent':MOBILE_UA,Referer:'https://m.so.com/'});
+    else if(kind==='sogou')Object.assign(headers,WEB_HEADERS,{'User-Agent':MOBILE_UA,Referer:'https://m.sogou.com/'});
+    else if(kind==='quark')Object.assign(headers,WEB_HEADERS,{'User-Agent':MOBILE_UA,Referer:'https://quark.sm.cn/'});
+    const init:RequestInit={redirect:'manual',signal:signal?AbortSignal.any([signal,deadline]):deadline};
+    if(Object.keys(headers).length)init.headers=headers;
+    const res = await fetch(base + encodeURIComponent(query), init);
     if (!res.ok) {
       await res.body?.cancel();
-      if(res.status>=300 && res.status<400 && (bing==='baidu'||/captcha|verify|punish/i.test(res.headers.get('location')||'')))throw new Throttled(CAPTCHA_COOLDOWN);
+      const location=res.headers.get('location')||'';
+      if(res.status>=300 && res.status<400 && (kind==='baidu'||kind==='so360'||/captcha|verify|punish|wappass/i.test(location)))throw new Throttled(CAPTCHA_COOLDOWN);
       if (res.status === 429) {
         throw new Throttled(res.headers.get('retry-after')||undefined);
       }
@@ -469,11 +573,25 @@ function htmlSource(name: string, base: string, bing: boolean|'baidu'|'quark'|'s
       html+=decoder.decode(value,{stream:true});
     }
     html+=decoder.decode();
-    if (/<title>[^<]*(?:captcha|验证码|安全验证|访问异常)/i.test(html)||html.slice(0,2000).includes('_____tmd_____/punish')) throw new Throttled(CAPTCHA_COOLDOWN);
-    if(bing==='quark'||bing==='sogou')return parseCards(html,count,bing);
-    if(bing==='baidu')return parseBaidu(html,count);
-    if(bing==='sights')return parseSights(html,count);
-    return parseResults(html, count, bing);
+    if (/<title>[^<]*(?:captcha|验证码|安全验证|访问异常)/i.test(html)||html.slice(0,2000).includes('_____tmd_____/punish')||html.includes('qcaptcha.so.com')||html.includes('sessionStorage.x5referer')) throw new Throttled(CAPTCHA_COOLDOWN);
+    if(kind==='quark'||kind==='sogou')return parseCards(html,count,kind);
+    if(kind==='baidu')return parseBaidu(html,count);
+    if(kind==='so360')return parseSo360(html,count)||parseResults(html,count,false);
+    if(kind==='sights')return parseSights(html,count);
+    return parseResults(html, count, kind);
+  } };
+}
+
+export interface BingRoute {
+  key: string;
+  spec: McpServerSpec;
+  timeoutMs?: number;
+}
+
+function bingMcpSource(name: string, route: BingRoute): Source {
+  return { name, async run(query, count) {
+    const raw = await getMcpPool().callTool(route.spec, 'bing_search', { query, count: Math.min(50, Math.max(1, count)) }, route.timeoutMs ?? 30000);
+    return parseBingMcp(raw, count);
   } };
 }
 
@@ -570,7 +688,7 @@ export function createSearch(sources: Source[], now = Date.now) {
       const record = (status: SearchTrace['status'], retryMs?: number, accepted = 0) =>
         feedback?.record({ source: source.name, status, ms: now() - start, requested: count, ...(candidates === undefined ? {} : { candidates, accepted }), ...(retryMs ? { retryMs } : {}) });
       try {
-        const raw = await source.run(source.kind === 'qunar' ? sightQuery : query, count, undefined, goal);
+        const raw = await source.run(source.kind === 'qunar' ? (sightQuery || query) : query, count, undefined, goal);
         candidates = (raw.match(/^Title: /gm) || []).length;
         const text = candidates ? restrictResults(directory?.subject || query, raw, !!coverage) : raw;
         if (!text.trim()) { record('weak'); failures.push(`${source.name} 未返回有效结果`); continue; }
@@ -655,12 +773,21 @@ export function createSearch(sources: Source[], now = Date.now) {
   return search;
 }
 
-function htmlByType(cfg:SearchSourceConfig):Source|undefined{
+function htmlByType(cfg:SearchSourceConfig, bingRoute?:BingRoute):Source|undefined{
   const defaults=Object.fromEntries(defaultSearchSources('').map(s=>[s.type,s.url]));
-  const base=cfg.url||defaults[cfg.type]||'';
+  let base=cfg.url||defaults[cfg.type]||'';
+  if(cfg.type==='360'&&/^https?:\/\/www\.so\.com\/s\?q=$/i.test(base))base='https://m.so.com/s?q=';
+  if(cfg.type==='baidu'&&/^https?:\/\/m\.baidu\.com\/s\?word=$/i.test(base))base='https://www.baidu.com/s?wd=';
   const wrap=(s:Source):Source=>({...s,name:cfg.name,kind:cfg.type});
-  if(cfg.type==='bing')return wrap(htmlSource(cfg.name,base,true));
-  if(cfg.type==='360')return wrap(htmlSource(cfg.name,base,false));
+  if(cfg.type==='bing'){
+    const html=wrap(htmlSource(cfg.name,base,true));
+    if(!bingRoute)return html;
+    return { ...wrap(bingMcpSource(cfg.name,bingRoute)), async run(query,count,signal,goal){
+      try{const text=await bingMcpSource(cfg.name,bingRoute!).run(query,count,signal,goal);if(text)return text;}catch{/* fall back to HTML Bing */}
+      return html.run(query,count,signal,goal);
+    }};
+  }
+  if(cfg.type==='360')return wrap(htmlSource(cfg.name,base,'so360'));
   if(cfg.type==='sogou')return wrap(htmlSource(cfg.name,base,'sogou'));
   if(cfg.type==='quark')return wrap(htmlSource(cfg.name,base,'quark'));
   if(cfg.type==='baidu')return wrap(htmlSource(cfg.name,base,'baidu'));
@@ -679,19 +806,46 @@ function duckSource(name:string,base:string):Source{
   }};
 }
 
-function sourceFromConfig(cfg:SearchSourceConfig, exaRoute?:ExaRoute):Source|undefined{
+async function reliableFallback(query:string,count:number,signal:AbortSignal|undefined,bingRoute:BingRoute|undefined,searxngUrl:string){
+  if(bingRoute){
+    try{
+      const raw=await getMcpPool().callTool(bingRoute.spec,'bing_search',{query,count:Math.min(50,Math.max(1,count))},bingRoute.timeoutMs??30000);
+      const text=parseBingMcp(raw,count);
+      if(text)return text;
+    }catch{/* try SearXNG next */}
+  }
+  if(searxngUrl){
+    try{const text=await searxngSource(searxngUrl,'SearXNG').run(query,count,signal,'');if(text)return text;}catch{/* try Bing HTML next */}
+  }
+  try{return await htmlSource('必应','https://cn.bing.com/search?q=',true).run(query,count,signal,'');}catch{return '';}
+}
+
+function withReliableFallback(source:Source,bingRoute:BingRoute|undefined,searxngUrl:string):Source{
+  return { ...source, async run(query,count,signal,goal){
+    let failure:unknown;
+    try{const text=await source.run(query,count,signal,goal);if(text&&text.trim())return text;}catch(error){failure=error;}
+    const rescued=await reliableFallback(query,count,signal,bingRoute,searxngUrl);
+    if(rescued&&rescued.trim())return rescued;
+    if(failure)throw failure;
+    return '';
+  }};
+}
+
+function sourceFromConfig(cfg:SearchSourceConfig, exaRoute?:ExaRoute, bingRoute?:BingRoute, searxngUrl=''):Source|undefined{
   if(!cfg.enabled)return undefined;
   if(cfg.type==='exa')return exaSource(cfg.name, exaRoute);
   if(cfg.type==='searxng')return cfg.url?searxngSource(cfg.url,cfg.name):undefined;
   if(cfg.type==='duckduckgo'){
     const base=cfg.url||defaultSearchSources('').find(s=>s.type==='duckduckgo')?.url||'';
-    return duckSource(cfg.name,base);
+    return withReliableFallback(duckSource(cfg.name,base),bingRoute,searxngUrl);
   }
-  return htmlByType(cfg);
+  const source=htmlByType(cfg,bingRoute);
+  return source?withReliableFallback(source,bingRoute,searxngUrl):undefined;
 }
 
-function sourcesFromConfig(config:SearchSourceConfig[], exaRoute?:ExaRoute):Source[]{
-  return config.map(cfg=>sourceFromConfig(cfg, exaRoute)).filter((s):s is Source=>!!s);
+function sourcesFromConfig(config:SearchSourceConfig[], exaRoute?:ExaRoute, bingRoute?:BingRoute):Source[]{
+  const searxngUrl=config.find(c=>c.type==='searxng'&&c.url)?.url||process.env.NEXUS_SEARXNG_URL?.trim()||'';
+  return config.map(cfg=>sourceFromConfig(cfg, exaRoute, bingRoute, searxngUrl)).filter((s):s is Source=>!!s);
 }
 
 function readSearchConfig(db:any,userId:string|undefined,shared:boolean|undefined){
@@ -734,11 +888,11 @@ export function resolveSearchConfig(db:any,userId?:string,shared?:boolean):Searc
 }
 
 const configuredSearches=new Map<string,ReturnType<typeof createSearch>>();
-function configuredSearch(config:SearchSourceConfig[], exaRoute?:ExaRoute){
-  const key=JSON.stringify(config)+'|'+(exaRoute?.key||'');
+function configuredSearch(config:SearchSourceConfig[], exaRoute?:ExaRoute, bingRoute?:BingRoute){
+  const key=JSON.stringify(config)+'|'+(exaRoute?.key||'')+'|'+(bingRoute?.key||'');
   let search=configuredSearches.get(key);
   if(!search){
-    search=createSearch(sourcesFromConfig(config, exaRoute));
+    search=createSearch(sourcesFromConfig(config, exaRoute, bingRoute));
     configuredSearches.set(key,search);
     if(configuredSearches.size>32)configuredSearches.delete(configuredSearches.keys().next().value!);
   }
@@ -747,11 +901,11 @@ function configuredSearch(config:SearchSourceConfig[], exaRoute?:ExaRoute){
 
 const defaultConfig=defaultSearchSources(process.env.NEXUS_SEARXNG_URL||'');
 const defaultSearch=createSearch(sourcesFromConfig(defaultConfig));
-const webSearchImpl=async (raw:string,requested:number,user:string,alternate=false,goal='',feedback?:SearchFeedback,config?:SearchSourceConfig[],exaRoute?:ExaRoute)=>{
+const webSearchImpl=async (raw:string,requested:number,user:string,alternate=false,goal='',feedback?:SearchFeedback,config?:SearchSourceConfig[],exaRoute?:ExaRoute,bingRoute?:BingRoute)=>{
   const baseConfig=config??defaultConfig;
-  const search=!exaRoute&&(config===undefined||JSON.stringify(baseConfig)===JSON.stringify(defaultConfig))
+  const search=!exaRoute&&!bingRoute&&(config===undefined||JSON.stringify(baseConfig)===JSON.stringify(defaultConfig))
     ? defaultSearch
-    : configuredSearch(baseConfig, exaRoute);
+    : configuredSearch(baseConfig, exaRoute, bingRoute);
   return search(raw,requested,user,alternate,goal,feedback);
 };
 webSearchImpl.reset=()=>{defaultSearch.reset();for(const s of configuredSearches.values())s.reset();configuredSearches.clear();};

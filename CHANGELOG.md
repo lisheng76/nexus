@@ -20,6 +20,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Built-in Exa always uses the current device's local network channel: local Exa MCP endpoint and headers are reused when configured, transient Exa server errors are retried once, and local fallback is automatic without routing through remote devices.
 - Add a per-user switch to disable the built-in `web_search` tool; it is enabled by default.
 - Simplify web search source selection: enabled sources are tried strictly in the order configured in General & Personal › Web Search, returning the first usable result without adaptive reordering, parallel hedging, cooldowns or forced Exa/SearXNG priority.
+- Built-in Bing reuses the local Bing MCP server (`bing_search`) when available; remote Bing MCP mirrors are ignored. Other built-in sources use corrected mobile/desktop endpoints, browser or mobile headers, updated parsers (360 mobile, Baidu embedded data, Bing MCP JSON) and automatic fallback to local Bing MCP, configured SearXNG or Bing HTML when a source is challenged or rate-limited.
 
 ## [1.10.5] - 2027-01-01
 

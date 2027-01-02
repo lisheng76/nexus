@@ -23,11 +23,11 @@ const TYPE_LABELS: Record<SearchSourceType, string> = {
 const DEFAULT_URLS: Record<SearchSourceType, string> = {
   exa: "",
   searxng: "http://127.0.0.1:8888",
-  "360": "https://www.so.com/s?q=",
+  "360": "https://m.so.com/s?q=",
   duckduckgo: "https://lite.duckduckgo.com/lite/?q=",
   sogou: "https://m.sogou.com/web/searchList.jsp?keyword=",
   quark: "https://quark.sm.cn/s?q=",
-  baidu: "https://m.baidu.com/s?word=",
+  baidu: "https://www.baidu.com/s?wd=",
   bing: "https://cn.bing.com/search?q=",
   qunar: "https://touch.piao.qunar.com/touch/list.htm?keyword=",
 };

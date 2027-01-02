@@ -7,7 +7,7 @@ import {fileAt,inventory} from '../../../skills/src/packages.js';
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { getMcpPool } from "./mcp-client.js";
-import { webSearch,resolveSearchConfig,searchCount,type ExaRoute } from "./web-search.js";
+import { webSearch,resolveSearchConfig,searchCount,type ExaRoute,type BingRoute } from "./web-search.js";
 import { MAX_SEARCH_RESULTS, type ToolPriorityCategory } from '@nexus/contracts';
 import type { skillLearning } from './skill-learning.js';
 import { findSkill } from './skill-catalog.js';
@@ -503,7 +503,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { query: str("query", "一次写全核心实体、目标事实和必要的地点、日期、版本或站点限制，避免拆成同义查询"), evidenceGoal:str('evidenceGoal','首次检索失败后可指定支撑原任务的可核实子问题，保留原实体，不含私人信息'), numResults: { type: "integer", minimum:1, maximum:MAX_SEARCH_RESULTS, description: "通常省略，采用个人设置（默认 20）。仅用户明确指定搜索条数时填写。" } }, required: ["query"] },
     exec: async (ctx, args) => {
       try {
-        return ok(await webSearch(String(args?.query ?? ""), searchCount(ctx,args?.numResults), ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal,ctx.searchFeedback,resolveSearchConfig(ctx.db,ctx.userId,ctx.shared),resolveExaRoute(ctx)));
+        return ok(await webSearch(String(args?.query ?? ""), searchCount(ctx,args?.numResults), ctx.userId || ctx.workspace,ctx.alternateSearch,ctx.searchGoal,ctx.searchFeedback,resolveSearchConfig(ctx.db,ctx.userId,ctx.shared),resolveExaRoute(ctx),resolveBingRoute(ctx)));
       } catch (e) { return err(`搜索失败：${String((e as Error)?.message || e)}`); }
     },
   },
@@ -614,6 +614,35 @@ export function resolveExaRoute(ctx: AgenticContext): ExaRoute | undefined {
     url: best.url,
     headers: best.headers,
   };
+}
+
+/** Reuse only the local Bing MCP server (bing_search); never route built-in Bing through a remote device. */
+export function resolveBingRoute(ctx: AgenticContext): BingRoute | undefined {
+  const servers = Array.isArray(ctx.mcpServers) ? ctx.mcpServers : [];
+  const server = servers.find((s: any) => {
+    if (s?.remote) return false;
+    const name = String(s?.name || "").toLowerCase();
+    const tools = Array.isArray(s?.tools) ? s.tools : [];
+    const match = name.includes("bing") || tools.some((t: any) => String(t?.name || "") === "bing_search");
+    if (!match) return false;
+    const transport = String(s?.transport || "stdio");
+    return transport === "http" ? !!s?.url : !!s?.command;
+  });
+  if (!server) return undefined;
+  const transport = String(server.transport || "stdio");
+  const spec = {
+    principal: ctx.userId || "local",
+    resource: String(server.resource || server.id || ""),
+    revision: String(server.revision || ""),
+    name: String(server.name || "bing"),
+    transport,
+    command: String(server.command || ""),
+    args: Array.isArray(server.args) ? server.args.map(String) : [],
+    env: server.env && typeof server.env === "object" ? server.env as Record<string, string> : {},
+    url: String(server.url || ""),
+    headers: server.headers && typeof server.headers === "object" ? server.headers as Record<string, string> : {},
+  };
+  return { key: `local:${spec.resource}:${spec.revision}`, spec, timeoutMs: 30000 };
 }
 
 const loadedMcpTools = new Map<string, { at: number; tools: McpToolBinding[] }>();
