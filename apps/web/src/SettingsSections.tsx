@@ -182,9 +182,25 @@ function parseModelText(text: string): string[] {
   return Array.from(new Set(String(text || "").split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)));
 }
 
-export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
+const PROVIDER_SCOPE_LABEL: Record<string, string> = { system: "超级管理员全局", admin: "系统管理员（本机）", user: "个人" };
+const PROVIDER_SCOPE_OPTIONS: Record<string, Array<{ value: string; label: string }>> = {
+  superadmin: [
+    { value: "system", label: "超级管理员全局（所有设备与用户）" },
+    { value: "admin", label: "系统管理员（本机用户）" },
+    { value: "user", label: "个人（仅自己）" },
+  ],
+  admin: [
+    { value: "admin", label: "系统管理员（本机用户）" },
+    { value: "user", label: "个人（仅自己）" },
+  ],
+  user: [{ value: "user", label: "个人（仅自己）" }],
+};
+export function ProvidersTab({ role }: { role: string }) {
+  const isSuperadmin = role === "superadmin";
+  const isManager = isSuperadmin || role === "admin";
+  const defaultScope = isSuperadmin ? "system" : role === "admin" ? "admin" : "user";
   const [providers, setProviders] = useState<any[]>([]);
-  const [form, setForm] = useState({ ...EMPTY_PROVIDER_FORM });
+  const [form, setForm] = useState({ ...EMPTY_PROVIDER_FORM, scope: defaultScope });
   const [editingId, setEditingId] = useState("");
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetching, setFetching] = useState(false);
@@ -202,11 +218,11 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
     ...manualModels,
     ...(form.defaultModel ? [form.defaultModel] : []),
   ]));
-  const canManage = (p: any) => isAdmin || p.scope === "user";
+  const canManage = (p: any) => isSuperadmin || (role === "admin" && (p.scope === "admin" || p.scope === "user")) || (role === "user" && p.scope === "user");
 
   function resetForm() {
     setEditingId("");
-    setForm({ ...EMPTY_PROVIDER_FORM, scope: isAdmin ? "user" : "user" });
+    setForm({ ...EMPTY_PROVIDER_FORM, scope: defaultScope });
     setFetchedModels([]);
   }
 
@@ -258,12 +274,12 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
         defaultModel: form.defaultModel,
       };
       if (form.apiKey.trim()) body.apiKey = form.apiKey.trim();
-      if (isAdmin) body.scope = form.scope;
+      if (isManager) body.scope = form.scope;
       if (editingId) {
         await api(`/api/v1/providers/${editingId}`, { method: "PATCH", body: JSON.stringify(body) });
         setMsg("供应商已更新");
       } else {
-        await api("/api/v1/providers", { method: "POST", body: JSON.stringify({ ...body, scope: isAdmin ? form.scope : "user" }) });
+        await api("/api/v1/providers", { method: "POST", body: JSON.stringify({ ...body, scope: isManager ? form.scope : "user" }) });
         setMsg("供应商已保存");
       }
       resetForm(); await load();
@@ -330,7 +346,7 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
           <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required placeholder="my-llm" /></label>
           <label>Base URL<input value={form.baseUrl} onChange={(e) => setForm({ ...form, baseUrl: e.target.value })} required placeholder="https://api.example.com/v1" /></label>
           <label>API Key{editingId ? "（留空保持不变）" : ""}<input type="password" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value })} placeholder={editingId ? "留空则继续使用已保存的 Key" : "sk-..."} autoComplete="off" /></label>
-          {isAdmin && <label>范围<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}><option value="user">个人（仅自己）</option><option value="system">系统（全局共享）</option></select></label>}
+          {isManager && <label>范围<select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>{PROVIDER_SCOPE_OPTIONS[role]?.map((scope) => <option key={scope.value} value={scope.value}>{scope.label}</option>)}</select></label>}
           <label>模型列表（逗号或换行分隔）<input value={form.models} onChange={(e) => setForm({ ...form, models: e.target.value })} placeholder="model-a, model-b" /></label>
           <label>默认模型
             <select value={form.defaultModel} onChange={(e) => setForm({ ...form, defaultModel: e.target.value })} disabled={!modelOptions.length}>
@@ -344,7 +360,7 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
             <button className="primary" type="submit" disabled={busy}>{busy ? "保存中…" : editingId ? "保存修改" : "保存供应商"}</button>
           </div>
         </form>
-        <p className="muted small">填写 Base URL 与 API Key 后点击「测试连接并获取模型」，即可在「默认模型」下拉列表中选择该供应商默认使用的模型；Agent 列表中也可以为每个 Agent 单独选择大模型。</p>
+        <p className="muted small">填写 Base URL 与 API Key 后点击「测试连接并获取模型」，即可在「默认模型」下拉列表中选择该供应商默认使用的模型；Agent 列表中也可以为每个 Agent 单独选择大模型。发生冲突和差异时优先级从高到低为用户设置 &gt; 系统管理员设置 &gt; 超级管理员全局设置；列表按该优先级显示。</p>
       </section>
       <section className="card">
         <h3>供应商列表（{providers.length}）</h3>
@@ -366,7 +382,7 @@ export function ProvidersTab({ isAdmin }: { isAdmin: boolean }) {
                     ) : <span>{p.defaultModel || "-"}</span>}
                   </td>
                   <td className="provider-models muted small">{models.length ? `${models.length} 个` : "未获取"}</td>
-                  <td className="provider-meta muted small">{p.scope === "system" ? "系统" : "个人"} · {p.apiKeySet ? "Key 已设置" : "Key 未设置"}</td>
+                  <td className="provider-meta muted small">{PROVIDER_SCOPE_LABEL[p.scope] || p.scope} · {p.apiKeySet ? "Key 已设置" : "Key 未设置"}</td>
                   <td className="provider-actions-cell">
                     <div className="provider-actions">
                       {canManage(p) && <button className="small-btn" type="button" onClick={() => void refreshProviderModels(p)}>刷新模型</button>}

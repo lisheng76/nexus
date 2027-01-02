@@ -759,6 +759,54 @@ test('county and seasonal lookups preserve the requested place and season withou
   assert.ok(!county.match('Title: 阜新美食\n阜新市区的蒙古馅饼是当地美食。'));
 });
 
+test('runtime search settings follow user > local admin > superadmin global priority', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { resolveSearchConfig: resolve, searchCount } = await import('../plugins/agents/src/agentic/web-search.ts');
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE users(id TEXT PRIMARY KEY, role TEXT);
+      CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE user_preferences(user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(user_id, key));`);
+    const exa = (name) => ({ id: 'exa', type: 'exa', name: 'Exa', apiKey: name, enabled: true });
+    db.exec(`INSERT INTO users VALUES('sup','superadmin'),('adm','admin'),('usr','user'),('usr2','user');`);
+    db.prepare("INSERT INTO settings VALUES(?,?)").run('searchSources', JSON.stringify([exa('global-key')]));
+    db.prepare("INSERT INTO settings VALUES(?,?)").run('searchResultCount', JSON.stringify(11));
+    db.prepare("INSERT INTO settings VALUES(?,?)").run('deviceSearchSources', JSON.stringify([exa('device-key')]));
+    db.prepare("INSERT INTO settings VALUES(?,?)").run('deviceSearchResultCount', JSON.stringify(22));
+    db.prepare("INSERT INTO user_preferences VALUES(?,?,?)").run('usr', 'searchSources', JSON.stringify([exa('user-key')]));
+    db.prepare("INSERT INTO user_preferences VALUES(?,?,?)").run('usr', 'searchResultCount', JSON.stringify(33));
+    const wrapper = { get: (sql, ...args) => db.prepare(sql).get(...args) };
+    assert.equal(resolve(wrapper, 'sup')[0].apiKey, 'global-key');
+    assert.equal(resolve(wrapper, 'adm')[0].apiKey, 'device-key');
+    assert.equal(resolve(wrapper, 'usr')[0].apiKey, 'user-key');
+    assert.equal(resolve(wrapper, 'usr2')[0].apiKey, 'device-key');
+    assert.equal(searchCount({ db: wrapper, userId: 'sup' }), 11);
+    assert.equal(searchCount({ db: wrapper, userId: 'adm' }), 22);
+    assert.equal(searchCount({ db: wrapper, userId: 'usr' }), 33);
+    assert.equal(searchCount({ db: wrapper, userId: 'usr2' }), 22);
+    db.prepare("DELETE FROM settings WHERE key = 'deviceSearchSources'").run();
+    assert.equal(resolve(wrapper, 'adm')[0].apiKey, 'global-key');
+    assert.equal(resolve(wrapper, 'usr2')[0].apiKey, 'global-key');
+    assert.equal(resolve(wrapper, 'usr')[0].apiKey, 'user-key');
+  } finally { db.close(); }
+});
+
+test('built-in Exa source apiKey appends exaApiKey and keeps keyless fallback', async t => {
+  webSearch.reset(); t.after(() => webSearch.reset());
+  const calls = [];
+  t.mock.method(getMcpPool(), 'httpRpc', async (spec) => {
+    calls.push(spec.url);
+    const query = String(spec.url);
+    if (query.includes('exaApiKey=test-key')) return { result: { content: [{ type: 'text', text: 'Title: Keyed Exa\nURL: https://example.org/keyed\nKeyed Exa 内容说明' }] } };
+    return { result: { content: [{ type: 'text', text: 'Title: Keyless Exa\nURL: https://example.org/keyless\nKeyless Exa 内容说明' }] } };
+  });
+  const config = [{ id: 'exa', type: 'exa', name: 'Exa', apiKey: 'test-key', enabled: true }];
+  const out = await webSearch('Keyed Exa', 3, 'exa-key-user', false, '', undefined, config);
+  assert.match(out, /Keyed Exa/);
+  assert.equal(calls[0], 'https://mcp.exa.ai/mcp?exaApiKey=test-key');
+  assert.deepEqual(calls, ['https://mcp.exa.ai/mcp?exaApiKey=test-key']);
+});
+
 test('SearXNG broadens zero-hit county and season queries while keeping strict evidence filters',async t=>{
   const {createServer}=await import('node:http');
   const {searxngSource}=await import('../plugins/agents/src/agentic/web-search.ts');

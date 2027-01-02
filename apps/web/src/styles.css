@@ -860,48 +860,43 @@ button.skill-link:hover { text-decoration: underline; }
   .content-panel-fullscreen .file-editor { font-size: 16px; }
 }
 
-/* Search source editor: compact desktop rows and responsive mobile cards */
+/* Search source editor: one compact row per source on all screen sizes */
 .search-sources-editor { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.search-source-head, .search-source-row {
-  display: grid;
-  grid-template-columns: 34px minmax(92px, 0.8fr) minmax(96px, 0.7fr) minmax(180px, 1.7fr) auto;
-  gap: 6px;
+.search-source-row {
+  display: flex;
   align-items: center;
+  gap: 4px;
   min-width: 0;
+  padding: 3px 2px;
+  border-bottom: 1px solid var(--border);
 }
-.search-source-head { padding: 0 4px 3px; color: var(--muted); font-size: 0.7rem; font-weight: 600; }
-.search-source-row { padding: 4px; border-bottom: 1px solid var(--border); }
-.search-source-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.search-source-field { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .search-source-field > span { display: none; }
-.search-source-field input, .search-source-field select { width: 100%; max-width: 100%; min-width: 0; height: 29px; padding: 3px 6px; font-size: 0.78rem; }
-.search-source-enabled { display: flex; align-items: center; justify-content: center; }
+.search-source-field.name { flex: 0 1 96px; }
+.search-source-field.type { flex: 0 0 86px; }
+.search-source-field.url { flex: 1 1 170px; }
+.search-source-field.key { flex: 0 1 130px; }
+.search-source-field input, .search-source-field select { width: 100%; max-width: 100%; min-width: 0; height: 28px; padding: 2px 5px; font-size: 0.76rem; }
+.search-source-enabled { flex: 0 0 20px; display: flex; align-items: center; justify-content: center; }
 .search-source-enabled input { margin: 0; }
-.search-source-actions { display: flex; align-items: center; justify-content: flex-end; gap: 3px; white-space: nowrap; }
-.search-source-actions button.small-btn { padding: 3px 6px; min-width: 26px; line-height: 1.2; font-size: 0.72rem; }
+.search-source-actions { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 2px; white-space: nowrap; }
+.search-source-actions button.small-btn { padding: 2px 4px; min-width: 24px; line-height: 1.1; font-size: 0.7rem; }
 @media (max-width: 1024px) {
-  .search-source-head { display: none; }
-  .search-source-row {
-    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1fr);
-    gap: 5px 7px;
-    padding: 7px 8px;
-    margin-bottom: 4px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--panel);
-  }
-  .search-source-enabled { grid-column: 1; grid-row: 1; align-self: end; padding-bottom: 6px; }
-  .search-source-field.name { grid-column: 2; grid-row: 1; }
-  .search-source-field.type { grid-column: 3; grid-row: 1; }
-  .search-source-field.url { grid-column: 1 / -1; grid-row: 2; }
-  .search-source-field > span { display: block; color: var(--muted); font-size: 0.62rem; line-height: 1.2; font-weight: 600; }
-  .search-source-actions { grid-column: 1 / -1; grid-row: 3; justify-content: flex-end; }
-  .search-source-field input, .search-source-field select { font-size: 14px; height: 34px; }
+  .search-source-row { gap: 3px; padding: 3px 1px; }
+  .search-source-field.name { flex: 0 1 62px; }
+  .search-source-field.type { flex: 0 0 58px; }
+  .search-source-field.url { flex: 1 1 80px; }
+  .search-source-field.key { flex: 0 1 78px; }
+  .search-source-field input, .search-source-field select { height: 27px; padding: 1px 3px; font-size: 12px; }
+  .search-source-enabled { flex-basis: 16px; }
+  .search-source-actions button.small-btn { min-width: 20px; padding: 2px 3px; font-size: 11px; }
 }
 @media (max-width: 480px) {
-  .search-source-row { grid-template-columns: 26px minmax(0, 1fr); }
-  .search-source-field.name { grid-column: 2; grid-row: 1; }
-  .search-source-field.type { grid-column: 1 / -1; grid-row: 2; }
-  .search-source-field.url { grid-row: 3; }
-  .search-source-actions { grid-row: 4; }
-  .search-source-actions button.small-btn { flex: 1 1 auto; min-height: 32px; }
+  .search-source-row { gap: 2px; }
+  .search-source-field.name { display: none; }
+  .search-source-field.type { flex: 0 0 64px; }
+  .search-source-field.url { flex: 1 1 90px; }
+  .search-source-field.key { flex: 0 0 84px; }
+  .search-source-field input, .search-source-field select { height: 26px; padding: 0 2px; font-size: 11px; }
+  .search-source-actions button.small-btn { min-width: 18px; padding: 2px 2px; font-size: 10px; }
 }

@@ -184,7 +184,7 @@ export class McpService extends Service {
       const scope = rc.query.get("scope") ? normScope(rc.query.get("scope")) : "";
       const grants = this.grantMap("mcp", user.id);
       const uses = this.useMap(user.id);
-      const servers = db.all<any>("SELECT * FROM mcp_servers ORDER BY updated_at DESC, created_at DESC")
+      const servers = db.all<any>("SELECT * FROM mcp_servers ORDER BY CASE scope WHEN 'user' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, updated_at DESC, created_at DESC")
         .filter((r) => !scope || normScope(r.scope) === scope)
         .filter((r) => canSee(user, r, grants.get(String(r.id)) ?? null))
         .map((r) => this.rowToServer(r, user, grants.get(String(r.id)) ?? null, uses.get(String(r.id)) ?? true));

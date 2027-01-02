@@ -23,6 +23,8 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 - Built-in Bing reuses the local Bing MCP server (`bing_search`) when available; remote Bing MCP mirrors are ignored. Other built-in sources use corrected mobile/desktop endpoints, browser or mobile headers, updated parsers (360 mobile, Baidu embedded data, Bing MCP JSON) and automatic fallback to local Bing MCP, configured SearXNG or Bing HTML when a source is challenged or rate-limited.
 - Allow editing the built-in Exa source URL in General & Personal › Web Search; custom URLs are used directly, while empty/default values keep reusing the local Exa MCP configuration.
 - Built-in Exa automatically switches between keyed/custom and keyless endpoints when rate-limited, cools down a limited endpoint for 60 seconds, and prefers the healthy endpoint until recovery.
+- Add per-user Exa API key editing, compact one-row mobile search-source rows, and role-scoped search settings: user settings override local system administrator settings, which override superadmin global defaults; superadmin global search defaults sync across federated devices. Search sources are tried strictly in order and stop at the first source that satisfies the request. Exa API keys are write-only and never returned by settings or public endpoints.
+- Add local administrator-scope LLM providers and apply the same priority order (user > local system administrator > superadmin global) to LLM providers, skills, MCP servers, memories and learned experience: conflicting same-name or same-title resources prefer the higher-priority layer at runtime, listings order by the same priority, and administrator scope remains local to the current machine.
 
 ## [1.10.5] - 2027-01-01
 

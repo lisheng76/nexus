@@ -66,6 +66,21 @@ type SystemSettings = {
   defaultLocale: string;
   telemetryEnabled: boolean;
   searchSources: SearchSourceConfig[];
+  searchResultCount?: number;
+  webSearchEnabled?: boolean;
+};
+type SearchSettings = {
+  scope: "global" | "device" | "user";
+  sources: SearchSourceConfig[];
+  resultCount: number;
+  webSearchEnabled: boolean;
+  custom: boolean;
+};
+const SEARCH_SCOPE_LABEL: Record<SearchSettings["scope"], string> = { global: "超级管理员全局", device: "系统管理员（本机）", user: "用户个人" };
+const SEARCH_SCOPE_NOTE: Record<SearchSettings["scope"], string> = {
+  global: "超级管理员设置作用于全局（所有设备与用户）",
+  device: "系统管理员设置仅作用于当前电脑的用户",
+  user: "用户设置仅作用于当前账号",
 };
 type ToolPriorityCategory = "builtin" | "skill" | "mcp";
 const DEFAULT_TOOL_PRIORITY: ToolPriorityCategory[] = ["builtin", "skill", "mcp"];
@@ -170,16 +185,16 @@ function LoginPage({ setup, siteName, onAuthed }: { setup: SetupInfo; siteName?:
   );
 }
 
-function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPreferences }: {
-  user: User; system: SystemSettings; preferences: Preferences; isAdmin: boolean;
-  onUserUpdated: () => Promise<void>; onPreferences: (p: Preferences) => void;
+function GeneralTab({ user, system, preferences, search, isAdmin, onUserUpdated, onPreferences, onSearchUpdated }: {
+  user: User; system: SystemSettings; preferences: Preferences; search: SearchSettings; isAdmin: boolean;
+  onUserUpdated: () => Promise<void>; onPreferences: (p: Preferences) => void; onSearchUpdated: (s: SearchSettings) => void;
 }) {
   const [displayName, setDisplayName] = useState(user.displayName);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [prefs, setPrefs] = useState<Preferences>(preferences);
-  const [searchSources, setSearchSources] = useState<SearchSourceConfig[]>(preferences.searchSources ?? system.searchSources ?? []);
-  const [resultCount, setResultCount] = useState(String(preferences.searchResultCount ?? 20));
+  const [searchSources, setSearchSources] = useState<SearchSourceConfig[]>(search.sources ?? []);
+  const [resultCount, setResultCount] = useState(String(search.resultCount ?? 20));
   const [remoteLimit, setRemoteLimit] = useState(() => splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES).value);
   const [remoteUnit, setRemoteUnit] = useState<"GB" | "MB">(() => splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES).unit);
   const [remoteMsg, setRemoteMsg] = useState("");
@@ -187,7 +202,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
   const [toolPriority, setToolPriority] = useState<ToolPriorityCategory[]>(() => normalizeToolPriorityState(preferences.toolPriority));
   const [priorityMsg, setPriorityMsg] = useState("");
   const [priorityErr, setPriorityErr] = useState("");
-  useEffect(() => setResultCount(String(preferences.searchResultCount ?? 20)), [preferences.searchResultCount]);
+  useEffect(() => setResultCount(String(search.resultCount ?? 20)), [search.resultCount]);
   useEffect(() => {
     const split = splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES);
     setRemoteLimit(split.value); setRemoteUnit(split.unit);
@@ -211,7 +226,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
   }, []);
   useEffect(() => { void loadTokens(); }, [loadTokens]);
   useEffect(() => { setPrefs(preferences); }, [preferences]);
-  useEffect(() => { setSearchSources(preferences.searchSources ?? system.searchSources ?? []); }, [preferences.searchSources, system.searchSources]);
+  useEffect(() => { setSearchSources(search.sources ?? []); }, [search.sources]);
 
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -251,30 +266,32 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
     try {
       const searchResultCount = Number(resultCount);
       if (!Number.isInteger(searchResultCount) || searchResultCount < 1 || searchResultCount > 50) return setSourcesErr("默认返回条数请填写 1 至 50 的整数");
-      const sourcesChanged = JSON.stringify(searchSources) !== JSON.stringify(preferences.searchSources ?? system.searchSources ?? []);
-      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchResultCount, ...(sourcesChanged ? { searchSources } : {}) }) });
-      onPreferences(res.preferences);
-      setSourcesMsg("搜索设置已保存（仅对当前账号生效）");
+      const sourcesChanged = JSON.stringify(searchSources) !== JSON.stringify(search.sources ?? []);
+      const res = await api<{ search: SearchSettings; preferences: Preferences }>("/api/v1/settings/search", { method: "PUT", body: JSON.stringify({ searchResultCount, ...(sourcesChanged ? { searchSources } : {}) }) });
+      onSearchUpdated(res.search);
+      setSearchSources(res.search.sources);
+      setResultCount(String(res.search.resultCount));
+      setSourcesMsg(`搜索设置已保存（作用于${SEARCH_SCOPE_LABEL[res.search.scope]}）`);
     } catch (e) { setSourcesErr(errMessage(e)); }
   }
 
   async function toggleWebSearch(enabled: boolean) {
     setSourcesMsg(""); setSourcesErr("");
     try {
-      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ webSearchEnabled: enabled }) });
-      onPreferences(res.preferences);
-      setSourcesMsg(enabled ? "内置网络搜索工具已启用（仅对当前账号生效）" : "内置网络搜索工具已停用（仅对当前账号生效）");
+      const res = await api<{ search: SearchSettings; preferences: Preferences }>("/api/v1/settings/search", { method: "PUT", body: JSON.stringify({ webSearchEnabled: enabled }) });
+      onSearchUpdated(res.search);
+      setSourcesMsg(`${enabled ? "内置网络搜索工具已启用" : "内置网络搜索工具已停用"}（作用于${SEARCH_SCOPE_LABEL[res.search.scope]}）`);
     } catch (e) { setSourcesErr(errMessage(e)); }
   }
 
   async function resetSearchSources() {
     setSourcesMsg(""); setSourcesErr("");
     try {
-      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchSources: null, searchResultCount: 20 }) });
-      setResultCount("20");
-      onPreferences(res.preferences);
-      setSearchSources(res.preferences.searchSources ?? system.searchSources ?? []);
-      setSourcesMsg("已恢复系统默认搜索源和每次 20 条的设置");
+      const res = await api<{ search: SearchSettings; preferences: Preferences }>("/api/v1/settings/search", { method: "PUT", body: JSON.stringify({ searchSources: null, searchResultCount: 20 }) });
+      onSearchUpdated(res.search);
+      setResultCount(String(res.search.resultCount));
+      setSearchSources(res.search.sources);
+      setSourcesMsg(`已恢复默认搜索源和每次 20 条（作用于${SEARCH_SCOPE_LABEL[res.search.scope]}）`);
     } catch (e) { setSourcesErr(errMessage(e)); }
   }
 
@@ -403,7 +420,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
       <section className="card">
         <h3>网络搜索</h3>
         <label className="check-row" title="关闭后停用内置网络搜索工具 web_search">
-          <input type="checkbox" checked={preferences.webSearchEnabled !== false} onChange={(e) => void toggleWebSearch(e.target.checked)} />
+          <input type="checkbox" checked={search.webSearchEnabled !== false} onChange={(e) => void toggleWebSearch(e.target.checked)} />
           启用内置网络搜索工具（web_search）
         </label>
         <label className="inline-form">默认返回条数
@@ -411,7 +428,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
           <span className="muted small">1–50 条，默认 20 条。实际数量取决于相关结果。</span>
         </label>
         <p className="muted small">
-          当前状态：{preferences.searchSources ? "个人自定义" : "使用系统默认"}。可增删改来源、启停、编辑地址和调整顺序；搜索时按列表从上到下依次尝试，使用第一个可用结果，保存后对后续搜索生效。
+          当前作用域：{SEARCH_SCOPE_LABEL[search.scope]}（{SEARCH_SCOPE_NOTE[search.scope]}）。{search.custom ? "已自定义" : "沿用上级默认"}；发生冲突和差异时优先级从高到低为：用户设置 &gt; 系统管理员设置 &gt; 超级管理员全局设置（具体用户优先使用用户级设置，其次系统管理员设置，最后超级管理员全局设置）。搜索时按列表从上到下依次尝试，前面的来源满足条件后不再使用后面的来源。
         </p>
         {sourcesMsg && <div className="banner ok">{sourcesMsg}</div>}
         {sourcesErr && <div className="banner error">{sourcesErr}</div>}
@@ -806,10 +823,10 @@ function SystemTab({ system, onSaved }: { system: SystemSettings; onSaved: (s: S
         </form>
       </section>
       <section className="card">
-        <h3>默认搜索源</h3>
-        <p className="muted small">未设置个人搜索源的用户使用此列表；用户可在“常规与个人”中覆盖。</p>
+        <h3>全局默认搜索源</h3>
+        <p className="muted small">超级管理员全局设置，作用于所有设备与用户。发生冲突和差异时优先级从高到低为：用户设置 &gt; 系统管理员设置 &gt; 超级管理员全局设置。</p>
         <SearchSourcesEditor sources={draft.searchSources || []} onChange={(searchSources) => setDraft({ ...draft, searchSources })} />
-        <div className="form-actions"><button className="primary" type="button" onClick={saveSources}>保存默认搜索源</button></div>
+        <div className="form-actions"><button className="primary" type="button" onClick={saveSources}>保存全局默认搜索源</button></div>
       </section>
       <SystemUpdatePanel />
     </div>
@@ -842,9 +859,9 @@ function AuditTab() {
   );
 }
 
-function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPreferences, onSystemUpdated }: {
-  user: User; isAdmin: boolean; system: SystemSettings; preferences: Preferences;
-  onUserUpdated: () => Promise<void>; onPreferences: (p: Preferences) => void; onSystemUpdated: (s: SystemSettings) => void;
+function SettingsView({ user, isAdmin, system, preferences, search, onUserUpdated, onPreferences, onSearchUpdated, onSystemUpdated }: {
+  user: User; isAdmin: boolean; system: SystemSettings; preferences: Preferences; search: SearchSettings;
+  onUserUpdated: () => Promise<void>; onPreferences: (p: Preferences) => void; onSearchUpdated: (s: SearchSettings) => void; onSystemUpdated: (s: SystemSettings) => void;
 }) {
   const isSuperadmin = user.role === "superadmin";
   const isManager = isSuperadmin || user.role === "admin";
@@ -890,10 +907,10 @@ function SettingsView({ user, isAdmin, system, preferences, onUserUpdated, onPre
         <a className="docs-link" href="/api/v1/openapi.json" target="_blank" rel="noreferrer">API 文档 (OpenAPI)</a>
       </nav>
       <div className="settings-content">
-        {tab === "general" && <GeneralTab user={user} system={system} preferences={preferences} isAdmin={isSuperadmin} onUserUpdated={onUserUpdated} onPreferences={onPreferences} />}
+        {tab === "general" && <GeneralTab user={user} system={system} preferences={preferences} search={search} isAdmin={isSuperadmin} onUserUpdated={onUserUpdated} onPreferences={onPreferences} onSearchUpdated={onSearchUpdated} />}
         {tab === "agents" && <AgentsTab users={users} isAdmin={isManager} isSuperadmin={isSuperadmin} onChanged={async () => { if (isManager) await loadAdmin(); await onUserUpdated(); }} />}
         {tab === "friends" && <FriendsTab />}
-        {tab === "providers" && <ProvidersTab isAdmin={isSuperadmin} />}
+        {tab === "providers" && <ProvidersTab role={user.role} />}
         {tab === "users" && isManager && <UsersTab currentUser={user} agents={agents} canManageUsers={isSuperadmin} onChanged={async () => { await loadAdmin(); await onUserUpdated(); }} />}
         {tab === "federation" && isSuperadmin && <FederationTab />}
         {tab === "tts" && <VoiceModelsTab isSuperadmin={isSuperadmin} />}
@@ -913,8 +930,9 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [setup, setSetup] = useState<SetupInfo>({ needsSetup: false, registrationEnabled: false, registrationRequiresApproval: false });
   const [user, setUser] = useState<User | null>(null);
-  const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false, searchSources: [] });
+  const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false, searchSources: [], searchResultCount: 20, webSearchEnabled: true });
   const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1, webSearchEnabled: true, remoteTransferMaxBytes: DEFAULT_REMOTE_TRANSFER_BYTES, toolPriority: [...DEFAULT_TOOL_PRIORITY] });
+  const [search, setSearch] = useState<SearchSettings>({ scope: "user", sources: [], resultCount: 20, webSearchEnabled: true, custom: false });
   const [view, setView] = useState("chat");
   const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
   const [runningActivity, setRunningActivity] = useState({ chat: false, group: false });
@@ -933,8 +951,15 @@ export default function App() {
       try {
         const me = await api<{ user: User; isAdmin: boolean }>("/api/v1/auth/me");
         setUser(me.user);
-        const s = await api<{ system: SystemSettings; preferences: Preferences }>("/api/v1/settings");
+        const s = await api<{ system: SystemSettings; preferences: Preferences; search?: SearchSettings }>("/api/v1/settings");
         setSystem(s.system); setPreferences(s.preferences);
+        setSearch(s.search ?? {
+          scope: me.user.role === "superadmin" ? "global" : me.user.role === "admin" ? "device" : "user",
+          sources: s.preferences.searchSources ?? s.system.searchSources ?? [],
+          resultCount: s.preferences.searchResultCount ?? 20,
+          webSearchEnabled: s.preferences.webSearchEnabled ?? true,
+          custom: !!s.preferences.searchSources,
+        });
         const ag = await api<{ agents: Agent[] }>("/api/v1/agents");
         setAvailableAgents(ag.agents);
       } catch (e) {
@@ -1028,10 +1053,21 @@ export default function App() {
           {view === "files" && <FilesView user={user} />}
           {view === "settings" && (
             <SettingsView
-              user={user} isAdmin={!!isAdmin} system={system} preferences={preferences}
+              user={user} isAdmin={!!isAdmin} system={system} preferences={preferences} search={search}
               onUserUpdated={refreshAll}
               onPreferences={setPreferences}
-              onSystemUpdated={setSystem}
+              onSearchUpdated={setSearch}
+              onSystemUpdated={(next) => {
+                setSystem(next);
+                if (user?.role === "superadmin") {
+                  setSearch((cur) => ({
+                    ...cur,
+                    sources: next.searchSources ?? cur.sources,
+                    resultCount: next.searchResultCount ?? cur.resultCount,
+                    webSearchEnabled: next.webSearchEnabled ?? cur.webSearchEnabled,
+                  }));
+                }
+              }}
             />
           )}
           {view === "group" && <GroupView agents={availableAgents} currentUserId={user.id} isAdmin={!!isAdmin} />}

@@ -852,7 +852,15 @@ function withReliableFallback(source:Source,bingRoute:BingRoute|undefined,searxn
 
 function sourceFromConfig(cfg:SearchSourceConfig, exaRoute?:ExaRoute, bingRoute?:BingRoute, searxngUrl=''):Source|undefined{
   if(!cfg.enabled)return undefined;
-  if(cfg.type==='exa')return exaSource(cfg.name, exaRoute, cfg.url);
+  if(cfg.type==='exa'){
+    let url=cfg.url;
+    const apiKey=cfg.apiKey?.trim();
+    if(apiKey){
+      const base=url?.trim()||DEFAULT_EXA_URL;
+      try{const parsed=new URL(base);parsed.searchParams.set('exaApiKey',apiKey);url=parsed.toString();}catch{url=base;}
+    }
+    return exaSource(cfg.name, exaRoute, url);
+  }
   if(cfg.type==='searxng')return cfg.url?searxngSource(cfg.url,cfg.name):undefined;
   if(cfg.type==='duckduckgo'){
     const base=cfg.url||defaultSearchSources('').find(s=>s.type==='duckduckgo')?.url||'';
@@ -867,24 +875,37 @@ function sourcesFromConfig(config:SearchSourceConfig[], exaRoute?:ExaRoute, bing
   return config.map(cfg=>sourceFromConfig(cfg, exaRoute, bingRoute, searxngUrl)).filter((s):s is Source=>!!s);
 }
 
+function settingValue(db:any,key:string){
+  try{const row=db?.get?.("SELECT value FROM settings WHERE key = ?",key);return row?.value!==undefined?JSON.parse(row.value):undefined;}catch{return undefined;}
+}
+function personalValue(db:any,userId:string,key:string){
+  try{const row=db?.get?.("SELECT value FROM user_preferences WHERE user_id = ? AND key = ?",userId,key);return row?.value!==undefined?JSON.parse(row.value):undefined;}catch{return undefined;}
+}
+function userRole(db:any,userId:string){
+  try{return String(db?.get?.("SELECT role FROM users WHERE id = ?",userId)?.role||'');}catch{return '';}
+}
+
 function readSearchConfig(db:any,userId:string|undefined,shared:boolean|undefined){
-  let config=defaultSearchSources(process.env.NEXUS_SEARXNG_URL||'');
+  const defaultConfig=defaultSearchSources(process.env.NEXUS_SEARXNG_URL||'');
   const parse=(raw:unknown):SearchSourceConfig[]|undefined=>{
     try{
       const value=typeof raw==='string'?JSON.parse(raw):raw;
-      if(!Array.isArray(value)||value.some(s=>!s||typeof s.id!=='string'||typeof s.type!=='string'||typeof s.name!=='string'||typeof s.enabled!=='boolean'||(s.url!==undefined&&typeof s.url!=='string')))return undefined;
+      if(!Array.isArray(value)||value.some(s=>!s||typeof s.id!=='string'||typeof s.type!=='string'||typeof s.name!=='string'||typeof s.enabled!=='boolean'||(s.url!==undefined&&typeof s.url!=='string')||(s.apiKey!==undefined&&typeof s.apiKey!=='string')))return undefined;
       return value as SearchSourceConfig[];
     }catch{return undefined;}
   };
-  try{
-    const system=db?.get?.("SELECT value FROM settings WHERE key = ?","searchSources");
-    const parsed=parse(system?.value);if(parsed)config=parsed;
-  }catch{/* use defaults */}
-  if(userId&&!shared){
-    try{
-      const personal=db?.get?.("SELECT value FROM user_preferences WHERE user_id = ? AND key = ?",userId,"searchSources");
-      const parsed=parse(personal?.value);if(parsed)config=parsed;
-    }catch{/* use system */ }
+  const global=parse(settingValue(db,'searchSources'))||defaultConfig;
+  const device=parse(settingValue(db,'deviceSearchSources'));
+  const role=userId&&!shared?userRole(db,userId):'';
+  let config=global;
+  if(!shared&&role!=='superadmin'){
+    if(role==='admin'){
+      if(device)config=device;
+    }else if(userId){
+      const personal=parse(personalValue(db,userId,'searchSources'));
+      if(personal)config=personal;
+      else if(device)config=device;
+    }
   }
   return config;
 }
@@ -892,13 +913,18 @@ function readSearchConfig(db:any,userId:string|undefined,shared:boolean|undefine
 export function searchCount(ctx:{db?:any,userId?:string,shared?:boolean},requested?:unknown){
   const valid=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>=1&&n<=MAX_SEARCH_RESULTS;
   if(valid(requested))return requested;
+  const db=ctx.db;
+  const global=settingValue(db,'searchResultCount');
+  const role=ctx.userId&&!ctx.shared?userRole(db,ctx.userId):'';
+  if(role==='superadmin')return valid(global)?global:DEFAULT_SEARCH_RESULTS;
+  const device=settingValue(db,'deviceSearchResultCount');
+  if(role==='admin')return valid(device)?device:valid(global)?global:DEFAULT_SEARCH_RESULTS;
   if(ctx.userId&&!ctx.shared){
-    try{
-      const row=ctx.db?.get?.('SELECT value FROM user_preferences WHERE user_id = ? AND key = ?',ctx.userId,'searchResultCount');
-      const n=JSON.parse(row?.value??'null');
-      if(valid(n))return n;
-    }catch{/* No personal preferences available. */}
+    const personal=personalValue(db,ctx.userId,'searchResultCount');
+    if(valid(personal))return personal;
   }
+  if(valid(device))return device;
+  if(valid(global))return global;
   return DEFAULT_SEARCH_RESULTS;
 }
 

@@ -146,7 +146,8 @@ export function suggestSkills(db:DB, query:string, visible:(row:Entry)=>boolean,
       }
     }
     let pos=pool.length;
-    while (pos && (scores[pool[pos-1]]<scores[index] || (scores[pool[pos-1]]===scores[index] && rows[pool[pos-1]].updated_at<row.updated_at))) pos--;
+    const priority=(scope:string)=>scope==='user'?0:scope==='admin'?1:2;
+    while (pos && (scores[pool[pos-1]]<scores[index] || (scores[pool[pos-1]]===scores[index] && (priority(rows[pool[pos-1]].scope)>priority(row.scope) || (priority(rows[pool[pos-1]].scope)===priority(row.scope) && rows[pool[pos-1]].updated_at<row.updated_at))))) pos--;
     if (pos<limit) {
       pool.splice(pos,0,index);
       if (pool.length>limit) pool.pop();
@@ -200,8 +201,8 @@ export function findSkill(ctx:AgenticContext, name:string) {
   const direct = db.get<Entry>('SELECT id,scope,owner_user_id FROM skills WHERE id=? AND enabled=1',q);
   let id=direct && visible(direct) ? direct.id : undefined;
   if (!id) {
-    const exact = db.all<Entry>('SELECT id,scope,owner_user_id FROM skills WHERE enabled=1 AND name=? COLLATE NOCASE ORDER BY updated_at DESC',q).filter(visible);
-    id=(exact.find(r=>r.owner_user_id===userId) || exact[0])?.id;
+    const exact = db.all<Entry>("SELECT id,scope,owner_user_id FROM skills WHERE enabled=1 AND name=? COLLATE NOCASE ORDER BY CASE scope WHEN 'user' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, updated_at DESC",q).filter(visible);
+    id=(exact.find(r=>r.scope==='user'&&r.owner_user_id===userId) || exact[0])?.id;
   }
   if (!id) {
     const partial=catalog(db).rows.filter(r=>visible(r) && r.name.toLowerCase().includes(q.toLowerCase()));

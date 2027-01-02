@@ -207,9 +207,11 @@ function memorySearch(ctx: AgenticContext, query: string, limit: number): string
     WHERE m.enabled=1 AND ((m.scope='user' AND (m.owner_user_id=? OR a.granted=1)) OR
       (m.scope IN ('admin','system') AND coalesce(a.granted,1)=1))
       AND (instr(lower(m.title),?) OR instr(lower(m.content),?) OR instr(lower(m.tags_json),?))
-    ORDER BY m.updated_at DESC LIMIT ?`,ctx.userId,ctx.userId,q,q,q,Math.min(Math.max(limit || 5,1),20));
-  if (!rows.length) return "（没有找到匹配的记忆）";
-  return rows.map((r) => `--- ${r.id} | ${r.title} | scope=${r.scope} | updated=${String(r.updated_at).slice(0, 10)}\n${String(r.content || "").slice(0, 2000)}`).join("\n\n");
+    ORDER BY CASE m.scope WHEN 'user' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.updated_at DESC LIMIT ?`,ctx.userId,ctx.userId,q,q,q,Math.min(Math.max(limit || 5,1),20) * 3);
+  const seen = new Set<string>();
+  const effective = rows.filter((r) => { const key = String(r.title || "").trim().toLowerCase(); if (seen.has(key)) return false; seen.add(key); return true; }).slice(0, Math.min(Math.max(limit || 5, 1), 20));
+  if (!effective.length) return "（没有找到匹配的记忆）";
+  return effective.map((r) => `--- ${r.id} | ${r.title} | scope=${r.scope} | updated=${String(r.updated_at).slice(0, 10)}\n${String(r.content || "").slice(0, 2000)}`).join("\n\n");
 }
 
 function memorySave(ctx: AgenticContext, title: string, content: string, tags: string[]): string {

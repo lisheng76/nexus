@@ -324,7 +324,7 @@ export class AgentsService extends Service {
     if(!selection)return this.resolveAgentLlm(owner,id);
     const pos=selection.indexOf('::');if(pos<=0)return null;
     const pid=selection.slice(0,pos),model=selection.slice(pos+2),p=this.providers.getProviderById(pid);
-    if(!p?.enabled||p.scope!=='system'&&p.ownerUserId!==owner||!model||![...p.models,p.defaultModel].includes(model))return null;
+    if(!p?.enabled||p.scope!=='system'&&p.scope!=='admin'&&p.ownerUserId!==owner||!model||![...p.models,p.defaultModel].includes(model))return null;
     const resolved=this.providers.resolveRunConfig(pid,model);
     return resolved?.model===model?resolved:null;
   }
@@ -456,8 +456,8 @@ export class AgentsService extends Service {
     if (!model) throw new HttpError(400, "LLM_MODEL_REQUIRED", "请选择默认大模型");
     const provider = this.providers.getProviderById(pid);
     if (!provider) throw new HttpError(400, "UNKNOWN_PROVIDER", "LLM 供应商不存在");
-    if (actor && actor.role !== "superadmin" && !(provider.scope === "system" || provider.ownerUserId === actor.id)) {
-      throw new HttpError(400, "PROVIDER_FORBIDDEN", "只能选择系统供应商或自己的个人供应商");
+    if (actor && actor.role !== "superadmin" && !(provider.scope === "system" || provider.scope === "admin" || provider.ownerUserId === actor.id)) {
+      throw new HttpError(400, "PROVIDER_FORBIDDEN", "只能选择系统、本机管理员或自己的个人供应商");
     }
     if (provider.models.length && !provider.models.includes(model) && provider.defaultModel !== model) {
       throw new HttpError(400, "UNKNOWN_MODEL", "所选模型不在该供应商的模型列表中");
@@ -591,8 +591,8 @@ export class AgentsService extends Service {
       const provider = this.providers.getProviderById(providerId);
       if (!provider) throw new HttpError(400, "UNKNOWN_PROVIDER", "LLM 供应商不存在");
       if (!provider.enabled) throw new HttpError(400, "PROVIDER_DISABLED", "LLM 供应商已禁用");
-      if (!(provider.scope === "system" || provider.ownerUserId === user.id)) {
-        throw new HttpError(400, "PROVIDER_FORBIDDEN", "只能选择系统供应商或自己的个人供应商");
+      if (!(provider.scope === "system" || provider.scope === "admin" || provider.ownerUserId === user.id)) {
+        throw new HttpError(400, "PROVIDER_FORBIDDEN", "只能选择系统、本机管理员或自己的个人供应商");
       }
       if (provider.models.length && !provider.models.includes(model) && provider.defaultModel !== model) {
         throw new HttpError(400, "UNKNOWN_MODEL", "所选模型不在该供应商的模型列表中");
@@ -1046,11 +1046,24 @@ export class AgentsService extends Service {
   private getWebSearchEnabled(userId?: string): boolean {
     if (!userId) return true;
     try {
-      const row = this.db.get<any>("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'webSearchEnabled'", userId);
-      if (row) {
-        const parsed = JSON.parse(row.value);
-        if (typeof parsed === "boolean") return parsed;
-      }
+      const role = String(this.db.get<any>("SELECT role FROM users WHERE id = ?", userId)?.role || "");
+      const setting = (key: string): boolean | undefined => {
+        const row = this.db.get<any>("SELECT value FROM settings WHERE key = ?", key);
+        if (!row) return undefined;
+        const value = JSON.parse(row.value);
+        return typeof value === "boolean" ? value : undefined;
+      };
+      const personal = (): boolean | undefined => {
+        const row = this.db.get<any>("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'webSearchEnabled'", userId);
+        if (!row) return undefined;
+        const value = JSON.parse(row.value);
+        return typeof value === "boolean" ? value : undefined;
+      };
+      const global = setting("webSearchEnabled");
+      const device = setting("deviceWebSearchEnabled");
+      if (role === "superadmin") return global ?? true;
+      if (role === "admin") return device ?? global ?? true;
+      return personal() ?? device ?? global ?? true;
     } catch { /* use default */ }
     return true;
   }
@@ -1090,12 +1103,19 @@ export class AgentsService extends Service {
     const personalSkills:{name:string;tags_json?:string}[]=[];
     const counts={memories:0,skills:0};
     try {
-      const skills = query === undefined
+      const rawSkills = query === undefined
         ? db.all<any>(`SELECT s.id,s.name,s.description,s.scope FROM skills s LEFT JOIN resource_grants g
           ON g.resource_type='skill' AND g.resource_id=s.id AND g.user_id=? WHERE s.enabled=1 AND
           ((s.scope='user' AND (s.owner_user_id=? OR g.granted=1)) OR (s.scope IN ('admin','system') AND coalesce(g.granted,1)=1))
-          ORDER BY s.scope,s.updated_at DESC LIMIT 30`,userId,userId)
+          ORDER BY CASE s.scope WHEN 'user' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, s.updated_at DESC LIMIT 60`,userId,userId)
         : suggestSkills(db, query, r => visible('skill', r));
+      const seenSkillNames = new Set<string>();
+      const skills = rawSkills.filter((s:any) => {
+        const key = String(s.name || "").trim().toLowerCase();
+        if (seenSkillNames.has(key)) return false;
+        seenSkillNames.add(key);
+        return true;
+      }).slice(0, 30);
       if (skills.length) {
         if(query!==undefined)personalSkills.push(...skills.filter(s=>s.scope==='user'&&s.owner_user_id===userId));
         const lines = skills.map((r) => `- ${r.name}${r.description ? `: ${String(r.description).slice(0, 160)}` : ""} (${r.scope}, ${query !== undefined ? r.id : join(db.dataDir, "skills", String(r.scope), String(r.id), "SKILL.md")})`);
@@ -1112,11 +1132,18 @@ export class AgentsService extends Service {
         SELECT 1 FROM li_memory_groups g JOIN li_memory_groups other ON other.owner=g.owner AND other.digest=g.digest
         JOIN memories newer ON newer.id=other.memory WHERE g.memory=m.id AND g.owner=? AND newer.enabled=1 AND
         (newer.updated_at>m.updated_at OR (newer.updated_at=m.updated_at AND newer.id>m.id)))
-        `:''} ORDER BY m.scope ASC,m.updated_at DESC LIMIT 80`,userId,userId,...(grouped?[userId]:[]));
-      if (mems.length) {
+        `:''} ORDER BY CASE m.scope WHEN 'user' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,m.updated_at DESC LIMIT 80`,userId,userId,...(grouped?[userId]:[]));
+      const seenMemoryTitles = new Set<string>();
+      const effectiveMems = mems.filter((m:any) => {
+        const key = String(m.title || "").trim().toLowerCase();
+        if (seenMemoryTitles.has(key)) return false;
+        seenMemoryTitles.add(key);
+        return true;
+      });
+      if (effectiveMems.length) {
         const lines: string[] = [];
         let budget = query === undefined ? 8000 : 4000;
-        const selected=query===undefined?mems:relatedMemories(query,mems,personalSkills,userId);
+        const selected=query===undefined?effectiveMems:relatedMemories(query,effectiveMems,personalSkills,userId);
         for (const m of selected) {
           if (budget < 100) break;
           const prefix = query === undefined ? '' : `[${m.id}] `;
@@ -1133,12 +1160,19 @@ export class AgentsService extends Service {
     } catch { /* ignore */ }
     const mcp: any[] = [];
     try {
-      const servers = db.all<any>(`SELECT m.* FROM mcp_servers m LEFT JOIN resource_grants a ON a.resource_type='mcp'
+      const rawServers = db.all<any>(`SELECT m.* FROM mcp_servers m LEFT JOIN resource_grants a ON a.resource_type='mcp'
         AND a.resource_id=m.id AND a.user_id=? LEFT JOIN mcp_user_settings u ON u.user_id=? AND u.server_id=m.id
         WHERE m.enabled=1 AND coalesce(u.enabled,1)=1 AND (
           (m.scope='user' AND m.owner_user_id=?)
           OR (m.scope IN ('admin','system') AND (coalesce(m.federation_device_id,'') != '' OR coalesce(a.granted,1)=1))
-        ) ORDER BY m.scope ASC,m.updated_at DESC LIMIT 10`,userId,userId,userId);
+        ) ORDER BY CASE m.scope WHEN 'user' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, CASE WHEN coalesce(m.federation_device_id,'') = '' THEN 0 ELSE 1 END, m.updated_at DESC LIMIT 40`,userId,userId,userId);
+      const seenMcpNames = new Set<string>();
+      const servers = rawServers.filter((s:any) => {
+        const key = String(s.name || "").trim().toLowerCase();
+        if (seenMcpNames.has(key)) return false;
+        seenMcpNames.add(key);
+        return true;
+      }).slice(0, 10);
       if (servers.length) {
         const lines = servers.map((r) => {
           let tools: any[] = [];

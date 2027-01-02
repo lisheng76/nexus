@@ -62,7 +62,7 @@ export class MemoryService extends Service {
       const scope = rc.query.get("scope") ? normScope(rc.query.get("scope")) : "";
       const q = String(rc.query.get("q") || "").trim().toLowerCase();
       const grants = this.grantMap("memory", user.id);
-      const items = db.all<any>("SELECT * FROM memories ORDER BY updated_at DESC, created_at DESC")
+      const items = db.all<any>("SELECT * FROM memories ORDER BY CASE scope WHEN 'user' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, updated_at DESC, created_at DESC")
         .filter((r) => !scope || normScope(r.scope) === scope)
         .filter((r) => canSee(user, r, grants.get(String(r.id)) ?? null))
         .map((r) => rowToMemory(r, user, grants.get(String(r.id)) ?? null))

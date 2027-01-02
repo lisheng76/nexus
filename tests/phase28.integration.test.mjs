@@ -416,3 +416,194 @@ test("Phase 28: password reset is limited to local regular users for admins and 
   assert.equal((await target2.api("POST", "/api/v1/auth/login", { username: "resetme2", password: "usernew12345" })).status, 200);
   assert.equal((await admin.api("POST", `/api/v1/users/${usrId}/reset-password`, { password: "short" })).status, 400);
 });
+
+test("Phase 28: search settings scope priority and Exa API key", async (t) => {
+  const port = await freePort();
+  const dataDir = await mkdtemp(join(tmpdir(), "nexus-scope-search-"));
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ["--import", "tsx", "apps/gateway/src/main.ts"], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      NEXUS_PORT: String(port), NEXUS_HOST: "127.0.0.1", NEXUS_DATA_DIR: dataDir,
+      NEXUS_ADMIN_USER: "admin", NEXUS_ADMIN_PASSWORD: "admin12345", NEXUS_RESTART_DISABLED: "1",
+      NEXUS_RELAY_URL: "", NEXUS_DISCOVERY_DISABLED: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(async () => { try { child.kill(); } catch {} try { await rm(dataDir, { recursive: true, force: true }); } catch {} });
+  await waitFor(`${base}/api/v1/health`);
+  const admin = makeClient(base), manager = makeClient(base), user1 = makeClient(base), user2 = makeClient(base);
+  assert.equal((await admin.api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+  assert.equal((await admin.api("POST", "/api/v1/users", { username: "scopeadmin", password: "scopeadmin123", role: "admin" })).status, 201);
+  assert.equal((await admin.api("POST", "/api/v1/users", { username: "scopeu1", password: "scopeu1pass123", role: "user" })).status, 201);
+  assert.equal((await admin.api("POST", "/api/v1/users", { username: "scopeu2", password: "scopeu2pass123", role: "user" })).status, 201);
+  assert.equal((await manager.api("POST", "/api/v1/auth/login", { username: "scopeadmin", password: "scopeadmin123" })).status, 200);
+  assert.equal((await user1.api("POST", "/api/v1/auth/login", { username: "scopeu1", password: "scopeu1pass123" })).status, 200);
+  assert.equal((await user2.api("POST", "/api/v1/auth/login", { username: "scopeu2", password: "scopeu2pass123" })).status, 200);
+  const exa = (key) => ({ id: "exa", type: "exa", name: "Exa", apiKey: key, enabled: true });
+
+  const globalSet = await admin.api("PUT", "/api/v1/settings/search", { searchSources: [exa("global-key")], searchResultCount: 11, webSearchEnabled: false });
+  assert.equal(globalSet.status, 200, JSON.stringify(globalSet.data));
+  assert.equal(globalSet.data.search.scope, "global");
+  assert.equal(globalSet.data.search.sources[0].apiKey, undefined);
+  assert.equal(globalSet.data.search.sources[0].hasApiKey, true);
+  assert.equal(globalSet.data.search.resultCount, 11);
+  assert.equal(globalSet.data.search.webSearchEnabled, false);
+  assert.equal((await admin.api("PUT", "/api/v1/settings/search", { searchSources: [exa(123)] })).status, 400);
+  const publicSettings = await (await fetch(`${base}/api/v1/settings/public`)).json();
+  assert.equal(JSON.stringify(publicSettings).includes("global-key"), false);
+  assert.equal(publicSettings.settings.searchSources[0].apiKey, undefined);
+  assert.equal(publicSettings.settings.searchSources[0].hasApiKey, true);
+  const adminSettings = await admin.api("GET", "/api/v1/settings");
+  assert.equal(JSON.stringify(adminSettings.data).includes("global-key"), false);
+  assert.equal(adminSettings.data.system.searchSources[0].apiKey, undefined);
+
+  const inherited = async (client, scope) => {
+    const res = await client.api("GET", "/api/v1/settings");
+    assert.equal(res.status, 200);
+    assert.equal(res.data.search.scope, scope);
+    assert.equal(res.data.search.sources[0].apiKey, undefined);
+    assert.equal(res.data.search.sources[0].hasApiKey, true);
+    assert.equal(JSON.stringify(res.data).includes("global-key"), false);
+    assert.equal(res.data.search.resultCount, 11);
+    assert.equal(res.data.search.webSearchEnabled, false);
+    assert.equal(res.data.search.custom, false);
+  };
+  await inherited(manager, "device");
+  await inherited(user1, "user");
+  await inherited(user2, "user");
+
+  const deviceSet = await manager.api("PUT", "/api/v1/settings/search", { searchSources: [exa("device-key")], searchResultCount: 22 });
+  assert.equal(deviceSet.status, 200, JSON.stringify(deviceSet.data));
+  assert.equal(deviceSet.data.search.scope, "device");
+  assert.equal(deviceSet.data.search.sources[0].apiKey, undefined);
+  assert.equal(deviceSet.data.search.sources[0].hasApiKey, true);
+  assert.equal(JSON.stringify(deviceSet.data).includes("device-key"), false);
+  assert.equal(deviceSet.data.search.resultCount, 22);
+  assert.equal(deviceSet.data.search.webSearchEnabled, false);
+  for (const client of [manager, user1, user2]) {
+    const res = (await client.api("GET", "/api/v1/settings")).data.search;
+    assert.equal(res.sources[0].apiKey, undefined);
+    assert.equal(res.sources[0].hasApiKey, true);
+    assert.equal(res.resultCount, 22);
+  }
+
+  const userSet = await user1.api("PUT", "/api/v1/settings/search", { searchSources: [exa("user-key")], searchResultCount: 33, webSearchEnabled: true });
+  assert.equal(userSet.status, 200, JSON.stringify(userSet.data));
+  assert.equal(userSet.data.search.scope, "user");
+  assert.equal(userSet.data.search.sources[0].apiKey, undefined);
+  assert.equal(userSet.data.search.sources[0].hasApiKey, true);
+  assert.equal(JSON.stringify(userSet.data).includes("user-key"), false);
+  assert.equal(userSet.data.search.resultCount, 33);
+  assert.equal(userSet.data.search.webSearchEnabled, true);
+  assert.equal((await user1.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
+  assert.equal((await user2.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
+  assert.equal((await manager.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
+  assert.equal((await admin.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
+  // Saving without apiKey preserves the stored key; explicit empty string clears it.
+  const keptKey = await user1.api("PUT", "/api/v1/settings/search", { searchSources: [{ id: "exa", type: "exa", name: "Exa", enabled: true }] });
+  assert.equal(keptKey.status, 200, JSON.stringify(keptKey.data));
+  assert.equal(keptKey.data.search.sources[0].hasApiKey, true);
+  const clearedKey = await user1.api("PUT", "/api/v1/settings/search", { searchSources: [{ id: "exa", type: "exa", name: "Exa", apiKey: "", enabled: true }] });
+  assert.equal(clearedKey.status, 200, JSON.stringify(clearedKey.data));
+  assert.equal(clearedKey.data.search.sources[0].hasApiKey, undefined);
+
+  await user1.api("PUT", "/api/v1/settings/search", { searchSources: null });
+  assert.equal((await user1.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
+  assert.equal((await user1.api("GET", "/api/v1/settings")).data.search.resultCount, 33);
+
+  await manager.api("PUT", "/api/v1/settings/search", { searchSources: null });
+  assert.equal((await user2.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
+  assert.equal((await admin.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
+});
+
+test("Phase 28: provider, skill, MCP and memory settings follow user > admin > system priority", async (t) => {
+  const port = await freePort();
+  const dataDir = await mkdtemp(join(tmpdir(), "nexus-scope-resources-"));
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ["--import", "tsx", "apps/gateway/src/main.ts"], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      NEXUS_PORT: String(port), NEXUS_HOST: "127.0.0.1", NEXUS_DATA_DIR: dataDir,
+      NEXUS_ADMIN_USER: "admin", NEXUS_ADMIN_PASSWORD: "admin12345", NEXUS_RESTART_DISABLED: "1",
+      NEXUS_RELAY_URL: "", NEXUS_DISCOVERY_DISABLED: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(async () => { try { child.kill(); } catch {} try { await rm(dataDir, { recursive: true, force: true }); } catch {} });
+  await waitFor(`${base}/api/v1/health`);
+  const admin = makeClient(base), manager = makeClient(base), user1 = makeClient(base), user2 = makeClient(base);
+  assert.equal((await admin.api("POST", "/api/v1/auth/login", { username: "admin", password: "admin12345" })).status, 200);
+  const mgr = await admin.api("POST", "/api/v1/users", { username: "scopemgr", password: "scopemgr123", role: "admin" });
+  const u1 = await admin.api("POST", "/api/v1/users", { username: "scopeuser1", password: "scopeuser123", role: "user" });
+  const u2 = await admin.api("POST", "/api/v1/users", { username: "scopeuser2", password: "scopeuser123", role: "user" });
+  assert.equal(mgr.status, 201); assert.equal(u1.status, 201); assert.equal(u2.status, 201);
+  assert.equal((await manager.api("POST", "/api/v1/auth/login", { username: "scopemgr", password: "scopemgr123" })).status, 200);
+  assert.equal((await user1.api("POST", "/api/v1/auth/login", { username: "scopeuser1", password: "scopeuser123" })).status, 200);
+  assert.equal((await user2.api("POST", "/api/v1/auth/login", { username: "scopeuser2", password: "scopeuser123" })).status, 200);
+  assert.equal((await admin.api("PUT", `/api/v1/users/${u1.data.user.id}/agents`, { agentIds: ["echo"] })).status, 200);
+  assert.equal((await admin.api("PUT", `/api/v1/users/${u2.data.user.id}/agents`, { agentIds: ["echo"] })).status, 200);
+
+  // LLM providers: admin can create local admin-scope providers; users can use them.
+  const providerBody = (name, scope) => ({ name, baseUrl: "http://127.0.0.1:9/v1", apiKey: `key-${scope}`, models: [`${scope}-model`], defaultModel: `${scope}-model`, scope });
+  const sysProv = await admin.api("POST", "/api/v1/providers", providerBody("Sys Provider", "system"));
+  assert.equal(sysProv.status, 201, JSON.stringify(sysProv.data));
+  const adminProv = await manager.api("POST", "/api/v1/providers", providerBody("Admin Provider", "admin"));
+  assert.equal(adminProv.status, 201, JSON.stringify(adminProv.data));
+  assert.equal(adminProv.data.provider.scope, "admin");
+  const userProv = await user1.api("POST", "/api/v1/providers", providerBody("User Provider", "user"));
+  assert.equal(userProv.status, 201, JSON.stringify(userProv.data));
+  assert.equal((await manager.api("POST", "/api/v1/providers", providerBody("Bad System", "system"))).status, 403);
+  assert.equal((await user1.api("POST", "/api/v1/providers", providerBody("Bad Admin", "admin"))).status, 403);
+  assert.equal((await manager.api("PATCH", `/api/v1/providers/${sysProv.data.provider.id}`, { name: "hack" })).status, 403);
+  assert.equal((await user1.api("PATCH", `/api/v1/providers/${adminProv.data.provider.id}`, { name: "hack" })).status, 403);
+  const userProviderList = (await user1.api("GET", "/api/v1/providers")).data.providers;
+  assert.deepEqual(userProviderList.map((p) => p.scope), ["user", "admin", "system"]);
+  const user2ProviderList = (await user2.api("GET", "/api/v1/providers")).data.providers;
+  assert.deepEqual(user2ProviderList.map((p) => p.scope), ["admin", "system"]);
+  const managerProviderList = (await manager.api("GET", "/api/v1/providers")).data.providers;
+  assert.ok(managerProviderList.some((p) => p.id === adminProv.data.provider.id));
+  assert.ok(!managerProviderList.some((p) => p.id === userProv.data.provider.id));
+  assert.equal((await user1.api("PUT", "/api/v1/agents/settings/echo", {
+    llmProviderId: adminProv.data.provider.id, llmModel: "admin-model",
+  })).status, 200);
+  assert.equal((await user2.api("PUT", "/api/v1/agents/settings/echo", {
+    llmProviderId: sysProv.data.provider.id, llmModel: "system-model",
+  })).status, 200);
+
+  // Skills, memories and MCP servers with the same key: user overrides admin overrides system.
+  for (const [client, scope, marker] of [[admin, "system", "SYS"], [manager, "admin", "ADM"], [user1, "user", "USR"]]) {
+    const skill = await client.api("POST", "/api/v1/skills", { name: "PrioritySkill", description: `${marker}_SKILL_DESC`, content: `# ${marker}`, scope });
+    assert.equal(skill.status, 201, JSON.stringify(skill.data));
+    const memory = await client.api("POST", "/api/v1/memories", { title: "PriorityMemory", content: `${marker}_MEM_CONTENT`, tags: [marker], scope });
+    assert.equal(memory.status, 201, JSON.stringify(memory.data));
+    const mcp = await client.api("POST", "/api/v1/mcp/servers", { name: "PriorityMCP", transport: "http", url: `https://${marker.toLowerCase()}.example.invalid/mcp`, scope });
+    assert.equal(mcp.status, 201, JSON.stringify(mcp.data));
+  }
+  const orderedScopes = (items, key, value) => items.filter((x) => (x[key] || x.title || x.name) === value).map((x) => x.scope);
+  const skillList = (await user1.api("GET", "/api/v1/skills")).data.skills;
+  assert.deepEqual(orderedScopes(skillList, "name", "PrioritySkill"), ["user", "admin", "system"]);
+  const memoryList = (await user1.api("GET", "/api/v1/memories")).data.memories;
+  assert.deepEqual(orderedScopes(memoryList, "title", "PriorityMemory"), ["user", "admin", "system"]);
+  const mcpList = (await user1.api("GET", "/api/v1/mcp/servers")).data.servers;
+  assert.deepEqual(orderedScopes(mcpList, "name", "PriorityMCP"), ["user", "admin", "system"]);
+  assert.ok(!(await user2.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.scope === "user"));
+
+  const chat = await user1.api("POST", "/api/v1/chat/sessions", { agentId: "echo" });
+  assert.equal(chat.status, 201, JSON.stringify(chat.data));
+  const sent = await user1.api("POST", `/api/v1/chat/sessions/${chat.data.session.id}/messages`, { content: "hello priority" });
+  assert.equal(sent.status, 201, JSON.stringify(sent.data));
+  let finalMsg = null;
+  for (let i = 0; i < 60; i++) {
+    await sleep(150);
+    const d = await user1.api("GET", `/api/v1/chat/sessions/${chat.data.session.id}`);
+    finalMsg = d.data.messages.filter((m) => m.role === "assistant").at(-1);
+    if (finalMsg && finalMsg.status !== "streaming") break;
+  }
+  const prompt = (finalMsg?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  assert.ok(prompt.includes("USR_SKILL_DESC") && !prompt.includes("ADM_SKILL_DESC") && !prompt.includes("SYS_SKILL_DESC"), prompt.slice(0, 1000));
+  assert.ok(prompt.includes("USR_MEM_CONTENT") && !prompt.includes("ADM_MEM_CONTENT") && !prompt.includes("SYS_MEM_CONTENT"), prompt.slice(0, 1000));
+  assert.equal((prompt.match(/PriorityMCP/g) || []).length, 1, prompt.slice(0, 1000));
+});

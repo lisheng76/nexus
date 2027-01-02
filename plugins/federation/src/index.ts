@@ -248,6 +248,9 @@ export class FederationService extends Service {
   private get mcp(): McpLike | null {
     try { return ((this.ctx as any).get?.("mcp") || null) as McpLike | null; } catch { return null; }
   }
+  private get settings(): any {
+    try { return (this.ctx as any).get?.("settings") || null; } catch { return null; }
+  }
 
   private ensureLocalDevice(): LocalDeviceRow {
     if (this.localCache) return this.localCache;
@@ -692,6 +695,15 @@ export class FederationService extends Service {
     });
     wrap("GET", "/api/v1/peer/global-providers", (rc) => {
       rc.sendJson(200, { providers: this.providers.listGlobalProviderSecrets() });
+    });
+    wrap("GET", "/api/v1/peer/search-defaults", (rc) => {
+      const settings = this.settings;
+      rc.sendJson(200, settings?.getGlobalSearchDefaults ? settings.getGlobalSearchDefaults() : {});
+    });
+    wrap("POST", "/api/v1/peer/search-defaults", (rc, _fromId, body) => {
+      const settings = this.settings;
+      const ok = !!(settings?.applyGlobalSearchDefaults && settings.applyGlobalSearchDefaults(body || {}));
+      rc.sendJson(200, { ok });
     });
     wrap("GET", "/api/v1/peer/mcp/servers", (rc) => {
       const mcp = this.mcp;
@@ -1223,6 +1235,14 @@ export class FederationService extends Service {
     if (m && method === "DELETE") { this.peerDeleteAgent(decodeURIComponent(m[1])); return { ok: true }; }
     if (method === "GET" && p === "/api/v1/peer/providers") return this.peerProviders();
     if (method === "GET" && p === "/api/v1/peer/global-providers") return { providers: this.providers.listGlobalProviderSecrets() };
+    if (method === "GET" && p === "/api/v1/peer/search-defaults") {
+      const settings = this.settings;
+      return settings?.getGlobalSearchDefaults ? settings.getGlobalSearchDefaults() : {};
+    }
+    if (method === "POST" && p === "/api/v1/peer/search-defaults") {
+      const settings = this.settings;
+      return { ok: !!(settings?.applyGlobalSearchDefaults && settings.applyGlobalSearchDefaults(body || {})) };
+    }
     if (method === "GET" && p === "/api/v1/peer/mcp/servers") return { servers: this.mcp ? this.mcp.listSystemForPeer() : [] };
     if (method === "POST" && p === "/api/v1/peer/mcp/call") {
       const mcp = this.mcp;
@@ -1771,6 +1791,7 @@ export class FederationService extends Service {
       }
       try { await this.syncDeviceProviders(device); } catch { /* older peer or transient failure */ }
       try { await this.syncDeviceMcp(device); } catch { /* older peer or transient failure */ }
+      try { await this.syncDeviceSearchDefaults(device); } catch { /* older peer or transient failure */ }
       this.db.run("UPDATE devices SET online = 1, last_seen = ?, updated_at = ? WHERE id = ?", now, now, device.id);
     } catch {
       // leave proxies as-is; offline marking is handled by relay presence
@@ -1803,6 +1824,17 @@ export class FederationService extends Service {
       keep.push(s.id.trim());
     }
     mcp.removeFederatedMcp(device.id, keep);
+  }
+
+  private async syncDeviceSearchDefaults(device: DeviceRow): Promise<void> {
+    const settings = this.settings;
+    if (!settings?.getGlobalSearchDefaults || !settings?.applyGlobalSearchDefaults) return;
+    const remote = await this.callPeer(device, "GET", "/api/v1/peer/search-defaults");
+    const local = settings.getGlobalSearchDefaults();
+    const remoteAt = typeof remote?.updatedAt === "string" ? remote.updatedAt : "";
+    const localAt = typeof local?.updatedAt === "string" ? local.updatedAt : "";
+    if (remoteAt && remoteAt > localAt) { settings.applyGlobalSearchDefaults(remote); return; }
+    if (localAt && localAt > remoteAt) await this.callPeer(device, "POST", "/api/v1/peer/search-defaults", local);
   }
 
   async syncDevicesNow(): Promise<void> {

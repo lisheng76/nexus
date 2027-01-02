@@ -5,6 +5,8 @@ export interface SearchSourceConfig {
   type: SearchSourceType;
   name: string;
   url?: string;
+  apiKey?: string;
+  hasApiKey?: boolean;
   enabled: boolean;
 }
 
@@ -52,11 +54,6 @@ export default function SearchSourcesEditor({ sources, onChange }: { sources: Se
   const remove = (index: number) => onChange(sources.filter((_, i) => i !== index));
   return (
     <div className="search-sources-editor">
-      {sources.length > 0 && (
-        <div className="search-source-head">
-          <span>启用</span><span>名称</span><span>类型</span><span>地址</span><span></span>
-        </div>
-      )}
       {sources.map((s, i) => (
         <div className="search-source-row" key={s.id}>
           <label className="search-source-enabled" title="启用">
@@ -64,25 +61,31 @@ export default function SearchSourcesEditor({ sources, onChange }: { sources: Se
           </label>
           <label className="search-source-field name">
             <span>名称</span>
-            <input value={s.name} onChange={(e) => update(i, { name: e.target.value })} placeholder="显示名称" />
+            <input value={s.name} onChange={(e) => update(i, { name: e.target.value })} placeholder="名称" />
           </label>
           <label className="search-source-field type">
             <span>类型</span>
             <select value={s.type} onChange={(e) => {
               const type = e.target.value as SearchSourceType;
-              update(i, { type, url: DEFAULT_URLS[type] ? (s.url || DEFAULT_URLS[type]) : undefined });
+              update(i, { type, url: DEFAULT_URLS[type] ? (s.url || DEFAULT_URLS[type]) : undefined, ...(type === "exa" ? {} : { apiKey: undefined, hasApiKey: undefined }) });
             }}>
               {TYPES.map((t) => <option key={t} value={t}>{TYPE_LABELS[t]}</option>)}
             </select>
           </label>
           <label className="search-source-field url">
             <span>地址</span>
-            <input value={s.url || ""} onChange={(e) => update(i, { url: e.target.value })} placeholder={s.type === "exa" ? "默认 https://mcp.exa.ai/mcp（可编辑）" : "https://..."} />
+            <input value={s.url || ""} onChange={(e) => update(i, { url: e.target.value })} placeholder={s.type === "exa" ? "默认 https://mcp.exa.ai/mcp" : "https://..."} />
           </label>
+          {s.type === "exa" && (
+            <label className="search-source-field key">
+              <span>API Key</span>
+              <input type="password" value={s.apiKey || ""} onChange={(e) => update(i, { apiKey: e.target.value })} placeholder={s.hasApiKey ? "已设置，留空保持不变" : "Exa API Key"} autoComplete="off" />
+            </label>
+          )}
           <div className="search-source-actions">
             <button type="button" className="small-btn" disabled={i === 0} onClick={() => move(i, -1)} title="上移">↑</button>
             <button type="button" className="small-btn" disabled={i === sources.length - 1} onClick={() => move(i, 1)} title="下移">↓</button>
-            <button type="button" className="danger small-btn" onClick={() => remove(i)}>删除</button>
+            <button type="button" className="danger small-btn" title="删除" onClick={() => remove(i)}>×</button>
           </div>
         </div>
       ))}

@@ -219,7 +219,7 @@ const MIGRATIONS: string[] = [
     base_url TEXT NOT NULL DEFAULT '',
     api_key_encrypted TEXT NOT NULL DEFAULT '',
     models_json TEXT NOT NULL DEFAULT '[]',
-    scope TEXT NOT NULL DEFAULT 'user' CHECK (scope IN ('system','user')),
+    scope TEXT NOT NULL DEFAULT 'user' CHECK (scope IN ('system','admin','user')),
     owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
@@ -410,6 +410,28 @@ const MIGRATIONS: string[] = [
   `,
   `
   ALTER TABLE users ADD COLUMN can_run_commands INTEGER NOT NULL DEFAULT 0;
+  `,
+  `
+  PRAGMA defer_foreign_keys = ON;
+  CREATE TABLE llm_providers_new (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'openai-compatible',
+    base_url TEXT NOT NULL DEFAULT '',
+    api_key_encrypted TEXT NOT NULL DEFAULT '',
+    models_json TEXT NOT NULL DEFAULT '[]',
+    scope TEXT NOT NULL DEFAULT 'user' CHECK (scope IN ('system','admin','user')),
+    owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    default_model TEXT NOT NULL DEFAULT '',
+    federation_device_id TEXT NOT NULL DEFAULT ''
+  );
+  INSERT INTO llm_providers_new (id, name, kind, base_url, api_key_encrypted, models_json, scope, owner_user_id, enabled, created_at, updated_at, default_model, federation_device_id)
+    SELECT id, name, kind, base_url, api_key_encrypted, models_json, scope, owner_user_id, enabled, created_at, updated_at, default_model, federation_device_id FROM llm_providers;
+  DROP TABLE llm_providers;
+  ALTER TABLE llm_providers_new RENAME TO llm_providers;
   `
 ];
 

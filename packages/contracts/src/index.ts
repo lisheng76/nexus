@@ -63,6 +63,10 @@ export interface SearchSourceConfig {
   type: SearchSourceType;
   name: string;
   url?: string;
+  /** Optional Exa API key (exa source only; write-only, never returned by the API). */
+  apiKey?: string;
+  /** Output-only hint that an Exa API key is stored; never persisted. */
+  hasApiKey?: boolean;
   enabled: boolean;
 }
 export function defaultSearchSources(searxngUrl = ""): SearchSourceConfig[] {
@@ -86,6 +90,16 @@ export interface SystemSettings {
   defaultLocale: string;
   telemetryEnabled: boolean;
   searchSources: SearchSourceConfig[];
+  searchResultCount: number;
+  webSearchEnabled: boolean;
+}
+export type SearchSettingsScope = "global" | "device" | "user";
+export interface ScopedSearchSettings {
+  scope: SearchSettingsScope;
+  sources: SearchSourceConfig[];
+  resultCount: number;
+  webSearchEnabled: boolean;
+  custom: boolean;
 }
 
 export const DEFAULT_SEARCH_RESULTS = 20;

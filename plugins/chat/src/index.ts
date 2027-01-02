@@ -606,7 +606,7 @@ export class ChatService extends Service {
       model = String(settings.llmModel).trim();
     }
     const accessible = (p: { scope: string; ownerUserId: string | null; enabled: boolean } | null) =>
-      !!p && p.enabled !== false && (user.role === "superadmin" || p.scope === "system" || p.ownerUserId === user.id);
+      !!p && p.enabled !== false && (user.role === "superadmin" || p.scope === "system" || p.scope === "admin" || p.ownerUserId === user.id);
     const tryProvider = (id: string, override: string) => {
       if (!id) return null;
       const provider = providers.getProviderById(id);

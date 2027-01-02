@@ -29,6 +29,9 @@ interface AuditLike {
   log(actor: Pick<UserPublic, "id" | "username"> | null, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>): void;
 }
 
+type ProviderScope = "system" | "admin" | "user";
+function normScope(v: unknown): ProviderScope { return v === "system" || v === "admin" ? v : "user"; }
+function scopeRank(scope: unknown): number { const s = normScope(scope); return s === "user" ? 0 : s === "admin" ? 1 : 2; }
 function parseModels(modelsJson: string | null | undefined): string[] {
   let models: string[] = [];
   try {
@@ -50,7 +53,7 @@ function publicProvider(r: any) {
     baseUrl: String(r.base_url || ""),
     models,
     defaultModel: defaultModel || models[0] || "",
-    scope: r.scope === "system" ? "system" : "user",
+    scope: normScope(r.scope),
     ownerUserId: r.owner_user_id ?? null,
     enabled: Number(r.enabled) !== 0,
     apiKeySet: !!r.api_key_encrypted,
@@ -79,9 +82,13 @@ export class ProvidersService extends Service {
     const http = ctx.http as HttpServer;
     http.get("/api/v1/providers", async (rc) => {
       const user = await this.requireUser(rc);
-      const rows = user.role === "superadmin"
-        ? this.db.all<any>("SELECT * FROM llm_providers ORDER BY scope DESC, name ASC")
-        : this.db.all<any>("SELECT * FROM llm_providers WHERE scope = 'system' OR owner_user_id = ? ORDER BY scope DESC, name ASC", user.id);
+      const rows = this.db.all<any>("SELECT * FROM llm_providers")
+        .filter((row) => {
+          if (user.role === "superadmin") return true;
+          const scope = normScope(row.scope);
+          return scope === "system" || scope === "admin" || row.owner_user_id === user.id;
+        })
+        .sort((a, b) => scopeRank(a.scope) - scopeRank(b.scope) || String(a.name || "").localeCompare(String(b.name || "")));
       rc.sendJson(200, {
         providers: rows.map((row) => {
           const p = publicProvider(row);
@@ -97,11 +104,16 @@ export class ProvidersService extends Service {
       const user = await this.requireUser(rc);
       const body = await rc.readJson();
       if (!isRecord(body)) throw new HttpError(400, "VALIDATION_ERROR", "JSON object required");
-      const scope = body.scope === "system" ? "system" : "user";
-      if (scope === "system" && user.role !== "superadmin") throw new HttpError(403, "FORBIDDEN", "Only superadmin can manage system providers");
-      const ownerUserId = scope === "system" ? null : (typeof body.ownerUserId === "string" && body.ownerUserId && user.role === "superadmin" ? body.ownerUserId : user.id);
-      const created = this.createProvider(user, { ...body, scope, ownerUserId });
-      this.audit?.log(user, "provider.create", "llm_provider", created.id, { name: created.name, scope });
+      const requestedScope = normScope(body.scope);
+      if (requestedScope === "system" && user.role !== "superadmin") throw new HttpError(403, "FORBIDDEN", "Only superadmin can manage system providers");
+      if (requestedScope === "admin" && user.role === "user") throw new HttpError(403, "FORBIDDEN", "Administrator scope requires an administrator");
+      const ownerUserId = requestedScope === "system"
+        ? null
+        : requestedScope === "admin"
+          ? user.id
+          : (typeof body.ownerUserId === "string" && body.ownerUserId && user.role === "superadmin" ? body.ownerUserId : user.id);
+      const created = this.createProvider(user, { ...body, scope: requestedScope, ownerUserId });
+      this.audit?.log(user, "provider.create", "llm_provider", created.id, { name: created.name, scope: created.scope });
       rc.sendJson(201, { provider: created });
     });
     http.patch("/api/v1/providers/:id", async (rc) => {
@@ -220,7 +232,13 @@ export class ProvidersService extends Service {
   }
   private assertCanManage(user: UserPublic, row: any): void {
     if (user.role === "superadmin") return;
-    if (row.scope !== "user" || row.owner_user_id !== user.id) throw new HttpError(403, "FORBIDDEN", "You can only manage your own providers");
+    const scope = normScope(row.scope);
+    if (scope === "system") throw new HttpError(403, "FORBIDDEN", "You can only manage your own providers");
+    if (scope === "admin") {
+      if (user.role !== "admin") throw new HttpError(403, "FORBIDDEN", "You can only manage your own providers");
+      return;
+    }
+    if (row.owner_user_id !== user.id) throw new HttpError(403, "FORBIDDEN", "You can only manage your own providers");
   }
   private decryptKey(encrypted: string): string {
     if (!encrypted) return "";
@@ -327,7 +345,7 @@ export class ProvidersService extends Service {
     if (!defaultModel && models.length) defaultModel = models[0];
     const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
     const encrypted = apiKey ? encryptSecret(apiKey, this.masterKey) : "";
-    const scope = body.scope === "system" ? "system" : "user";
+    const scope = normScope(body.scope);
     const ownerUserId = scope === "system" ? null : (typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : user.id);
     const enabled = body.enabled === undefined ? true : !!body.enabled;
     const id = newId("prv");
@@ -366,11 +384,18 @@ export class ProvidersService extends Service {
       params.push(patch.apiKey.trim() ? encryptSecret(patch.apiKey.trim(), this.masterKey) : "");
     }
     if (patch.scope !== undefined) {
-      if (patch.scope !== "system" && patch.scope !== "user") throw new HttpError(400, "VALIDATION_ERROR", "scope must be system or user");
-      if (user.role !== "superadmin") throw new HttpError(403, "FORBIDDEN", "Only superadmin can change scope");
+      if (patch.scope !== "system" && patch.scope !== "admin" && patch.scope !== "user") throw new HttpError(400, "VALIDATION_ERROR", "scope must be system, admin or user");
+      const currentScope = normScope(row.scope);
+      const nextScope = normScope(patch.scope);
+      if (user.role !== "superadmin") {
+        if (currentScope === "system" || nextScope === "system") throw new HttpError(403, "FORBIDDEN", "Only superadmin can change system scope");
+        if (user.role === "user" && nextScope !== currentScope) throw new HttpError(403, "FORBIDDEN", "Cannot change provider scope");
+      }
       sets.push("scope = ?");
-      params.push(patch.scope);
-      if (patch.scope === "system") { sets.push("owner_user_id = ?"); params.push(null); }
+      params.push(nextScope);
+      if (nextScope === "system") { sets.push("owner_user_id = ?"); params.push(null); }
+      else if (nextScope === "admin") { sets.push("owner_user_id = ?"); params.push(user.role === "admin" ? user.id : (row.owner_user_id ?? user.id)); }
+      else if (currentScope !== "user") { sets.push("owner_user_id = ?"); params.push(user.role === "admin" || user.role === "user" ? user.id : (row.owner_user_id ?? user.id)); }
     }
     if (sets.length) {
       sets.push("updated_at = ?");

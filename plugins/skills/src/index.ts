@@ -108,7 +108,7 @@ export class SkillsService extends Service {
       const user = await this.requireUser(rc);
       const scope = rc.query.get("scope") ? normScope(rc.query.get("scope")) : "";
       const q = String(rc.query.get("q") || "").trim().toLowerCase();
-      const rows = db.all<any>("SELECT * FROM skills ORDER BY updated_at DESC, created_at DESC");
+      const rows = db.all<any>("SELECT * FROM skills ORDER BY CASE scope WHEN 'user' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, updated_at DESC, created_at DESC");
       const grants = this.grantMap("skill", user.id);
       const mine=rc.query.get('catalog')==='mine';
       const items = rows
