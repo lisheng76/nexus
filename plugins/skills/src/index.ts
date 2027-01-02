@@ -144,7 +144,9 @@ export class SkillsService extends Service {
       );
       this.writeSkillFile(id, scope, name, description, content);
       this.auditLog(user, "skill.create", id, { scope, name });
-      rc.sendJson(201, { skill: rowToSkill(db.get<any>("SELECT * FROM skills WHERE id = ?", id), user, null) });
+      const created = db.get<any>("SELECT * FROM skills WHERE id = ?", id);
+      this.propagateSkill(created);
+      rc.sendJson(201, { skill: rowToSkill(created, user, null) });
     });
 
     http.post('/api/v1/skills/install',async rc=>{
@@ -323,7 +325,9 @@ export class SkillsService extends Service {
       );
       this.writeSkillFile(row.id, scope, name, description, content);
       this.auditLog(user, "skill.update", row.id, { scope, name, enabled });
-      rc.sendJson(200, { skill: rowToSkill(db.get<any>("SELECT * FROM skills WHERE id = ?", row.id), user, null) });
+      const updated = db.get<any>("SELECT * FROM skills WHERE id = ?", row.id);
+      this.propagateSkill(updated, String(row.name || ""));
+      rc.sendJson(200, { skill: rowToSkill(updated, user, null) });
     });
 
     http.delete("/api/v1/skills/:id", async (rc) => {
@@ -407,6 +411,41 @@ export class SkillsService extends Service {
   }
   private skillDir(scope: Scope, id: string): string {
     return join(this.db.dataDir, "skills", scope, id);
+  }
+  /** Higher-level skill edits become the new default for lower scopes with the same name. */
+  private propagateSkill(source: any, oldName?: string): void {
+    if (!source) return;
+    const sourceScope = normScope(source.scope);
+    const targets = sourceScope === "system" ? ["admin", "user"] : sourceScope === "admin" ? ["user"] : [];
+    if (!targets.length) return;
+    const matchName = String(oldName ?? source.name ?? "");
+    if (!matchName) return;
+    const lower = this.db.all<any>(
+      `SELECT * FROM skills WHERE scope IN (${targets.map(() => "?").join(",")}) AND lower(name) = lower(?) AND id <> ?`,
+      ...targets, matchName, String(source.id),
+    );
+    if (!lower.length) return;
+    const sourceDir = this.skillDir(sourceScope, String(source.id));
+    const sourceAssets = existsSync(sourceDir)
+      ? inventory(sourceDir).filter((f) => f.path.toLowerCase() !== "skill.md").map((f) => ({ path: f.path, data: readFileSync(fileAt(sourceDir, f.path)) }))
+      : [];
+    const now = nowIso();
+    for (const target of lower) {
+      this.db.run(
+        "UPDATE skills SET name = ?, description = ?, content = ?, tags_json = ?, enabled = ?, updated_at = ? WHERE id = ?",
+        String(source.name), String(source.description || ""), String(source.content || ""), String(source.tags_json || "[]"), Number(source.enabled) ? 1 : 0, now, target.id,
+      );
+      const targetScope = normScope(target.scope);
+      this.writeSkillFile(String(target.id), targetScope, String(source.name), String(source.description || ""), String(source.content || ""));
+      if (sourceAssets.length) {
+        const targetDir = this.skillDir(targetScope, String(target.id));
+        for (const asset of sourceAssets) {
+          const dest = join(targetDir, asset.path);
+          mkdirSync(dirname(dest), { recursive: true });
+          writeFileSync(dest, asset.data);
+        }
+      }
+    }
   }
   private writeSkillFile(id: string, scope: Scope, name: string, description: string, content: string) {
     try {

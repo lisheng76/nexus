@@ -86,7 +86,9 @@ export class MemoryService extends Service {
         id, title, content, JSON.stringify(tags), scope, scope === "system" ? null : user.id, enabled ? 1 : 0, now, now,
       );
       this.auditLog(user, "memory.create", id, { scope, title });
-      rc.sendJson(201, { memory: rowToMemory(db.get<any>("SELECT * FROM memories WHERE id = ?", id), user, null) });
+      const created = db.get<any>("SELECT * FROM memories WHERE id = ?", id);
+      this.propagateMemory(created);
+      rc.sendJson(201, { memory: rowToMemory(created, user, null) });
     });
 
     http.get("/api/v1/memories/:id", async (rc) => {
@@ -113,7 +115,9 @@ export class MemoryService extends Service {
         title, content, JSON.stringify(tags), scope, enabled ? 1 : 0, nowIso(), row.id,
       );
       this.auditLog(user, "memory.update", row.id, { scope, title, enabled });
-      rc.sendJson(200, { memory: rowToMemory(db.get<any>("SELECT * FROM memories WHERE id = ?", row.id), user, null) });
+      const updated = db.get<any>("SELECT * FROM memories WHERE id = ?", row.id);
+      this.propagateMemory(updated, String(row.title || ""));
+      rc.sendJson(200, { memory: rowToMemory(updated, user, null) });
     });
 
     http.delete("/api/v1/memories/:id", async (rc) => {
@@ -161,6 +165,27 @@ export class MemoryService extends Service {
     try { this.audit?.log(user, action, "memory", id, detail); } catch { /* ignore */ }
   }
   private requireUser(rc: RouteContext): Promise<UserPublic> { return (this.ctx as any).auth.requireUser(rc); }
+  /** Higher-level memory edits become the new default for lower scopes with the same title. */
+  private propagateMemory(source: any, oldTitle?: string): void {
+    if (!source) return;
+    const sourceScope = normScope(source.scope);
+    const targets = sourceScope === "system" ? ["admin", "user"] : sourceScope === "admin" ? ["user"] : [];
+    if (!targets.length) return;
+    const matchTitle = String(oldTitle ?? source.title ?? "");
+    if (!matchTitle) return;
+    const lower = this.db.all<any>(
+      `SELECT id FROM memories WHERE scope IN (${targets.map(() => "?").join(",")}) AND lower(title) = lower(?) AND id <> ?`,
+      ...targets, matchTitle, String(source.id),
+    );
+    if (!lower.length) return;
+    const now = nowIso();
+    for (const target of lower) {
+      this.db.run(
+        "UPDATE memories SET title = ?, content = ?, tags_json = ?, enabled = ?, updated_at = ? WHERE id = ?",
+        String(source.title), String(source.content || ""), String(source.tags_json || "[]"), Number(source.enabled) ? 1 : 0, now, String(target.id),
+      );
+    }
+  }
   private requireMemory(id: string): any {
     const row = this.db.get<any>("SELECT * FROM memories WHERE id = ?", id);
     if (!row) throw new HttpError(404, "MEMORY_NOT_FOUND", "Memory not found");

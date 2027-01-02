@@ -217,7 +217,9 @@ export class McpService extends Service {
       );
       this.auditLog(user, "mcp.create", id, { scope, name, transport });
       this.notifyPeers();
-      rc.sendJson(201, { server: this.rowToServer(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", id), user, null, true) });
+      const created = db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", id);
+      this.propagateMcp(created);
+      rc.sendJson(201, { server: this.rowToServer(created, user, null, true) });
     });
 
     http.get("/api/v1/mcp/servers/:id", async (rc) => {
@@ -250,7 +252,9 @@ export class McpService extends Service {
       );
       this.auditLog(user, "mcp.update", row.id, { scope, name, transport, enabled });
       this.notifyPeers();
-      rc.sendJson(200, { server: this.rowToServer(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", row.id), user, null, this.userSetting(user.id, row.id)) });
+      const updated = db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", row.id);
+      this.propagateMcp(updated, String(row.name || ""));
+      rc.sendJson(200, { server: this.rowToServer(updated, user, null, this.userSetting(user.id, row.id)) });
     });
 
     http.delete("/api/v1/mcp/servers/:id", async (rc) => {
@@ -277,12 +281,14 @@ export class McpService extends Service {
         db.run("UPDATE mcp_servers SET tools_json = ?, last_status = 'ok', last_error = '', last_checked_at = ?, updated_at = ? WHERE id = ?", JSON.stringify(result.tools), now, now, row.id);
         this.auditLog(user, "mcp.test", row.id, { tools: result.tools.length });
         this.notifyPeers();
+        this.propagateMcp(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", row.id), String(row.name || ""));
         rc.sendJson(200, { ok: true, tools: result.tools, serverInfo: result.serverInfo || null });
       } catch (e) {
         const msg = String((e as Error)?.message || e);
         const now = nowIso();
         db.run("UPDATE mcp_servers SET last_status = 'error', last_error = ?, last_checked_at = ?, updated_at = ? WHERE id = ?", msg.slice(0, 1000), now, now, row.id);
         this.auditLog(user, "mcp.test", row.id, { ok: false, error: msg.slice(0, 300) });
+        this.propagateMcp(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", row.id), String(row.name || ""));
         rc.sendJson(200, { ok: false, error: msg, tools: [] });
       }
     });
@@ -427,6 +433,30 @@ export class McpService extends Service {
     return { text };
   }
   private requireUser(rc: RouteContext): Promise<UserPublic> { return (this.ctx as any).auth.requireUser(rc); }
+  /** Higher-level MCP changes become the new default for lower scopes with the same name. */
+  private propagateMcp(source: any, oldName?: string): void {
+    if (!source) return;
+    const sourceScope = normScope(source.scope);
+    const targets = sourceScope === "system" ? ["admin", "user"] : sourceScope === "admin" ? ["user"] : [];
+    if (!targets.length) return;
+    const matchName = String(oldName ?? source.name ?? "");
+    if (!matchName) return;
+    const lower = this.db.all<any>(
+      `SELECT id FROM mcp_servers WHERE scope IN (${targets.map(() => "?").join(",")}) AND lower(name) = lower(?) AND id <> ? AND coalesce(federation_device_id, '') = ''`,
+      ...targets, matchName, String(source.id),
+    );
+    if (!lower.length) return;
+    const now = nowIso();
+    for (const target of lower) {
+      this.db.run(
+        `UPDATE mcp_servers SET name = ?, description = ?, transport = ?, command = ?, args_json = ?, env_encrypted = ?, url = ?, headers_encrypted = ?, enabled = ?, tools_json = ?, last_status = ?, last_error = ?, last_checked_at = ?, updated_at = ? WHERE id = ?`,
+        String(source.name), String(source.description || ""), String(source.transport || "stdio"), String(source.command || ""),
+        String(source.args_json || "[]"), String(source.env_encrypted || ""), String(source.url || ""), String(source.headers_encrypted || ""),
+        Number(source.enabled) ? 1 : 0, String(source.tools_json || "[]"), String(source.last_status || ""), String(source.last_error || ""),
+        source.last_checked_at ?? null, now, String(target.id),
+      );
+    }
+  }
   private requireServer(id: string): any {
     const row = this.db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", id);
     if (!row) throw new HttpError(404, "MCP_NOT_FOUND", "MCP server not found");

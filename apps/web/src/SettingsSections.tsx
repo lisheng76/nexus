@@ -364,6 +364,7 @@ export function ProvidersTab({ role }: { role: string }) {
       </section>
       <section className="card">
         <h3>供应商列表（{providers.length}）</h3>
+        <p className="muted small">包含当前账号可见的全部层级：用户个人优先，其次系统管理员（本机），最后超级管理员全局；系统管理员和超级管理员维护的供应商作为适用用户的默认供应商显示并可用。</p>
         <table className="table providers-table">
           <thead><tr><th>名称</th><th>Base URL</th><th>默认模型</th><th>模型</th><th>范围 / Key</th><th></th></tr></thead>
           <tbody>

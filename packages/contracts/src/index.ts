@@ -100,6 +100,12 @@ export interface ScopedSearchSettings {
   resultCount: number;
   webSearchEnabled: boolean;
   custom: boolean;
+  /** Effective source layer for each displayed setting. */
+  fieldSources?: {
+    sources: SearchSettingsScope;
+    resultCount: SearchSettingsScope;
+    webSearchEnabled: SearchSettingsScope;
+  };
 }
 
 export const DEFAULT_SEARCH_RESULTS = 20;

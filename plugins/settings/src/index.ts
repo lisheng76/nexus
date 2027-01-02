@@ -120,6 +120,17 @@ export class SettingsService extends Service {
       this.audit?.log(user, "settings.search.update", "search_settings", search.scope, { fields: Object.keys(body) });
       rc.sendJson(200, { search, preferences: this.getPreferences(user.id) });
     });
+    try {
+      if (this.readSetting("searchPropagationVersion") !== 1) {
+        const globalAt = this.readSetting("searchDefaultsUpdatedAt");
+        if (typeof globalAt === "string" && globalAt) {
+          for (const key of ["searchSources", "searchResultCount", "webSearchEnabled"]) {
+            this.db.run("DELETE FROM user_preferences WHERE key = ? AND updated_at < ?", key, globalAt);
+          }
+        }
+        this.setSettingValue("searchPropagationVersion", 1);
+      }
+    } catch { /* best-effort legacy cleanup */ }
   }
 
   private get db(): SqliteDatabase {
@@ -253,6 +264,41 @@ export class SettingsService extends Service {
     const personalSources = this.getPersonalSearchOverrides(userId).sources;
     return personalSources ?? deviceSources ?? systemSources;
   }
+  private clearLowerSearchOverrides(level: "global" | "device", field: "sources" | "count" | "enabled"): void {
+    const prefKey = field === "sources" ? "searchSources" : field === "count" ? "searchResultCount" : "webSearchEnabled";
+    if (level === "global") {
+      const settingKey = field === "sources" ? "deviceSearchSources" : field === "count" ? "deviceSearchResultCount" : "deviceWebSearchEnabled";
+      this.deleteSettingValue(settingKey);
+    }
+    this.db.run("DELETE FROM user_preferences WHERE key = ?", prefKey);
+  }
+  private searchFieldsChanged(role: string, userId: string, next: { sources?: SearchSourceConfig[] | null; resultCount?: number | null; webSearchEnabled?: boolean | null }): { sources: boolean; count: boolean; enabled: boolean } {
+    const system = this.getSystemSettings();
+    const device = this.getDeviceSearchOverrides();
+    const personal = role === "user" ? this.getPersonalSearchOverrides(userId) : {};
+    const base = role === "superadmin"
+      ? { sources: system.searchSources, count: system.searchResultCount, enabled: system.webSearchEnabled }
+      : role === "admin"
+        ? { sources: device.sources ?? system.searchSources, count: device.resultCount ?? system.searchResultCount, enabled: device.webSearchEnabled ?? system.webSearchEnabled }
+        : {
+          sources: (personal as any).sources ?? device.sources ?? system.searchSources,
+          count: (personal as any).resultCount ?? device.resultCount ?? system.searchResultCount,
+          enabled: (personal as any).webSearchEnabled ?? device.webSearchEnabled ?? system.webSearchEnabled,
+        };
+    const parent = role === "superadmin"
+      ? { sources: DEFAULT_SYSTEM_SETTINGS.searchSources, count: DEFAULT_SYSTEM_SETTINGS.searchResultCount, enabled: DEFAULT_SYSTEM_SETTINGS.webSearchEnabled }
+      : role === "admin"
+        ? { sources: system.searchSources, count: system.searchResultCount, enabled: system.webSearchEnabled }
+        : { sources: device.sources ?? system.searchSources, count: device.resultCount ?? system.searchResultCount, enabled: device.webSearchEnabled ?? system.webSearchEnabled };
+    const targetSources = next.sources === undefined ? base.sources : next.sources === null ? parent.sources : next.sources;
+    const targetCount = next.resultCount === undefined ? base.count : next.resultCount === null ? parent.count : next.resultCount;
+    const targetEnabled = next.webSearchEnabled === undefined ? base.enabled : next.webSearchEnabled === null ? parent.enabled : next.webSearchEnabled;
+    return {
+      sources: JSON.stringify(normalizeSearchSources(targetSources)) !== JSON.stringify(normalizeSearchSources(base.sources)),
+      count: targetCount !== base.count,
+      enabled: targetEnabled !== base.enabled,
+    };
+  }
   getScopedSearch(user: Pick<UserPublic, "id" | "role">): ScopedSearchSettings {
     const system = this.getSystemSettings();
     const device = this.getDeviceSearchOverrides();
@@ -260,10 +306,28 @@ export class SettingsService extends Service {
     const deviceCount = device.resultCount ?? system.searchResultCount;
     const deviceEnabled = device.webSearchEnabled ?? system.webSearchEnabled;
     if (user.role === "superadmin") {
-      return { scope: "global", sources: this.redactSearchSources(system.searchSources), resultCount: system.searchResultCount, webSearchEnabled: system.webSearchEnabled, custom: this.hasGlobalSearchOverride() };
+      return {
+        scope: "global",
+        sources: this.redactSearchSources(system.searchSources),
+        resultCount: system.searchResultCount,
+        webSearchEnabled: system.webSearchEnabled,
+        custom: this.hasGlobalSearchOverride(),
+        fieldSources: { sources: "global", resultCount: "global", webSearchEnabled: "global" },
+      };
     }
     if (user.role === "admin") {
-      return { scope: "device", sources: this.redactSearchSources(deviceSources), resultCount: deviceCount, webSearchEnabled: deviceEnabled, custom: Object.keys(device).length > 0 };
+      return {
+        scope: "device",
+        sources: this.redactSearchSources(deviceSources),
+        resultCount: deviceCount,
+        webSearchEnabled: deviceEnabled,
+        custom: Object.keys(device).length > 0,
+        fieldSources: {
+          sources: device.sources !== undefined ? "device" : "global",
+          resultCount: device.resultCount !== undefined ? "device" : "global",
+          webSearchEnabled: device.webSearchEnabled !== undefined ? "device" : "global",
+        },
+      };
     }
     const personal = this.getPersonalSearchOverrides(user.id);
     return {
@@ -272,6 +336,11 @@ export class SettingsService extends Service {
       resultCount: personal.resultCount ?? deviceCount,
       webSearchEnabled: personal.webSearchEnabled ?? deviceEnabled,
       custom: Object.keys(personal).length > 0,
+      fieldSources: {
+        sources: personal.sources !== undefined ? "user" : device.sources !== undefined ? "device" : "global",
+        resultCount: personal.resultCount !== undefined ? "user" : device.resultCount !== undefined ? "device" : "global",
+        webSearchEnabled: personal.webSearchEnabled !== undefined ? "user" : device.webSearchEnabled !== undefined ? "device" : "global",
+      },
     };
   }
   updateScopedSearch(user: Pick<UserPublic, "id" | "role">, patch: Record<string, unknown>): ScopedSearchSettings {
@@ -294,11 +363,15 @@ export class SettingsService extends Service {
     }
     if (patch.webSearchEnabled === null) webSearchEnabled = null;
     else if (patch.webSearchEnabled !== undefined) webSearchEnabled = asBoolean(patch.webSearchEnabled, "webSearchEnabled");
+    const changed = this.searchFieldsChanged(user.role, user.id, { sources, resultCount, webSearchEnabled });
     if (user.role === "superadmin") {
       if (sources !== undefined) { if (sources === null) this.deleteSettingValue("searchSources"); else this.setSettingValue("searchSources", sources); }
       if (resultCount !== undefined) { if (resultCount === null) this.deleteSettingValue("searchResultCount"); else this.setSettingValue("searchResultCount", resultCount); }
       if (webSearchEnabled !== undefined) { if (webSearchEnabled === null) this.deleteSettingValue("webSearchEnabled"); else this.setSettingValue("webSearchEnabled", webSearchEnabled); }
       if (sources !== undefined || resultCount !== undefined || webSearchEnabled !== undefined) {
+        if (changed.sources) this.clearLowerSearchOverrides("global", "sources");
+        if (changed.count) this.clearLowerSearchOverrides("global", "count");
+        if (changed.enabled) this.clearLowerSearchOverrides("global", "enabled");
         this.setSettingValue("searchDefaultsUpdatedAt", nowIso());
         this.notifyFederationSearchDefaults();
       }
@@ -306,6 +379,9 @@ export class SettingsService extends Service {
       if (sources !== undefined) { if (sources === null) this.deleteSettingValue("deviceSearchSources"); else this.setSettingValue("deviceSearchSources", sources); }
       if (resultCount !== undefined) { if (resultCount === null) this.deleteSettingValue("deviceSearchResultCount"); else this.setSettingValue("deviceSearchResultCount", resultCount); }
       if (webSearchEnabled !== undefined) { if (webSearchEnabled === null) this.deleteSettingValue("deviceWebSearchEnabled"); else this.setSettingValue("deviceWebSearchEnabled", webSearchEnabled); }
+      if (changed.sources) this.clearLowerSearchOverrides("device", "sources");
+      if (changed.count) this.clearLowerSearchOverrides("device", "count");
+      if (changed.enabled) this.clearLowerSearchOverrides("device", "enabled");
     } else {
       const now = nowIso();
       const write = (key: "searchSources" | "searchResultCount" | "webSearchEnabled", value: unknown) => {
@@ -344,10 +420,19 @@ export class SettingsService extends Service {
       const resultCount = payload.resultCount;
       if (typeof resultCount !== "number" || !Number.isInteger(resultCount) || resultCount < 1 || resultCount > MAX_SEARCH_RESULTS) return false;
       const webSearchEnabled = asBoolean(payload.webSearchEnabled, "webSearchEnabled");
+      const current = this.getSystemSettings();
+      const changed = {
+        sources: JSON.stringify(normalizeSearchSources(current.searchSources)) !== JSON.stringify(sources),
+        count: current.searchResultCount !== resultCount,
+        enabled: current.webSearchEnabled !== webSearchEnabled,
+      };
       this.setSettingValue("searchSources", sources);
       this.setSettingValue("searchResultCount", resultCount);
       this.setSettingValue("webSearchEnabled", webSearchEnabled);
       this.setSettingValue("searchDefaultsUpdatedAt", payload.updatedAt);
+      if (changed.sources) this.clearLowerSearchOverrides("global", "sources");
+      if (changed.count) this.clearLowerSearchOverrides("global", "count");
+      if (changed.enabled) this.clearLowerSearchOverrides("global", "enabled");
       return true;
     } catch { return false; }
   }

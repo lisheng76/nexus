@@ -510,31 +510,63 @@ test("Phase 28: search settings scope priority and Exa API key", async (t) => {
   assert.equal(clearedKey.data.search.sources[0].hasApiKey, undefined);
 
   await user1.api("PUT", "/api/v1/settings/search", { searchSources: null });
-  assert.equal((await user1.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
-  assert.equal((await user1.api("GET", "/api/v1/settings")).data.search.resultCount, 33);
+  const user1AfterReset = (await user1.api("GET", "/api/v1/settings")).data.search;
+  assert.equal(user1AfterReset.sources[0].hasApiKey, true);
+  assert.equal(user1AfterReset.resultCount, 33);
+  assert.equal(user1AfterReset.webSearchEnabled, true);
+  assert.deepEqual(user1AfterReset.fieldSources, { sources: "device", resultCount: "user", webSearchEnabled: "user" });
 
   await manager.api("PUT", "/api/v1/settings/search", { searchSources: null, searchResultCount: null, webSearchEnabled: null });
-  assert.equal((await user2.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
+  const user2AfterAdminReset = (await user2.api("GET", "/api/v1/settings")).data.search;
+  assert.equal(user2AfterAdminReset.sources[0].hasApiKey, true);
+  assert.equal(user2AfterAdminReset.resultCount, 11);
+  assert.equal(user2AfterAdminReset.custom, false);
+  assert.deepEqual(user2AfterAdminReset.fieldSources, { sources: "global", resultCount: "global", webSearchEnabled: "global" });
+  const user1AfterAdminReset = (await user1.api("GET", "/api/v1/settings")).data.search;
+  assert.equal(user1AfterAdminReset.resultCount, 11);
+  assert.equal(user1AfterAdminReset.webSearchEnabled, true);
+  assert.equal(user1AfterAdminReset.custom, true);
+  assert.deepEqual(user1AfterAdminReset.fieldSources, { sources: "global", resultCount: "global", webSearchEnabled: "user" });
   assert.equal((await admin.api("GET", "/api/v1/settings")).data.search.sources[0].hasApiKey, true);
 
-  // With local overrides cleared, a later superadmin global change updates admins and users
-  // that have no personal override, while an explicit personal override keeps precedence.
-  const globalAgain = await admin.api("PUT", "/api/v1/settings/search", { searchSources: [exa("global-key-2")], searchResultCount: 15, webSearchEnabled: false });
+  // A later superadmin global change overwrites lower-level search defaults, including saved
+  // user overrides, so every admin and user sees the new global values as the default.
+  const globalAgain = await admin.api("PUT", "/api/v1/settings/search", { searchSources: [exa("global-key-2")], searchResultCount: 15, webSearchEnabled: true });
   assert.equal(globalAgain.status, 200, JSON.stringify(globalAgain.data));
-  const managerAfterGlobal = (await manager.api("GET", "/api/v1/settings")).data.search;
-  assert.equal(managerAfterGlobal.sources[0].hasApiKey, true);
-  assert.equal(managerAfterGlobal.resultCount, 15);
-  assert.equal(managerAfterGlobal.webSearchEnabled, false);
-  assert.equal(managerAfterGlobal.custom, false);
-  const user2AfterGlobal = (await user2.api("GET", "/api/v1/settings")).data.search;
-  assert.equal(user2AfterGlobal.resultCount, 15);
-  assert.equal(user2AfterGlobal.webSearchEnabled, false);
-  assert.equal(user2AfterGlobal.custom, false);
-  const user1AfterGlobal = (await user1.api("GET", "/api/v1/settings")).data.search;
-  assert.equal(user1AfterGlobal.resultCount, 33);
-  assert.equal(user1AfterGlobal.webSearchEnabled, true);
-  assert.equal(user1AfterGlobal.sources[0].hasApiKey, true);
-  assert.equal(user1AfterGlobal.custom, true);
+  for (const client of [manager, user1, user2]) {
+    const res = (await client.api("GET", "/api/v1/settings")).data.search;
+    assert.equal(res.sources[0].apiKey, undefined);
+    assert.equal(res.sources[0].hasApiKey, true);
+    assert.equal(res.resultCount, 15);
+    assert.equal(res.webSearchEnabled, true);
+    assert.equal(res.custom, false);
+    assert.deepEqual(res.fieldSources, { sources: "global", resultCount: "global", webSearchEnabled: "global" });
+  }
+
+  // After a higher-level write, a new user change still takes priority for that user only.
+  await user1.api("PUT", "/api/v1/settings/search", { searchResultCount: 33, webSearchEnabled: false });
+  const user1Again = (await user1.api("GET", "/api/v1/settings")).data.search;
+  assert.equal(user1Again.resultCount, 33);
+  assert.equal(user1Again.webSearchEnabled, false);
+  assert.equal(user1Again.custom, true);
+  assert.deepEqual(user1Again.fieldSources, { sources: "global", resultCount: "user", webSearchEnabled: "user" });
+  assert.equal((await user2.api("GET", "/api/v1/settings")).data.search.resultCount, 15);
+  assert.equal((await user2.api("GET", "/api/v1/settings")).data.search.webSearchEnabled, true);
+
+  // A local administrator update becomes the default for local users and replaces their
+  // same-field overrides; a later admin write overwrites them again.
+  const deviceAgain = await manager.api("PUT", "/api/v1/settings/search", { searchSources: [exa("device-key-2")], searchResultCount: 25 });
+  assert.equal(deviceAgain.status, 200, JSON.stringify(deviceAgain.data));
+  const user1AfterDevice = (await user1.api("GET", "/api/v1/settings")).data.search;
+  assert.equal(user1AfterDevice.sources[0].hasApiKey, true);
+  assert.equal(user1AfterDevice.resultCount, 25);
+  assert.equal(user1AfterDevice.webSearchEnabled, false);
+  assert.deepEqual(user1AfterDevice.fieldSources, { sources: "device", resultCount: "device", webSearchEnabled: "user" });
+  const user2AfterDevice = (await user2.api("GET", "/api/v1/settings")).data.search;
+  assert.equal(user2AfterDevice.resultCount, 25);
+  assert.equal(user2AfterDevice.webSearchEnabled, true);
+  assert.equal(user2AfterDevice.custom, false);
+  assert.deepEqual(user2AfterDevice.fieldSources, { sources: "device", resultCount: "device", webSearchEnabled: "global" });
 });
 
 test("Phase 28: provider, skill, MCP and memory settings follow user > admin > system priority", async (t) => {
@@ -610,19 +642,48 @@ test("Phase 28: provider, skill, MCP and memory settings follow user > admin > s
   assert.deepEqual(orderedScopes(mcpList, "name", "PriorityMCP"), ["user", "admin", "system"]);
   assert.ok(!(await user2.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.scope === "user"));
 
-  // A local system-administrator update immediately changes the default seen by local users.
-  const adminSkillId = skillList.find((s) => s.scope === "admin" && s.name === "PrioritySkill").id;
-  const adminMemoryId = memoryList.find((m) => m.scope === "admin" && m.title === "PriorityMemory").id;
-  const adminMcpId = mcpList.find((s) => s.scope === "admin" && s.name === "PriorityMCP").id;
-  assert.equal((await manager.api("PATCH", `/api/v1/skills/${adminSkillId}`, { description: "ADM_SKILL_UPDATED" })).status, 200);
-  assert.equal((await manager.api("PATCH", `/api/v1/memories/${adminMemoryId}`, { content: "ADM_MEM_UPDATED" })).status, 200);
-  assert.equal((await manager.api("PATCH", `/api/v1/mcp/servers/${adminMcpId}`, { url: "https://updated.example.invalid/mcp" })).status, 200);
-  const user2Skill = (await user2.api("GET", "/api/v1/skills")).data.skills.find((s) => s.id === adminSkillId);
+  // Higher-level writes propagate as defaults to lower-scoped same-name/title resources,
+  // while a later user edit still takes precedence for that user.
+  const ids = (items, field, value) => Object.fromEntries(items.filter((x) => (x[field] === value)).map((x) => [x.scope, x.id]));
+  const skillIds = ids(skillList, "name", "PrioritySkill");
+  const memoryIds = ids(memoryList, "title", "PriorityMemory");
+  const mcpIds = ids(mcpList, "name", "PriorityMCP");
+  assert.equal((await admin.api("PATCH", `/api/v1/skills/${skillIds.system}`, { description: "SYS_SKILL_UPDATED" })).status, 200);
+  assert.equal((await admin.api("PATCH", `/api/v1/memories/${memoryIds.system}`, { content: "SYS_MEM_UPDATED" })).status, 200);
+  assert.equal((await admin.api("PATCH", `/api/v1/mcp/servers/${mcpIds.system}`, { url: "https://sys-updated.example.invalid/mcp" })).status, 200);
+  const managerSkillsAfterSys = (await manager.api("GET", "/api/v1/skills")).data.skills;
+  const managerMemoriesAfterSys = (await manager.api("GET", "/api/v1/memories")).data.memories;
+  const managerMcpAfterSys = (await manager.api("GET", "/api/v1/mcp/servers")).data.servers;
+  assert.equal(managerSkillsAfterSys.find((s) => s.id === skillIds.admin).description, "SYS_SKILL_UPDATED");
+  assert.equal(managerMemoriesAfterSys.find((m) => m.id === memoryIds.admin).content, "SYS_MEM_UPDATED");
+  assert.equal(managerMcpAfterSys.find((s) => s.id === mcpIds.admin).url, "https://sys-updated.example.invalid/mcp");
+  const user1SkillsAfterSys = (await user1.api("GET", "/api/v1/skills")).data.skills;
+  const user1MemoriesAfterSys = (await user1.api("GET", "/api/v1/memories")).data.memories;
+  const user1McpAfterSys = (await user1.api("GET", "/api/v1/mcp/servers")).data.servers;
+  assert.equal(user1SkillsAfterSys.find((s) => s.id === skillIds.admin).description, "SYS_SKILL_UPDATED");
+  assert.equal(user1SkillsAfterSys.find((s) => s.id === skillIds.user).description, "SYS_SKILL_UPDATED");
+  assert.equal(user1MemoriesAfterSys.find((m) => m.id === memoryIds.user).content, "SYS_MEM_UPDATED");
+  assert.equal(user1McpAfterSys.find((s) => s.id === mcpIds.user).url, "https://sys-updated.example.invalid/mcp");
+  assert.equal((await manager.api("PATCH", `/api/v1/skills/${skillIds.admin}`, { description: "ADM_SKILL_UPDATED" })).status, 200);
+  assert.equal((await manager.api("PATCH", `/api/v1/memories/${memoryIds.admin}`, { content: "ADM_MEM_UPDATED" })).status, 200);
+  assert.equal((await manager.api("PATCH", `/api/v1/mcp/servers/${mcpIds.admin}`, { url: "https://updated.example.invalid/mcp" })).status, 200);
+  const user2Skill = (await user2.api("GET", "/api/v1/skills")).data.skills.find((s) => s.id === skillIds.admin);
   assert.equal(user2Skill.description, "ADM_SKILL_UPDATED");
-  const user2Memory = (await user2.api("GET", "/api/v1/memories")).data.memories.find((m) => m.id === adminMemoryId);
+  const user2Memory = (await user2.api("GET", "/api/v1/memories")).data.memories.find((m) => m.id === memoryIds.admin);
   assert.equal(user2Memory.content, "ADM_MEM_UPDATED");
-  const user2Mcp = (await user2.api("GET", "/api/v1/mcp/servers")).data.servers.find((s) => s.id === adminMcpId);
+  const user2Mcp = (await user2.api("GET", "/api/v1/mcp/servers")).data.servers.find((s) => s.id === mcpIds.admin);
   assert.equal(user2Mcp.url, "https://updated.example.invalid/mcp");
+  const user1SkillAfterAdmin = (await user1.api("GET", "/api/v1/skills")).data.skills.find((s) => s.id === skillIds.user);
+  assert.equal(user1SkillAfterAdmin.description, "ADM_SKILL_UPDATED");
+  const user1MemoryAfterAdmin = (await user1.api("GET", "/api/v1/memories")).data.memories.find((m) => m.id === memoryIds.user);
+  assert.equal(user1MemoryAfterAdmin.content, "ADM_MEM_UPDATED");
+  const user1McpAfterAdmin = (await user1.api("GET", "/api/v1/mcp/servers")).data.servers.find((s) => s.id === mcpIds.user);
+  assert.equal(user1McpAfterAdmin.url, "https://updated.example.invalid/mcp");
+  // User edits after the higher-level write override only that user again.
+  assert.equal((await user1.api("PATCH", `/api/v1/skills/${skillIds.user}`, { description: "USR_SKILL_AGAIN", content: "# USR_AGAIN" })).status, 200);
+  assert.equal((await user1.api("PATCH", `/api/v1/memories/${memoryIds.user}`, { content: "USR_MEM_AGAIN" })).status, 200);
+  assert.equal((await user1.api("PATCH", `/api/v1/mcp/servers/${mcpIds.user}`, { url: "https://user-again.example.invalid/mcp" })).status, 200);
+  assert.equal((await user2.api("GET", "/api/v1/memories")).data.memories.find((m) => m.id === memoryIds.admin).content, "ADM_MEM_UPDATED");
 
   const chat = await user1.api("POST", "/api/v1/chat/sessions", { agentId: "echo" });
   assert.equal(chat.status, 201, JSON.stringify(chat.data));
@@ -636,7 +697,7 @@ test("Phase 28: provider, skill, MCP and memory settings follow user > admin > s
     if (finalMsg && finalMsg.status !== "streaming") break;
   }
   const prompt = (finalMsg?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
-  assert.ok(prompt.includes("USR_SKILL_DESC") && !prompt.includes("ADM_SKILL_DESC") && !prompt.includes("SYS_SKILL_DESC"), prompt.slice(0, 1000));
-  assert.ok(prompt.includes("USR_MEM_CONTENT") && !prompt.includes("ADM_MEM_CONTENT") && !prompt.includes("SYS_MEM_CONTENT"), prompt.slice(0, 1000));
+  assert.ok(prompt.includes("USR_SKILL_AGAIN") && !prompt.includes("ADM_SKILL_UPDATED") && !prompt.includes("SYS_SKILL_UPDATED"), prompt.slice(0, 1000));
+  assert.ok(prompt.includes("USR_MEM_AGAIN") && !prompt.includes("ADM_MEM_UPDATED") && !prompt.includes("SYS_MEM_UPDATED"), prompt.slice(0, 1000));
   assert.equal((prompt.match(/PriorityMCP/g) || []).length, 1, prompt.slice(0, 1000));
 });

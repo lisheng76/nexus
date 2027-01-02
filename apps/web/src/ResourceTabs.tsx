@@ -16,6 +16,30 @@ function canUseScope(role: string, scope: string): boolean {
   return scope === "user";
 }
 
+function effectiveMarks<T extends { id: string }>(items: T[], key: (item: T) => string) {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const k = key(item).trim().toLowerCase();
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  const effective = new Set<string>();
+  const shadowed = new Set<string>();
+  for (const item of items) {
+    const k = key(item).trim().toLowerCase();
+    if ((counts.get(k) || 0) > 1) duplicates.add(k);
+    if (!seen.has(k)) { seen.add(k); effective.add(item.id); }
+    else shadowed.add(item.id);
+  }
+  return { duplicates, effective, shadowed };
+}
+
+function EffectiveBadge({ duplicate, active }: { duplicate: boolean; active: boolean }) {
+  if (!duplicate) return null;
+  return <div className="muted small">{active ? "当前生效" : "已被高优先级覆盖"}</div>;
+}
+
 export function SkillsTab({ role }: { role: string }) {
   const editor=useRef<HTMLElement>(null);
   const [filter,setFilter]=useState('');
@@ -66,6 +90,7 @@ export function SkillsTab({ role }: { role: string }) {
     try { await api(`/api/v1/skills/${s.id}`, { method: "DELETE" }); if(editing?.id===s.id){setEditing(null);setShowForm(false);} setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
   }
   const regular=items.filter(s=>[s.name,s.description,...s.tags].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  const skillMarks=effectiveMarks(items.filter(s=>!s.fromMemory),s=>String(s.name||''));
   const readonly=!!editing&&!editing.canManage;
   return (
     <div className="stack">
@@ -92,7 +117,7 @@ export function SkillsTab({ role }: { role: string }) {
                 <td><button type="button" className="skill-link" onClick={()=>startEdit(s)}>{s.name}</button><div className="muted small">{s.description}</div></td>
                 <td>{s.builtin?'内置':SCOPE_LABEL[s.scope] || s.scope}</td>
                 <td className="muted small">{(s.tags || []).join(", ") || "-"}</td>
-                <td>{s.enabled ? "启用" : "禁用"}</td>
+                <td>{s.enabled ? "启用" : "禁用"}<EffectiveBadge duplicate={skillMarks.duplicates.has(String(s.name||'').trim().toLowerCase())} active={skillMarks.effective.has(s.id)} /></td>
                 <td>{s.canManage ? <><button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></> : s.builtin?<a href="/api/v1/skills/agent-self-improvement/download" download>下载 ZIP</a>:<span className="muted small">只读</span>}</td>
               </tr>
             ))}
@@ -159,6 +184,7 @@ export function MemoryTab({ role }: { role: string }) {
     if (!confirm(`删除记忆 ${m.title}？`)) return;
     try { await api(`/api/v1/memories/${m.id}`, { method: "DELETE" }); setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
   }
+  const memoryMarks=effectiveMarks(items,m=>String(m.title||''));
   return (
     <div className="stack">
       {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
@@ -174,7 +200,7 @@ export function MemoryTab({ role }: { role: string }) {
                 <td><b>{m.title}</b><div className="muted small">{String(m.content || "").slice(0, 120)}</div></td>
                 <td>{SCOPE_LABEL[m.scope] || m.scope}</td>
                 <td className="muted small">{(m.tags || []).join(", ") || "-"}</td>
-                <td>{m.enabled ? "启用" : "禁用"}</td>
+                <td>{m.enabled ? "启用" : "禁用"}<EffectiveBadge duplicate={memoryMarks.duplicates.has(String(m.title||'').trim().toLowerCase())} active={memoryMarks.effective.has(m.id)} /></td>
                 <td>{m.canManage ? <><button className="small-btn" type="button" onClick={() => startEdit(m)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(m)}>删除</button></> : <span className="muted small">只读</span>}</td>
               </tr>
             ))}
@@ -276,6 +302,7 @@ export function McpTab({ role }: { role: string }) {
     if (!confirm(`删除 MCP 服务 ${s.name}？`)) return;
     try { await api(`/api/v1/mcp/servers/${s.id}`, { method: "DELETE" }); setMsg("已删除"); await load(); } catch (e) { setErr(errMessage(e)); }
   }
+  const mcpMarks=effectiveMarks(items,s=>String(s.name||''));
   return (
     <div className="stack">
       {err && <div className="banner error">{err}<button className="small-btn" type="button" onClick={() => setErr("")}>关闭</button></div>}
@@ -291,7 +318,7 @@ export function McpTab({ role }: { role: string }) {
                 <td><b>{s.name}</b><div className="muted small">{s.description}</div></td>
                 <td>{s.remote ? <span className="tag">{s.federationDeviceName || s.federationDeviceId}</span> : <span className="muted small">本机</span>}</td>
                 <td>{s.transport}</td>
-                <td>{SCOPE_LABEL[s.scope] || s.scope}{s.scope === "user" && <div className="muted small">仅本人可见</div>}</td>
+                <td>{SCOPE_LABEL[s.scope] || s.scope}{s.scope === "user" && <div className="muted small">仅本人可见</div>}<EffectiveBadge duplicate={mcpMarks.duplicates.has(String(s.name||'').trim().toLowerCase())} active={mcpMarks.effective.has(s.id)} /></td>
                 <td className="muted small">{s.lastStatus === "ok" ? `正常 · ${(s.tools || []).map((t: any) => t.name).join(", ")}` : s.lastStatus === "error" ? `失败：${s.lastError}` : "未测试"}</td>
                 <td>
                   <div className="actions">

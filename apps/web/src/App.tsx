@@ -75,6 +75,11 @@ type SearchSettings = {
   resultCount: number;
   webSearchEnabled: boolean;
   custom: boolean;
+  fieldSources?: {
+    sources: "global" | "device" | "user";
+    resultCount: "global" | "device" | "user";
+    webSearchEnabled: "global" | "device" | "user";
+  };
 };
 const SEARCH_SCOPE_LABEL: Record<SearchSettings["scope"], string> = { global: "超级管理员全局", device: "系统管理员（本机）", user: "用户个人" };
 const SEARCH_SCOPE_NOTE: Record<SearchSettings["scope"], string> = {
@@ -194,6 +199,7 @@ function GeneralTab({ user, system, preferences, search, isAdmin, onUserUpdated,
   const [newPassword, setNewPassword] = useState("");
   const [prefs, setPrefs] = useState<Preferences>(preferences);
   const [searchSources, setSearchSources] = useState<SearchSourceConfig[]>(search.sources ?? []);
+  const searchFieldSources = search.fieldSources ?? { sources: search.scope, resultCount: search.scope, webSearchEnabled: search.scope };
   const [resultCount, setResultCount] = useState(String(search.resultCount ?? 20));
   const [remoteLimit, setRemoteLimit] = useState(() => splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES).value);
   const [remoteUnit, setRemoteUnit] = useState<"GB" | "MB">(() => splitRemoteLimit(preferences.remoteTransferMaxBytes ?? DEFAULT_REMOTE_TRANSFER_BYTES).unit);
@@ -428,7 +434,7 @@ function GeneralTab({ user, system, preferences, search, isAdmin, onUserUpdated,
           <span className="muted small">1–50 条，默认 20 条。实际数量取决于相关结果。</span>
         </label>
         <p className="muted small">
-          当前作用域：{SEARCH_SCOPE_LABEL[search.scope]}（{SEARCH_SCOPE_NOTE[search.scope]}）。{search.custom ? "已自定义" : "沿用上级默认"}；发生冲突和差异时优先级从高到低为：用户设置 &gt; 系统管理员设置 &gt; 超级管理员全局设置（具体用户优先使用用户级设置，其次系统管理员设置，最后超级管理员全局设置）。搜索时按列表从上到下依次尝试，前面的来源满足条件后不再使用后面的来源。
+          当前作用域：{SEARCH_SCOPE_LABEL[search.scope]}（{SEARCH_SCOPE_NOTE[search.scope]}）。以下显示当前生效设置：搜索源来自「{SEARCH_SCOPE_LABEL[searchFieldSources.sources]}」，返回条数来自「{SEARCH_SCOPE_LABEL[searchFieldSources.resultCount]}」，内置搜索工具开关来自「{SEARCH_SCOPE_LABEL[searchFieldSources.webSearchEnabled]}」。{search.custom ? "当前层已自定义" : "当前层沿用上级默认"}；发生冲突和差异时优先级从高到低为：用户设置 &gt; 系统管理员设置 &gt; 超级管理员全局设置（具体用户优先使用用户级设置，其次系统管理员设置，最后超级管理员全局设置）。搜索时按列表从上到下依次尝试，前面的来源满足条件后不再使用后面的来源。
         </p>
         {sourcesMsg && <div className="banner ok">{sourcesMsg}</div>}
         {sourcesErr && <div className="banner error">{sourcesErr}</div>}
@@ -959,6 +965,7 @@ export default function App() {
           resultCount: s.preferences.searchResultCount ?? 20,
           webSearchEnabled: s.preferences.webSearchEnabled ?? true,
           custom: !!s.preferences.searchSources,
+          fieldSources: { sources: "user", resultCount: "user", webSearchEnabled: "user" },
         });
         const ag = await api<{ agents: Agent[] }>("/api/v1/agents");
         setAvailableAgents(ag.agents);
