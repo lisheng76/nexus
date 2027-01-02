@@ -447,6 +447,17 @@ test('built-in Exa ignores remote Exa MCP servers and uses the local device chan
   assert.equal(seen.spec.url,'https://mcp.exa.ai/mcp');
 });
 
+test('built-in Exa uses the edited Exa source URL when configured',async t=>{
+  webSearch.reset();t.after(()=>webSearch.reset());
+  let seen=null;
+  t.mock.method(getMcpPool(),'httpRpc',async(spec,id,method,params)=>{seen={spec,method,params};return {result:{content:[{type:'text',text:'Title: 自定义 Exa 结果\nURL: https://example.org/exa-custom\n自定义 Exa 内容说明'}]}};});
+  const config=[{id:'exa',type:'exa',name:'Exa',url:'https://exa.example.org/mcp?exaApiKey=abc',enabled:true}];
+  const out=await webSearch('自定义 Exa',3,'custom-exa-user',false,'',undefined,config);
+  assert.match(out,/搜索来源：Exa/);assert.match(out,/example\.org\/exa-custom/);
+  assert.equal(seen.spec.url,'https://exa.example.org/mcp?exaApiKey=abc');
+  assert.deepEqual(seen.spec.headers,{});
+});
+
 test('built-in Exa reuses configured local Exa MCP url and headers',async t=>{
   webSearch.reset();t.after(()=>webSearch.reset());
   let seen=null;

@@ -621,7 +621,10 @@ function exaPayloadText(raw: string) {
   return text;
 }
 
-function exaSource(name: string, route?: ExaRoute): Source {
+const DEFAULT_EXA_URL = "https://mcp.exa.ai/mcp";
+
+function exaSource(name: string, route?: ExaRoute, configUrl?: string): Source {
+  const customUrl = configUrl?.trim() && configUrl.trim().replace(/\/+$/, "") !== DEFAULT_EXA_URL ? configUrl.trim() : "";
   const callHttp = async (url: string, headers: Record<string, string>, timeoutMs: number, query: string, numResults: number) => {
     const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url, headers }, 3, "tools/call",
       { name: "web_search_exa", arguments: { query, numResults } }, timeoutMs);
@@ -633,12 +636,12 @@ function exaSource(name: string, route?: ExaRoute): Source {
   };
   const anonymous = (query: string, numResults: number) => {
     const key=process.env.NEXUS_EXA_API_KEY?.trim()||process.env.EXA_API_KEY?.trim();
-    const url = "https://mcp.exa.ai/mcp"+(key?'?exaApiKey='+encodeURIComponent(key):'');
+    const url = DEFAULT_EXA_URL+(key?'?exaApiKey='+encodeURIComponent(key):'');
     return callHttp(url, {}, 7000, query, numResults);
   };
   const configured = (query: string, numResults: number) => {
-    const url = String(route?.url || "https://mcp.exa.ai/mcp");
-    return callHttp(url, route?.headers || {}, route?.timeoutMs ?? 10000, query, numResults);
+    const url = customUrl || String(route?.url || DEFAULT_EXA_URL);
+    return callHttp(url, customUrl ? {} : (route?.headers || {}), route?.timeoutMs ?? 10000, query, numResults);
   };
   const once = async (run: () => Promise<string>) => {
     try { return await run(); }
@@ -649,13 +652,16 @@ function exaSource(name: string, route?: ExaRoute): Source {
     }
   };
   return { name, kind: "exa", async run(query, numResults) {
-    const primary = route?.url
-      ? () => configured(query, numResults)
-      : () => anonymous(query, numResults);
+    const routeUrl = String(route?.url || "").trim();
+  const routeDiffers = !!routeUrl && (routeUrl.replace(/\/+$/, "") !== DEFAULT_EXA_URL || Object.keys(route?.headers || {}).length > 0);
+  const hasPrimaryRoute = !!(customUrl || routeUrl);
+  const primary = hasPrimaryRoute
+    ? () => configured(query, numResults)
+    : () => anonymous(query, numResults);
     try {
       return await once(primary);
     } catch (error) {
-      if (!route?.url) throw error;
+      if (!customUrl && !routeDiffers) throw error;
       try {
         return await once(() => anonymous(query, numResults));
       } catch (fallbackError) {
@@ -833,7 +839,7 @@ function withReliableFallback(source:Source,bingRoute:BingRoute|undefined,searxn
 
 function sourceFromConfig(cfg:SearchSourceConfig, exaRoute?:ExaRoute, bingRoute?:BingRoute, searxngUrl=''):Source|undefined{
   if(!cfg.enabled)return undefined;
-  if(cfg.type==='exa')return exaSource(cfg.name, exaRoute);
+  if(cfg.type==='exa')return exaSource(cfg.name, exaRoute, cfg.url);
   if(cfg.type==='searxng')return cfg.url?searxngSource(cfg.url,cfg.name):undefined;
   if(cfg.type==='duckduckgo'){
     const base=cfg.url||defaultSearchSources('').find(s=>s.type==='duckduckgo')?.url||'';

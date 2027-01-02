@@ -77,7 +77,7 @@ export default function SearchSourcesEditor({ sources, onChange }: { sources: Se
           </label>
           <label className="search-source-field url">
             <span>地址</span>
-            <input value={s.url || ""} disabled={s.type === "exa"} onChange={(e) => update(i, { url: e.target.value })} placeholder={s.type === "exa" ? "内置" : "https://..."} />
+            <input value={s.url || ""} onChange={(e) => update(i, { url: e.target.value })} placeholder={s.type === "exa" ? "默认 https://mcp.exa.ai/mcp（可编辑）" : "https://..."} />
           </label>
           <div className="search-source-actions">
             <button type="button" className="small-btn" disabled={i === 0} onClick={() => move(i, -1)} title="上移">↑</button>

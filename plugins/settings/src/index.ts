@@ -39,7 +39,7 @@ function normalizeSearchSources(value: unknown): SearchSourceConfig[] {
     const type = item.type as SearchSourceType;
     const name = asString(item.name, `searchSources[${index}].name`, { min: 1, max: 60 });
     const url = item.url === undefined || item.url === "" ? undefined : asString(item.url, `searchSources[${index}].url`, { min: 1, max: 500 });
-    if (type !== "exa" && url !== undefined) {
+    if (url !== undefined) {
       let parsed: URL;
       try { parsed = new URL(url); } catch { throw new HttpError(400, "VALIDATION_ERROR", `invalid search source url: ${url}`); }
       if (!/^https?:$/.test(parsed.protocol)) throw new HttpError(400, "VALIDATION_ERROR", "search source url must use http or https");

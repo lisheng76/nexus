@@ -190,6 +190,13 @@ test("Phase 0: gateway, auth, RBAC, agent grants, settings, plugins and web UI",
   assert.equal(personal.remoteTransferMaxBytes,512*1024*1024);
   assert.deepEqual(personal.toolPriority,["mcp","builtin","skill"]);
   assert.equal(personal.searchSources,undefined);
+  const exaCustom=[{id:'exa',type:'exa',name:'Exa',url:'https://example.org/mcp?exaApiKey=test',enabled:true}];
+  assert.equal((await api('PUT','/api/v1/settings/preferences',{searchSources:exaCustom})).status,200);
+  assert.equal((await api('GET','/api/v1/settings')).data.preferences.searchSources[0].url,'https://example.org/mcp?exaApiKey=test');
+  for(const badUrl of ['not-a-url','ftp://example.org/mcp']){
+    assert.equal((await api('PUT','/api/v1/settings/preferences',{searchSources:[{...exaCustom[0],url:badUrl}]})).status,400);
+  }
+  assert.equal((await api('PUT','/api/v1/settings/preferences',{searchSources:null})).status,200);
   const prefs = await api("PUT", "/api/v1/settings/preferences", { theme: "dark", ttsVoice: "zh-CN-YunxiNeural", promptSuggestionsEnabled: false, promptSuggestionsCount: 3 });
   assert.equal(prefs.status, 200);
   assert.equal(prefs.data.preferences.theme, "dark");
