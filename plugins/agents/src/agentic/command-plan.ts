@@ -15,7 +15,7 @@ export function isolatedLauncher(command:string):string{
 }
 
 export function shellAdvice(){
-  return process.platform==='win32'?'命令在工作区根目录由 Windows cmd.exe 执行。用 write_file 写脚本，禁止用 heredoc 或把多行代码塞进 -c，避免 Unix 管道。':'在工作区根目录执行。多行程序先用 write_file 保存为脚本。';
+  return process.platform==='win32'?'所有工具共享当前会话工作区：优先使用工作区相对路径，用 write_file 写脚本，禁止 heredoc 或把多行代码塞进 -c（Windows 下多行 run_command 会被拒绝），执行脚本用单行命令，避免 Unix 管道。':'所有工具共享当前会话工作区：优先使用工作区相对路径，多行程序先用 write_file 保存为脚本，再用单行命令执行。';
 }
 
 // Limit only an ordinary foreground GET. Do not modify uploads, downloads,

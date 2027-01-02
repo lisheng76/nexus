@@ -1130,3 +1130,13 @@ test('disabling built-in web search removes web_search and bypasses forced searc
   assert.match(bodies[0].messages[0].content,/内置网络搜索工具已关闭/);
   assert.match(out.text,/无法联网/);
 });
+
+test('Windows run_command rejects multi-line commands instead of silently succeeding',async t=>{
+  if(process.platform!=='win32')return t.skip('Windows cmd only');
+  const workspace=await mkdtemp(join(tmpdir(),'li-cmd-multiline-'));
+  t.after(()=>rm(workspace,{recursive:true,force:true}));
+  const runCommand=BUILTIN_TOOLS.find(b=>b.name==='run_command');
+  const result=await runCommand.exec({workspace,userRole:'superadmin',canRunCommands:true},{command:'python -c "\nprint(123)\n"'});
+  assert.equal(result.isError,true);
+  assert.match(result.text,/多行|write_file/);
+});

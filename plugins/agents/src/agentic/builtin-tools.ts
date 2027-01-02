@@ -150,6 +150,9 @@ async function runShellCommand(ctx: AgenticContext, command: string, timeoutSec:
   if (ctx.shared || (ctx.childMode ? ctx.childMode!=='run' : !canRunHostCommands(ctx))) return err('当前任务未授权执行宿主命令');
   const trimmed = String(command || "").trim();
   if (!trimmed) throw new Error("command is required");
+  if (process.platform === "win32" && /[\r\n]/.test(trimmed)) {
+    return err('Windows 下 run_command 不支持多行命令（cmd.exe 会静默不执行，且可能返回成功）。请先用 write_file 把多行内容写入工作区脚本（例如 scripts/run.py 或 model.dat），再用单行 run_command 执行该脚本。');
+  }
   if (/(?:^|[;&|\n(]|\s)(?:del|erase|rm|move|mv|ren|rename|Remove-Item|Move-Item|Rename-Item)\b[^;&|\n]*\.py\b|(?:os|shutil|pathlib)\.(?:rename|move|remove|replace)\([^\n]*\.py\b/i.test(trimmed) && !/删除|移动|重命名|移除|\b(?:delete|remove|rename|move)\b/i.test(ctx.originalRequest||''))
     return err('不能为修复导入冲突删除或移走已有模块，请隔离运行环境');
   for (const [re, label] of DANGEROUS_PATTERNS) {
@@ -471,7 +474,7 @@ export const BUILTIN_TOOLS: ToolDef[] = [
   },
   {
     name: "run_command",
-    description: "在工作区目录执行 shell 命令（Windows 用 cmd /c，其他用 sh -c）。默认超时 60 秒（可调，最大 300）。输出限 32000 字符。危险命令（删除、格式化、注册表、下载执行等）会被安全策略拒绝。",
+    description: "在工作区目录执行 shell 命令（Windows 用 cmd /c，其他用 sh -c）。默认超时 60 秒（可调，最大 300）。输出限 32000 字符。危险命令（删除、格式化、注册表、下载执行等）会被安全策略拒绝。Windows 下不接受多行命令：多行脚本请先用 write_file 写入工作区，再用单行命令执行。",
     inputSchema: { type: "object", properties: { command: str("command", "要执行的 shell 命令"), timeoutSeconds: { type: "number", description: "超时秒数，默认 60，最大 300" },
       outputs:{type:'array',items:{type:'string'},description:'只列本次命令新建或更新的最终交付文件，最多 6 个。不要登记输入、源脚本或中间文件。自动执行结构检查。'},
       localImports:{type:'boolean',description:'仅受信任项目明确依赖本地模块时允许 Python 自动加入脚本目录，默认关闭。'} }, required: ["command"] },
