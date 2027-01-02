@@ -42,10 +42,13 @@ test("Auto-discovery of local agent CLIs (Pi + Aider) with working adapters and 
   mkdirSync(fakeBin, { recursive: true });
   const fakePi = join(fakeBin, "fake-pi.mjs");
   writeFileSync(fakePi, `
-const args = process.argv.slice(2);
-const prompt = args[args.length - 1] || "";
-console.log(JSON.stringify({ type: "session", version: 3, id: "fake-pi-session" }));
-console.log(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "PI:" + prompt } }));
+let prompt = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => { prompt += chunk; });
+process.stdin.on("end", () => {
+  console.log(JSON.stringify({ type: "session", version: 3, id: "fake-pi-session" }));
+  console.log(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "PI:" + prompt } }));
+});
 `, "utf8");
   writeFileSync(join(fakeBin, "pi.cmd"), `@echo off\r\n"${process.execPath}" "${fakePi}" %*\r\n`, "utf8");
   const fakeAider = join(fakeBin, "fake-aider.mjs");
@@ -134,6 +137,9 @@ console.log("AIDER:" + prompt);
     return assistant.content.filter((b) => b.type === "text").map((b) => b.text).join("");
   }
   assert.ok((await chatWith("pi", "你好Pi")).includes("PI:你好Pi"));
+  const longPrompt = "长消息" + "x".repeat(10000);
+  const longReply = await chatWith("pi", longPrompt);
+  assert.ok(longReply.includes("PI:" + longPrompt), "long Pi prompt should be passed via stdin");
   const aiderText = await chatWith("aider", "你好Aider");
   assert.ok(aiderText.includes("AIDER:你好Aider"), `aider text: ${aiderText}`);
   assert.ok(!aiderText.includes("Detected dumb terminal"), "aider startup noise should be filtered");

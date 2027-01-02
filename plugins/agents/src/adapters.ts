@@ -586,7 +586,7 @@ async function runPi(input: AgentRunInput, col: ProcCollector, cfg: Record<strin
   return await runStreamingProcess(input, col, {
     command,
     args,
-    promptVia: "arg",
+    promptVia: "stdin",
     parseLine: (line) => parser(line),
     timeoutMs: agentTimeoutMs(cfg),
     extraEnv: llmEnv(cfg),
