@@ -17,7 +17,7 @@ All notable changes to Nexus are documented here. The format follows [Keep a Cha
 ### Fixed
 - Preserve place, season and county constraints in searches and avoid false matches from generic city pages.
 - Validate STL artifacts, reduce redundant file reads and preserve the selected application skill across adjacent parameter changes.
-- Built-in Exa reuses the user's visible Exa MCP server configuration: system-level Exa MCPs shared from another device run through that source device, and local Exa MCPs reuse their endpoint and headers, avoiding per-device anonymous rate limits.
+- Built-in Exa always uses the current device's local network channel: local Exa MCP endpoint and headers are reused when configured, transient Exa server errors are retried once, and local fallback is automatic without routing through remote devices.
 - Add a per-user switch to disable the built-in `web_search` tool; it is enabled by default.
 
 ## [1.10.5] - 2027-01-01

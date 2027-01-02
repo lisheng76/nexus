@@ -583,42 +583,34 @@ export interface McpToolBinding {
   toolName: string;
 }
 
-/** Reuse the user's visible Exa MCP server (remote source device first, then local URL/headers). */
+/** Reuse only the local Exa MCP server's endpoint/headers; never route built-in Exa through a remote device. */
 export function resolveExaRoute(ctx: AgenticContext): ExaRoute | undefined {
   const servers = Array.isArray(ctx.mcpServers) ? ctx.mcpServers : [];
   const candidates = servers.filter((s: any) => {
+    if (s?.remote) return false;
     const name = String(s?.name || "").toLowerCase();
     const url = String(s?.url || "").toLowerCase();
     const tools = Array.isArray(s?.tools) ? s.tools : [];
-    return name.includes("exa") || url.includes("mcp.exa.ai") || tools.some((t: any) => String(t?.name || "") === "web_search_exa");
+    return (name.includes("exa") || url.includes("mcp.exa.ai") || tools.some((t: any) => String(t?.name || "") === "web_search_exa"))
+      && String(s?.transport || "http") === "http" && !!s?.url;
   });
   const scored = candidates.map((s: any) => {
     const url = String(s?.url || "");
     const headers = s?.headers && typeof s.headers === "object" ? s.headers as Record<string, string> : {};
     const tools = Array.isArray(s?.tools) ? s.tools : [];
-    const remote = !!s?.remote && !!s?.federationDeviceId && !!ctx.mcpRemote && !!(s?.resource || s?.id);
-    const local = !s?.remote && String(s?.transport || "http") === "http" && !!url;
     const hasAuth = url.toLowerCase().includes("exaapikey=") || Object.keys(headers).length > 0;
-    const score = (remote || local ? 100 : 0) + (hasAuth ? 10 : 0)
+    const score = 100 + (hasAuth ? 10 : 0)
       + (tools.some((t: any) => String(t?.name || "") === "web_search_exa") ? 5 : 0)
       + (String(s?.name || "").toLowerCase() === "exa" ? 2 : 0);
-    return { s, headers, url, remote, local, score };
-  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+    return { s, headers, url, score };
+  }).sort((a, b) => b.score - a.score);
   const best = scored[0];
   if (!best) return undefined;
   const id = String(best.s.resource || best.s.id || "");
   const revision = String(best.s.revision || "");
-  if (best.remote) {
-    const deviceId = String(best.s.federationDeviceId);
-    return {
-      key: `remote:${deviceId}:${id}:${revision}`,
-      timeoutMs: 15000,
-      remote: (toolName, args) => ctx.mcpRemote!(deviceId, id, toolName, args),
-    };
-  }
   return {
     key: `local:${id}:${revision}`,
-    timeoutMs: 15000,
+    timeoutMs: 10000,
     url: best.url,
     headers: best.headers,
   };

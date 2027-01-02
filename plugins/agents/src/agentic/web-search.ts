@@ -483,40 +483,71 @@ export interface ExaRoute {
   /** Local Exa MCP endpoint (may contain exaApiKey) and headers. */
   url?: string;
   headers?: Record<string, string>;
-  /** Execute through the federated source device's Exa MCP server. */
-  remote?: (toolName: string, args: Record<string, unknown>) => Promise<string>;
   timeoutMs?: number;
 }
 
+function exaRateLimited(text: string) {
+  return /^(?:you.ve hit |error: ).{0,90}rate limit/i.test(text) || /rate[ _-]?limit|too many requests|quota exceeded|HTTP 429\b/i.test(text);
+}
+
+function exaRetryable(error: unknown) {
+  const message = String((error as Error)?.message || error || "");
+  return !exaRateLimited(message) && /internal server error|HTTP 5\d\d|empty|未返回|malformed|no JSON-RPC/i.test(message);
+}
+
+function exaPayloadText(raw: string) {
+  const text = raw.trim();
+  if (!text || exaRateLimited(text) || !/^URL:\s*https?:\/\//im.test(text)) {
+    throw new Error(text || "empty");
+  }
+  return text;
+}
+
 function exaSource(name: string, route?: ExaRoute): Source {
+  const callHttp = async (url: string, headers: Record<string, string>, timeoutMs: number, query: string, numResults: number) => {
+    const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url, headers }, 3, "tools/call",
+      { name: "web_search_exa", arguments: { query, numResults } }, timeoutMs);
+    const text = mcpResultText(response?.result).trim();
+    if (response?.error || response?.result?.isError) {
+      throw new Error(response?.error?.message || text || "empty");
+    }
+    return exaPayloadText(text);
+  };
+  const anonymous = (query: string, numResults: number) => {
+    const key=process.env.NEXUS_EXA_API_KEY?.trim()||process.env.EXA_API_KEY?.trim();
+    const url = "https://mcp.exa.ai/mcp"+(key?'?exaApiKey='+encodeURIComponent(key):'');
+    return callHttp(url, {}, 7000, query, numResults);
+  };
+  const configured = (query: string, numResults: number) => {
+    const url = String(route?.url || "https://mcp.exa.ai/mcp");
+    return callHttp(url, route?.headers || {}, route?.timeoutMs ?? 10000, query, numResults);
+  };
+  const once = async (run: () => Promise<string>) => {
+    try { return await run(); }
+    catch (error) {
+      if (!exaRetryable(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return await run();
+    }
+  };
   return { name, kind: "exa", async run(query, numResults) {
-    let text = "";
-    if (route?.remote) {
-      const timeout = route.timeoutMs ?? 15000;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+    const primary = route?.url
+      ? () => configured(query, numResults)
+      : () => anonymous(query, numResults);
+    try {
+      return await once(primary);
+    } catch (error) {
+      if (!route?.url) throw error;
       try {
-        const call = route.remote("web_search_exa", { query, numResults });
-        const timed = new Promise<string>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("Exa 连接超时")), timeout);
-        });
-        text = (await Promise.race([call, timed])).trim();
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    } else {
-      const key=route?.url?'':process.env.NEXUS_EXA_API_KEY?.trim()||process.env.EXA_API_KEY?.trim();
-      const url = route?.url || "https://mcp.exa.ai/mcp"+(key?'?exaApiKey='+encodeURIComponent(key):'');
-      const response = await getMcpPool().httpRpc({ name: "exa", transport: "http", url, headers: route?.headers || {} }, 3, "tools/call",
-        { name: "web_search_exa", arguments: { query, numResults } }, route?.timeoutMs ?? (route?.url ? 15000 : 7000));
-      text = mcpResultText(response?.result).trim();
-      if (response?.error || response?.result?.isError) {
-        throw new Error(response?.error?.message || text || "empty");
+        return await once(() => anonymous(query, numResults));
+      } catch (fallbackError) {
+        const first = String((error as Error)?.message || error || "");
+        const second = String((fallbackError as Error)?.message || fallbackError || "");
+        throw new Error(exaRateLimited(first) || exaRateLimited(second)
+          ? (exaRateLimited(first) ? first : second)
+          : (first || second || "empty"));
       }
     }
-    if (/^(?:you.ve hit |error: ).{0,90}rate limit/i.test(text) || !/^URL:\s*https?:\/\//im.test(text)) {
-      throw new Error(text || "empty");
-    }
-    return text;
   } };
 }
 export type SearchTrace={source:string;status:'hit'|'weak'|'limited'|'offline'|'skipped';ms:number;retryMs?:number;requested?:number;candidates?:number;accepted?:number};

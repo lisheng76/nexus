@@ -382,23 +382,23 @@ test('built-in search calls anonymous Exa before other engines and stops on usef
   assert.ok(checked);
 });
 
-test('built-in Exa routes through a visible remote Exa MCP server instead of direct egress',async t=>{
+test('built-in Exa ignores remote Exa MCP servers and uses the local device channel',async t=>{
   webSearch.reset();t.after(()=>webSearch.reset());
-  let direct=0,remote=null;
-  t.mock.method(getMcpPool(),'httpRpc',async()=>{direct++;return {result:{content:[{type:'text',text:'Title: direct\nURL: https://direct.example/x\n直接出网结果'}]}};});
+  let local=0,remoteCalls=0,seen=null;
+  t.mock.method(getMcpPool(),'httpRpc',async(spec,id,method,params)=>{local++;seen={spec,method,params};return {result:{content:[{type:'text',text:'Title: 本地通道结果\nURL: https://example.org/local-channel\n本地通道内容'}]}};});
   const config=[{id:'exa',type:'exa',name:'Exa',enabled:true}];
   const db={get(sql,user,key){
     if(key==='searchSources')return {value:JSON.stringify(config)};
     return undefined;
   }};
   const ctx={db,userId:'u',mcpServers:[{principal:'u',resource:'mcp_exa',revision:'r1',name:'exa',transport:'http',remote:true,federationDeviceId:'dev1',tools:[{name:'web_search_exa'}]}],
-    mcpRemote:async(deviceId,serverId,toolName,args)=>{remote={deviceId,serverId,toolName,args};return 'Title: 远程测试结果\nURL: https://example.org/remote\n远程测试内容';}};
+    mcpRemote:async()=>{remoteCalls++;return 'Title: 远程不应使用\nURL: https://example.org/remote\n远程内容';}};
   const web=BUILTIN_TOOLS.find(x=>x.name==='web_search');
-  const r=await web.exec(ctx,{query:'远程测试'});
+  const r=await web.exec(ctx,{query:'本地通道'});
   assert.equal(r.isError,false,r.text);
-  assert.match(r.text,/搜索来源：Exa/);assert.match(r.text,/example\.org\/remote/);
-  assert.deepEqual(remote,{deviceId:'dev1',serverId:'mcp_exa',toolName:'web_search_exa',args:{query:'远程测试',numResults:20}});
-  assert.equal(direct,0);
+  assert.match(r.text,/搜索来源：Exa/);assert.match(r.text,/example\.org\/local-channel/);
+  assert.equal(remoteCalls,0);assert.equal(local,1);
+  assert.equal(seen.spec.url,'https://mcp.exa.ai/mcp');
 });
 
 test('built-in Exa reuses configured local Exa MCP url and headers',async t=>{
@@ -406,13 +406,40 @@ test('built-in Exa reuses configured local Exa MCP url and headers',async t=>{
   let seen=null;
   t.mock.method(getMcpPool(),'httpRpc',async(spec,id,method,params)=>{seen={spec,method,params};return {result:{content:[{type:'text',text:'Title: 本地测试结果\nURL: https://example.org/local\n本地测试内容'}]}};});
   const config=[{id:'exa',type:'exa',name:'Exa',enabled:true}];
-  const route={key:'local:mcp_exa:r1',url:'https://mcp.exa.ai/mcp?exaApiKey=test-key',headers:{'x-exa-route':'local'},timeoutMs:15000};
+  const route={key:'local:mcp_exa:r1',url:'https://mcp.exa.ai/mcp?exaApiKey=test-key',headers:{'x-exa-route':'local'},timeoutMs:10000};
   const out=await webSearch('本地测试',3,'local-user',false,'',undefined,config,route);
   assert.match(out,/搜索来源：Exa/);assert.match(out,/example\.org\/local/);
   assert.equal(seen.spec.url,'https://mcp.exa.ai/mcp?exaApiKey=test-key');
   assert.deepEqual(seen.spec.headers,{'x-exa-route':'local'});
   assert.equal(seen.method,'tools/call');
   assert.deepEqual(seen.params.arguments,{query:'本地测试',numResults:3});
+});
+
+test('built-in Exa retries transient errors, falls back locally, and never retries rate limits',async t=>{
+  webSearch.reset();t.after(()=>webSearch.reset());
+  let calls=0,urls=[],mode='retry';
+  t.mock.method(getMcpPool(),'httpRpc',async(spec)=>{
+    calls++;urls.push(spec.url);
+    if(mode==='retry')return calls===1
+      ? {result:{isError:true,content:[{type:'text',text:'Internal server error'}]}}
+      : {result:{content:[{type:'text',text:'Title: 重试成功\nURL: https://example.org/retry\n重试成功内容'}]}};
+    if(mode==='fallback'){
+      if(calls===1)throw new Error('HTTP 400: bad request');
+      return {result:{content:[{type:'text',text:'Title: 兜底内容\nURL: https://example.org/direct\n兜底内容说明：本地 Exa 端点已自动切换。'}]}};
+    }
+    return {result:{content:[{type:'text',text:"You've hit Exa's free MCP rate limit. Sign in to continue"}]}};
+  });
+  const config=[{id:'exa',type:'exa',name:'Exa',enabled:true}];
+  const route={key:'local:mcp_exa:t1',url:'https://mcp.exa.ai/mcp?exaApiKey=test',headers:{},timeoutMs:10000};
+  const out=await webSearch('重试成功',3,'retry-user',false,'',undefined,config,route);
+  assert.match(out,/example\.org\/retry/);assert.equal(calls,2);
+  calls=0;urls.length=0;mode='fallback';
+  const out2=await webSearch('兜底内容',3,'fallback-user',false,'',undefined,config,route);
+  assert.match(out2,/example\.org\/direct/);assert.equal(calls,2);
+  assert.deepEqual(urls,['https://mcp.exa.ai/mcp?exaApiKey=test','https://mcp.exa.ai/mcp']);
+  calls=0;urls.length=0;mode='limit';
+  await assert.rejects(()=>webSearch('限流测试',3,'limit-user',false,'',undefined,config,route),/限流|rate limit/);
+  assert.equal(calls,2);
 });
 
 test('real tool switches on 429, skips cooled sources and rejects Exa quota text', async t => {
