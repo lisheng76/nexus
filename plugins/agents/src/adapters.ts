@@ -933,6 +933,7 @@ async function runOpenAiCompatible(input: AgentRunInput, col: ProcCollector, cfg
       mcpServers: Array.isArray((agentic as any).mcpServers) ? (agentic as any).mcpServers : [],
       mcpRemote: typeof (agentic as any).mcpRemote === "function" ? (agentic as any).mcpRemote : undefined,
       toolPriority: Array.isArray((agentic as any).toolPriority) ? (agentic as any).toolPriority : undefined,
+      webSearchEnabled: (agentic as any).webSearchEnabled !== false,
     };
     const out = await runAgenticLoop({
       live: input.live,

@@ -112,6 +112,7 @@ export interface UserPreferences {
   promptSuggestionsEnabled: boolean;
   promptSuggestionsCount: number;
   searchResultCount: number;
+  webSearchEnabled: boolean;
   remoteTransferMaxBytes: number;
   toolPriority: ToolPriorityCategory[];
   searchSources?: SearchSourceConfig[];

@@ -76,7 +76,7 @@ function normalizeToolPriorityState(value: unknown): ToolPriorityCategory[] {
   }
   return [...DEFAULT_TOOL_PRIORITY];
 }
-type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchResultCount?: number; remoteTransferMaxBytes?: number; toolPriority?: ToolPriorityCategory[]; searchSources?: SearchSourceConfig[] };
+type Preferences = { theme: "system" | "light" | "dark"; locale: string; ttsVoice: string; ttsProvider: string; promptSuggestionsEnabled: boolean; promptSuggestionsCount: number; searchResultCount?: number; webSearchEnabled?: boolean; remoteTransferMaxBytes?: number; toolPriority?: ToolPriorityCategory[]; searchSources?: SearchSourceConfig[] };
 const DEFAULT_REMOTE_TRANSFER_BYTES = 1024 * 1024 * 1024;
 function splitRemoteLimit(bytes: number): { value: string; unit: "GB" | "MB" } {
   if (bytes >= 1024 * 1024 * 1024 && bytes % (1024 * 1024 * 1024) === 0) return { value: String(bytes / (1024 * 1024 * 1024)), unit: "GB" };
@@ -236,6 +236,7 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
       const body: Record<string, unknown> = { ...prefs };
       delete body.searchSources;
       delete body.searchResultCount;
+      delete body.webSearchEnabled;
       delete body.remoteTransferMaxBytes;
       delete body.toolPriority;
       const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify(body) });
@@ -254,6 +255,15 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
       const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ searchResultCount, ...(sourcesChanged ? { searchSources } : {}) }) });
       onPreferences(res.preferences);
       setSourcesMsg("搜索设置已保存（仅对当前账号生效）");
+    } catch (e) { setSourcesErr(errMessage(e)); }
+  }
+
+  async function toggleWebSearch(enabled: boolean) {
+    setSourcesMsg(""); setSourcesErr("");
+    try {
+      const res = await api<{ preferences: Preferences }>("/api/v1/settings/preferences", { method: "PUT", body: JSON.stringify({ webSearchEnabled: enabled }) });
+      onPreferences(res.preferences);
+      setSourcesMsg(enabled ? "内置网络搜索工具已启用（仅对当前账号生效）" : "内置网络搜索工具已停用（仅对当前账号生效）");
     } catch (e) { setSourcesErr(errMessage(e)); }
   }
 
@@ -392,6 +402,10 @@ function GeneralTab({ user, system, preferences, isAdmin, onUserUpdated, onPrefe
       </section>
       <section className="card">
         <h3>网络搜索</h3>
+        <label className="check-row" title="关闭后停用内置网络搜索工具 web_search">
+          <input type="checkbox" checked={preferences.webSearchEnabled !== false} onChange={(e) => void toggleWebSearch(e.target.checked)} />
+          启用内置网络搜索工具（web_search）
+        </label>
         <label className="inline-form">默认返回条数
           <input type="number" min={1} max={50} step={1} required inputMode="numeric" style={{width:"5rem"}} value={resultCount} onChange={e=>setResultCount(e.target.value)} />
           <span className="muted small">1–50 条，默认 20 条。实际数量取决于相关结果。</span>
@@ -900,7 +914,7 @@ export default function App() {
   const [setup, setSetup] = useState<SetupInfo>({ needsSetup: false, registrationEnabled: false, registrationRequiresApproval: false });
   const [user, setUser] = useState<User | null>(null);
   const [system, setSystem] = useState<SystemSettings>({ siteName: "Nexus", registrationEnabled: false, registrationRequiresApproval: false, defaultLocale: "zh-CN", telemetryEnabled: false, searchSources: [] });
-  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1, remoteTransferMaxBytes: DEFAULT_REMOTE_TRANSFER_BYTES, toolPriority: [...DEFAULT_TOOL_PRIORITY] });
+  const [preferences, setPreferences] = useState<Preferences>({ theme: "system", locale: "zh-CN", ttsVoice: "zh-CN-XiaoxiaoNeural", ttsProvider: "auto", promptSuggestionsEnabled: true, promptSuggestionsCount: 1, webSearchEnabled: true, remoteTransferMaxBytes: DEFAULT_REMOTE_TRANSFER_BYTES, toolPriority: [...DEFAULT_TOOL_PRIORITY] });
   const [view, setView] = useState("chat");
   const [availableAgents, setAvailableAgents] = useState<Agent[]>([]);
   const [runningActivity, setRunningActivity] = useState({ chat: false, group: false });

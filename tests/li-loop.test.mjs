@@ -1102,3 +1102,31 @@ test('MCP-first priority applies to quick lookups instead of forcing built-in we
   assert.match(bodies[0].messages[0].content,/工具调用优先级（从高到低）：MCP 服务 > 内置工具 > 技能/);
   assert.match(r.text,/多云/);
 });
+
+test('disabling built-in web search removes web_search and bypasses forced search shortcuts',async t=>{
+  const pool=getMcpPool();
+  t.mock.method(pool,'listTools',async()=>[{name:'weather',description:'Weather lookup',inputSchema:{type:'object',properties:{city:{type:'string'}}}}]);
+  let mcpCalls=0;
+  t.mock.method(pool,'callTool',async()=>{mcpCalls++;return '北京今天多云，5℃';});
+  let webCalls=0;
+  t.mock.method(BUILTIN_TOOLS.find(b=>b.name==='web_search'),'exec',async()=>{webCalls++;return {isError:false,text:sourced('北京今天多云，5℃')};});
+  const bodies=[];let turn=0;
+  const {workspace,run}=await fixture(t,(body)=>{
+    bodies.push(body);
+    if(!body.tools?.some(t=>t.function.name.startsWith('mcp_weather_')))return message('当前无法联网核实。');
+    return ++turn===1?message('',tool('mcp_weather_weather',{city:'北京'})):message('北京今天多云，5℃。');
+  });
+  const mcpServers=[{principal:'u',resource:'s3',revision:'v1',name:'weather',transport:'http',url:'https://example.invalid/mcp'}];
+  const r=await run({prompt:'北京今天天气怎么样？',ctx:{workspace,userId:'u',webSearchEnabled:false,mcpServers,db:{get:()=>({transport:'http',scope:'user',owner_user_id:'u',enabled:1,user_enabled:1,updated_at:'v1',federation_device_id:''})}}});
+  assert.equal(webCalls,0);assert.equal(mcpCalls,1);
+  assert.ok(!bodies[0].tools.some(t=>t.function.name==='web_search'));
+  assert.ok(bodies[0].tools.some(t=>t.function.name.startsWith('mcp_weather_')));
+  assert.match(bodies[0].messages[0].content,/内置网络搜索工具已关闭/);
+  assert.match(r.text,/多云/);
+  bodies.length=0;mcpCalls=0;webCalls=0;
+  const out=await run({prompt:'北京今天天气怎么样？',ctx:{workspace,webSearchEnabled:false}});
+  assert.equal(webCalls,0);assert.equal(mcpCalls,0);
+  assert.ok(!bodies[0].tools.some(t=>t.function.name==='web_search'));
+  assert.match(bodies[0].messages[0].content,/内置网络搜索工具已关闭/);
+  assert.match(out.text,/无法联网/);
+});

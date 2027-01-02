@@ -47,6 +47,7 @@ export interface AgenticContext {
   mcpServers?: any[];
   mcpRemote?: (deviceId: string, serverId: string, toolName: string, args: Record<string, unknown>) => Promise<string>;
   toolPriority?: ToolPriorityCategory[];
+  webSearchEnabled?: boolean;
   resourceCounts?:{memories:number;skills:number};
 }
 

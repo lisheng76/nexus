@@ -250,6 +250,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   const priorityRank = (category: ToolPriorityCategory) => toolPriority.indexOf(category);
   const mcpFirst = priorityRank("mcp") === 0;
   const mcpPreferred = mcpFirst && (opts.ctx.mcpServers?.length ?? 0) > 0;
+  const webSearchEnabled = opts.ctx.webSearchEnabled !== false;
   const priorityLabels: Record<ToolPriorityCategory, string> = { builtin: "内置工具", skill: "技能", mcp: "MCP 服务" };
   const priorityText = toolPriority.map((c) => priorityLabels[c]).join(" > ");
   const priorityNotes: string[] = [];
@@ -274,7 +275,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     if(opts.signal?.aborted)return interrupted();
     if(!data.isError && !live?.pending){live?.close();opts.onTextDelta(data.text);return {...result,text:data.text};}
   }
-  const publicLookup=!edit&&!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length&&!/\bmcp\b|使用.+技能/i.test(request);
+  const publicLookup=webSearchEnabled&&!edit&&!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length&&!/\bmcp\b|使用.+技能/i.test(request);
   const facts=publicLookup?factChecklist(request):undefined;
   let quick=!mcpPreferred&&publicLookup&&!facts&&quickLookup(request);
   const place=quick ? placeLookup(request) : undefined;
@@ -285,14 +286,14 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   let firstSearchQuery='';
   const venue=quick?venueLookup(request):undefined;
   const pair=quick?venuePair(request):undefined;
-  const platform=!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length?platformSearch(request):undefined;
+  const platform=webSearchEnabled&&!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length?platformSearch(request):undefined;
   const simpleSearch=!edit&&(!!platform||!!venue||!!pair||(!quick&&!offlineRequest(request)&&request.length<90&&
     /哪里|位置|地址|哪个|哪家|几点|营业|值得|特色|小吃|停车|人均|消费|多少钱|票价|价格|门票|怎么去/.test(request)&&
     !/分别|逐一|逐条|深入|研究|调研|规划|行程|报告|文件|代码|生成|写入|执行|命令|监控|多源|交叉|核实|核查|多个来源|工作区|表格|脚本|开发|安装|部署|分析|本地|我的|计算|预算|对比|比较|以及|然后|并且|\n/.test(request)&&
     !requestedOutputs(request).length&&!opts.images?.length&&!opts.ctx.childMode));
   let simpleCalls=0;
   const fresh=quick?freshQuery(request):undefined;
-  const weekend=!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length&&/查|价格|多少钱|票价|房价|报价|天气|酒店|营业时间/.test(request)?weekendDates(request):undefined;
+  const weekend=webSearchEnabled&&!offlineRequest(request)&&!opts.ctx.childMode&&!opts.images?.length&&!requestedOutputs(request).length&&/查|价格|多少钱|票价|房价|报价|天气|酒店|营业时间/.test(request)?weekendDates(request):undefined;
   const weekendEvidence:string[]=[];
   const searchEvidence:string[]=[];
   const factualLookup=!quick&&!offlineRequest(request)&&!opts.images?.length&&!requestedOutputs(request).length&&request.length<100&&/多少钱|房价|价格|票价|怎么过去|怎么从|怎么去|有什么好玩|门票|营业时间/.test(request)&&!/建议|安排|规划|估算|预算|假设|计算|代码|文件|脚本|执行|修改|生成|保存|写入/.test(request);
@@ -354,9 +355,13 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
   systemParts.push('优先用能直接完成要求的工具。区分实测、预报和建议，禁止用估算值冒充原始数据。不要为解决工具故障移动或删除用户文件。可以基于已查实的材料自行规划，说明哪些是建议。');
   if (!child) systemParts.push(priorityPrompt, efficiencyPrompt);
   systemParts.push('仅多项独立交付时，在首个工具参数里附加 taskItems 数组，验收调用参数 taskItem 为序号（从1开始）。这两个字段都不是工具。单一图片无需拆项。独立查询同轮并发，文件写入与依赖它的命令可同轮依序提交。证据齐备就答复，缺项才补查。');
-  systemParts.push(mcpPreferred
-    ? '联网前先整理关键词，将同一目标的实体、待核实事实、时间地点、版本和来源限制合成一次精准查询，优先使用当前优先级更高且适合该任务的可用工具（例如已启用的 MCP 搜索或天气工具）。先综合本次全部资料，禁止并排提交同义改写。仅当关键事实缺失、过期或冲突时针对缺口补查。逐项对照原请求核验实际效果。搜索正文须直接支持所问对象、条件和事实。证据够用立即作答，缺证据不猜。外部操作状态未知时先只读核对，不重新提交。'
-    : '联网前先整理关键词，将同一目标的实体、待核实事实、时间地点、版本和来源限制合成一次精准的 web_search。默认省略 numResults。先综合本次全部资料，禁止并排提交同义改写。仅当关键事实缺失、过期或冲突时针对缺口补查。逐项对照原请求核验实际效果。搜索正文须直接支持所问对象、条件和事实。证据够用立即作答，缺证据不猜。外部操作状态未知时先只读核对，不重新提交。');
+  systemParts.push(!webSearchEnabled
+    ? (opts.ctx.mcpServers?.length
+      ? '内置网络搜索工具已关闭。需要联网信息时只能使用已启用的 MCP 工具；先整理关键词，将同一目标的实体、待核实事实、时间地点、版本和来源限制合成一次精准查询，优先使用当前优先级更高且适合该任务的可用 MCP 工具。证据不足或工具不可用时明确说明，不得编造来源或数据。'
+      : '内置网络搜索工具已关闭，且当前没有可用的联网搜索工具。只能依据已有知识、对话和本地资料回答；需要实时或最新信息时明确说明无法联网核实，不得编造来源或数据。')
+    : mcpPreferred
+      ? '联网前先整理关键词，将同一目标的实体、待核实事实、时间地点、版本和来源限制合成一次精准查询，优先使用当前优先级更高且适合该任务的可用工具（例如已启用的 MCP 搜索或天气工具）。先综合本次全部资料，禁止并排提交同义改写。仅当关键事实缺失、过期或冲突时针对缺口补查。逐项对照原请求核验实际效果。搜索正文须直接支持所问对象、条件和事实。证据够用立即作答，缺证据不猜。外部操作状态未知时先只读核对，不重新提交。'
+      : '联网前先整理关键词，将同一目标的实体、待核实事实、时间地点、版本和来源限制合成一次精准的 web_search。默认省略 numResults。先综合本次全部资料，禁止并排提交同义改写。仅当关键事实缺失、过期或冲突时针对缺口补查。逐项对照原请求核验实际效果。搜索正文须直接支持所问对象、条件和事实。证据够用立即作答，缺证据不猜。外部操作状态未知时先只读核对，不重新提交。');
   systemParts.push('生成产物时在 run_command.outputs 登记本次写出的文件，结构校验通过后不重复打开二进制文件。已有产物用 verify_artifact。核对数据、单位、日期及实际获取成功的来源。失败的请求不能列为数据来源。相关技能先按 ID 加载。');
   if (!canRun && child!=='run') systemParts.push('当前不能执行宿主命令。可以写代码和检查文件，说明未运行的测试。');
   if (opts.ctx.shared) systemParts.push('共享场景只可使用本次明确分享的材料，不读取或保存任何人的个人记忆、技能、MCP 和私有配置。');
@@ -370,7 +375,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
 
   const builtins = child ? BUILTIN_TOOLS.filter(t => ['read_file','write_file','edit_file','grep','list_dir'].includes(t.name) || (child === 'run' && t.name === 'run_command')) : BUILTIN_TOOLS.filter(t =>
     (!opts.ctx.agentId||!['memory_save','memory_update','skill_save','skill_revise'].includes(t.name)||/记住|记下|记忆|技能|回退|回滚|remember|skill|memory/i.test(original))&&
-    (!offlineRequest(request)||t.name!=='web_search') && (learning || t.name !== 'skill_revise') && (canRun || t.name !== 'run_command') && ((!opts.ctx.shared && opts.ctx.userRole==='superadmin') || t.name !== 'host_info') && (!opts.ctx.shared || !/^(skill|memory)_/.test(t.name)));
+    (webSearchEnabled || t.name !== 'web_search') && (!offlineRequest(request)||t.name!=='web_search') && (learning || t.name !== 'skill_revise') && (canRun || t.name !== 'run_command') && ((!opts.ctx.shared && opts.ctx.userRole==='superadmin') || t.name !== 'host_info') && (!opts.ctx.shared || !/^(skill|memory)_/.test(t.name)));
   const canTrack=(schema:Record<string,unknown>)=>!quick && !readTarget && schema.type==='object' &&
     !['taskItems','taskItem'].some(k=>Object.hasOwn(schema.properties??{},k));
   const orderedToolDefs = () => {
@@ -662,7 +667,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
     const requestTimeout = AbortSignal.timeout(reviewing?12_000:readyForExcerpt?25_000:300_000);
     const signal = AbortSignal.any([requestTimeout,...(opts.signal?[opts.signal]:[]),...(live?[live.signal]:[])]);
     if(iteration===1&&!steered&&coach.advice)messages[0].content+='\n'+coach.advice;
-    const planned=!mcpPreferred&&!steered&&!finishOnly&&!noSearch&&(retryQuery || (platform&&!simpleCalls)||((venue||pair)&&!searches) || (facts||coverage?.first||publicLookup&&coach.direct)&&iteration===1 || quick && (!!coverage&&!searches || (place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
+    const planned=webSearchEnabled&&!mcpPreferred&&!steered&&!finishOnly&&!noSearch&&(retryQuery || (platform&&!simpleCalls)||((venue||pair)&&!searches) || (facts||coverage?.first||publicLookup&&coach.direct)&&iteration===1 || quick && (!!coverage&&!searches || (place||fresh) && (place?.room||place?.dayTrip||!policy?.adaptive.preferModel) && (searches===0 || (searches===1 && !weakEvidence))));
     if(quick && place && !searches && policy && !finishOnly)policy.adaptive.trace.modelFirst=!planned;
     const directRead=readTarget && !finishOnly;
     const guarded=quick || !!weekend || !!coverage || coach.lookup || ((factualLookup||simpleSearch)&&searchEvidence.length>0) || state.uncertain.size>0 || pendingItems().length>0 || series.length===1 || citations.pending;
@@ -971,6 +976,7 @@ async function runLoop(opts: AgenticLoopOptions,session:ReturnType<typeof startL
         else args = parsed;
       } catch { invalid = true; }
       if (quick && call.name!=='web_search') return {role:'tool',tool_call_id:callId,content:'当前查询只允许 web_search，请使用精确搜索词。'};
+      if (!webSearchEnabled && call.name==='web_search') return {role:'tool',tool_call_id:callId,content:'内置网络搜索工具已关闭。'};
       if (readTarget && call.name!==readTarget) return {role:'tool',tool_call_id:callId,content:`当前只需 ${readTarget}`};
       if ((noSearch || nextSearchAt>Date.now()) && call.name==='web_search') return {role:'tool',tool_call_id:callId,content:'本阶段搜索已结束。请使用已有资料继续其他步骤，或说明缺少的信息。'};
       let outputText = "";

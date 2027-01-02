@@ -58,6 +58,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   promptSuggestionsEnabled: true,
   promptSuggestionsCount: 1,
   searchResultCount: DEFAULT_SEARCH_RESULTS,
+  webSearchEnabled: true,
   remoteTransferMaxBytes: DEFAULT_REMOTE_TRANSFER_BYTES,
   toolPriority: [...DEFAULT_TOOL_PRIORITY],
 };
@@ -198,6 +199,9 @@ export class SettingsService extends Service {
       if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > MAX_SEARCH_RESULTS) throw new HttpError(400, 'VALIDATION_ERROR', `searchResultCount must be an integer between 1 and ${MAX_SEARCH_RESULTS}`);
       next.searchResultCount = n;
     }
+    if (patch.webSearchEnabled !== undefined) {
+      next.webSearchEnabled = asBoolean(patch.webSearchEnabled, "webSearchEnabled");
+    }
     if (patch.remoteTransferMaxBytes !== undefined) {
       const n = patch.remoteTransferMaxBytes;
       if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < MIN_REMOTE_TRANSFER_BYTES || n > MAX_REMOTE_TRANSFER_BYTES) throw new HttpError(400, 'VALIDATION_ERROR', `remoteTransferMaxBytes must be an integer between ${MIN_REMOTE_TRANSFER_BYTES} and ${MAX_REMOTE_TRANSFER_BYTES}`);
@@ -219,7 +223,7 @@ export class SettingsService extends Service {
       }
     }
     const now = nowIso();
-    for (const key of ["theme", "locale", "ttsVoice", "ttsProvider", "promptSuggestionsEnabled", "promptSuggestionsCount", "searchResultCount", "remoteTransferMaxBytes", "toolPriority"] as (keyof UserPreferences)[]) {
+    for (const key of ["theme", "locale", "ttsVoice", "ttsProvider", "promptSuggestionsEnabled", "promptSuggestionsCount", "searchResultCount", "webSearchEnabled", "remoteTransferMaxBytes", "toolPriority"] as (keyof UserPreferences)[]) {
       if (patch[key] === undefined) continue;
       this.db.run(
         "INSERT INTO user_preferences (user_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",

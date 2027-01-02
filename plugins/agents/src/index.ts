@@ -1007,6 +1007,7 @@ export class AgentsService extends Service {
             return await fed.callRemoteMcpTool(deviceId, serverId, toolName, args);
           },
           toolPriority,
+          webSearchEnabled: this.getWebSearchEnabled(shared ? undefined : input.userId),
           resourceCounts: runtimeCtx.counts,
         };
       }
@@ -1040,6 +1041,18 @@ export class AgentsService extends Service {
     const adapter = adapterFor(effective);
     const runInput = this.withUserInstruction(runtimeInput, cfg, adapter, customInstruction);
     return await this.runAdapterWithLlmProxy(effective, cfg, runInput, adapter);
+  }
+
+  private getWebSearchEnabled(userId?: string): boolean {
+    if (!userId) return true;
+    try {
+      const row = this.db.get<any>("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'webSearchEnabled'", userId);
+      if (row) {
+        const parsed = JSON.parse(row.value);
+        if (typeof parsed === "boolean") return parsed;
+      }
+    } catch { /* use default */ }
+    return true;
   }
 
   private getToolPriority(userId?: string): ToolPriorityCategory[] {
