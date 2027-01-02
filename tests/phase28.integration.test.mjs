@@ -257,6 +257,16 @@ process.stdin.on("data", (d) => {
   assert.ok(!(await user.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === mcpId));
   assert.equal((await manager.api("PUT", `/api/v1/mcp/servers/${mcpId}/grants`, { userId: usrId, granted: true })).status, 200);
   assert.ok((await user.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === mcpId && s.canUse));
+  const useOff = await user.api("PUT", `/api/v1/mcp/servers/${mcpId}/use`, { enabled: false });
+  assert.equal(useOff.status, 200, JSON.stringify(useOff.data));
+  assert.equal(useOff.data.server.canUse, false);
+  const listedOff = (await user.api("GET", "/api/v1/mcp/servers")).data.servers.find((s) => s.id === mcpId);
+  assert.ok(listedOff, "disabled MCP should stay visible for the current user");
+  assert.equal(listedOff.userEnabled, false);
+  assert.equal(listedOff.canUse, false);
+  const useOn = await user.api("PUT", `/api/v1/mcp/servers/${mcpId}/use`, { enabled: true });
+  assert.equal(useOn.status, 200);
+  assert.equal(useOn.data.server.canUse, true);
   // User-level MCP is private to its owner and cannot be shared.
   const privateMcp = await user.api("POST", "/api/v1/mcp/servers", { name: "PrivateMCP", transport: "http", url: "https://example.invalid/mcp", scope: "user" });
   assert.equal(privateMcp.status, 201, JSON.stringify(privateMcp.data));

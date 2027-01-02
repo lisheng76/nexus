@@ -23,7 +23,7 @@ function canManage(user: UserPublic, row: any): boolean {
 function canSee(user: UserPublic, row: any, grant: number | null): boolean {
   if (isFederated(row)) {
     if (normScope(row.scope) !== "system" || Number(row.enabled) === 0) return false;
-    return grant !== 0;
+    return true;
   }
   const scope = normScope(row.scope);
   if (scope === "user") return String(row.owner_user_id || "") === user.id;
@@ -33,10 +33,11 @@ function canSee(user: UserPublic, row: any, grant: number | null): boolean {
   return true;
 }
 function canManageGrants(user: UserPublic, row: any): boolean {
+  if (isFederated(row)) return false;
   const scope = normScope(row.scope);
   if (scope === "user") return false;
   if (user.role === "superadmin") return true;
-  return scope === "admin" && !isFederated(row) && user.role === "admin";
+  return scope === "admin" && user.role === "admin";
 }
 function parseArgs(v: unknown): string[] {
   if (Array.isArray(v)) return v.map(String);
@@ -171,6 +172,10 @@ export class McpService extends Service {
       resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, user_id TEXT NOT NULL,
       granted INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, PRIMARY KEY (resource_type, resource_id, user_id)
     )`);
+    db.run(`CREATE TABLE IF NOT EXISTS mcp_user_settings (
+      user_id TEXT NOT NULL, server_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL, PRIMARY KEY (user_id, server_id)
+    )`);
     try { db.run("ALTER TABLE mcp_servers ADD COLUMN federation_device_id TEXT NOT NULL DEFAULT ''"); } catch { /* already present */ }
     try { db.run("ALTER TABLE mcp_servers ADD COLUMN federation_device_name TEXT NOT NULL DEFAULT ''"); } catch { /* already present */ }
 
@@ -178,10 +183,11 @@ export class McpService extends Service {
       const user = await this.requireUser(rc);
       const scope = rc.query.get("scope") ? normScope(rc.query.get("scope")) : "";
       const grants = this.grantMap("mcp", user.id);
+      const uses = this.useMap(user.id);
       const servers = db.all<any>("SELECT * FROM mcp_servers ORDER BY updated_at DESC, created_at DESC")
         .filter((r) => !scope || normScope(r.scope) === scope)
         .filter((r) => canSee(user, r, grants.get(String(r.id)) ?? null))
-        .map((r) => this.rowToServer(r, user, grants.get(String(r.id)) ?? null));
+        .map((r) => this.rowToServer(r, user, grants.get(String(r.id)) ?? null, uses.get(String(r.id)) ?? true));
       rc.sendJson(200, { servers });
     });
 
@@ -211,7 +217,7 @@ export class McpService extends Service {
       );
       this.auditLog(user, "mcp.create", id, { scope, name, transport });
       this.notifyPeers();
-      rc.sendJson(201, { server: this.rowToServer(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", id), user, null) });
+      rc.sendJson(201, { server: this.rowToServer(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", id), user, null, true) });
     });
 
     http.get("/api/v1/mcp/servers/:id", async (rc) => {
@@ -219,7 +225,7 @@ export class McpService extends Service {
       const row = this.requireServer(rc.params.id);
       const grant = this.grantFor("mcp", row.id, user.id);
       if (!canSee(user, row, grant)) throw new HttpError(404, "MCP_NOT_FOUND", "MCP server not found");
-      rc.sendJson(200, { server: this.rowToServer(row, user, grant) });
+      rc.sendJson(200, { server: this.rowToServer(row, user, grant, this.userSetting(user.id, row.id)) });
     });
 
     http.patch("/api/v1/mcp/servers/:id", async (rc) => {
@@ -244,7 +250,7 @@ export class McpService extends Service {
       );
       this.auditLog(user, "mcp.update", row.id, { scope, name, transport, enabled });
       this.notifyPeers();
-      rc.sendJson(200, { server: this.rowToServer(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", row.id), user, null) });
+      rc.sendJson(200, { server: this.rowToServer(db.get<any>("SELECT * FROM mcp_servers WHERE id = ?", row.id), user, null, this.userSetting(user.id, row.id)) });
     });
 
     http.delete("/api/v1/mcp/servers/:id", async (rc) => {
@@ -253,6 +259,7 @@ export class McpService extends Service {
       if (!canManage(user, row)) throw new HttpError(403, "FORBIDDEN", "Cannot manage this MCP server");
       db.run("DELETE FROM mcp_servers WHERE id = ?", row.id);
       db.run("DELETE FROM resource_grants WHERE resource_type = 'mcp' AND resource_id = ?", row.id);
+      db.run("DELETE FROM mcp_user_settings WHERE server_id = ?", row.id);
       this.auditLog(user, "mcp.delete", row.id, { name: row.name, scope: row.scope });
       this.notifyPeers();
       rc.sendNoContent();
@@ -278,6 +285,22 @@ export class McpService extends Service {
         this.auditLog(user, "mcp.test", row.id, { ok: false, error: msg.slice(0, 300) });
         rc.sendJson(200, { ok: false, error: msg, tools: [] });
       }
+    });
+
+    http.put("/api/v1/mcp/servers/:id/use", async (rc) => {
+      const user = await this.requireUser(rc);
+      const row = this.requireServer(rc.params.id);
+      const grant = this.grantFor("mcp", row.id, user.id);
+      if (!canSee(user, row, grant)) throw new HttpError(404, "MCP_NOT_FOUND", "MCP server not found");
+      const body = await rc.readJson();
+      if (!isRecord(body) || typeof body.enabled !== "boolean") throw new HttpError(400, "VALIDATION_ERROR", "enabled must be a boolean");
+      const enabled = body.enabled ? 1 : 0;
+      db.run(
+        "INSERT INTO mcp_user_settings (user_id, server_id, enabled, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, server_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at",
+        user.id, row.id, enabled, nowIso(),
+      );
+      this.auditLog(user, "mcp.use", row.id, { enabled: !!enabled });
+      rc.sendJson(200, { ok: true, server: this.rowToServer(row, user, grant, !!enabled) });
     });
 
     http.get("/api/v1/mcp/servers/:id/grants", async (rc) => {
@@ -377,6 +400,7 @@ export class McpService extends Service {
         lastCheckedAt, deviceId, devName, createdAt, updatedAt,
       );
     }
+    this.db.run("DELETE FROM resource_grants WHERE resource_type = 'mcp' AND resource_id = ?", id);
   }
   removeFederatedMcp(deviceId: string, keepIds?: string[]): void {
     const rows = this.db.all<any>("SELECT id FROM mcp_servers WHERE federation_device_id = ?", deviceId);
@@ -386,6 +410,7 @@ export class McpService extends Service {
       if (keep && keep.has(id)) continue;
       this.db.run("DELETE FROM mcp_servers WHERE id = ? AND federation_device_id = ?", id, deviceId);
       this.db.run("DELETE FROM resource_grants WHERE resource_type = 'mcp' AND resource_id = ?", id);
+      this.db.run("DELETE FROM mcp_user_settings WHERE server_id = ?", id);
     }
   }
   async callSystemForPeer(id: string, toolName: string, args: Record<string, unknown>): Promise<{ text: string }> {
@@ -415,19 +440,32 @@ export class McpService extends Service {
     if (!enc) return {};
     try { const obj = JSON.parse(decryptSecret(enc, this.masterKey)); return isRecord(obj) ? stringRecord(obj) : {}; } catch { return {}; }
   }
-  private rowToServer(r: any, user: UserPublic, grant: number | null) {
+  private rowToServer(r: any, user: UserPublic, grant: number | null, userEnabled = true) {
     const env = this.decryptRecord(r.env_encrypted);
     const headers = this.decryptRecord(r.headers_encrypted);
+    const scope = normScope(r.scope);
+    const visible = canSee(user, r, grant);
+    const serverEnabled = Number(r.enabled) !== 0;
+    const permission = scope === "user" ? String(r.owner_user_id || "") === user.id : (isFederated(r) || grant !== 0);
+    const canToggleUse = visible && serverEnabled && permission;
     return {
       id: String(r.id), name: String(r.name), description: String(r.description || ""), transport: String(r.transport || "stdio"),
       command: String(r.command || ""), args: parseArgs(r.args_json), url: String(r.url || ""),
       envKeys: Object.keys(env), envMasked: maskRecord(env), headerKeys: Object.keys(headers), headersMasked: maskRecord(headers),
-      scope: normScope(r.scope), ownerUserId: r.owner_user_id ?? null, enabled: Number(r.enabled) !== 0,
+      scope, ownerUserId: r.owner_user_id ?? null, enabled: serverEnabled,
       tools: parseTools(r.tools_json), lastStatus: String(r.last_status || ""), lastError: String(r.last_error || ""),
       lastCheckedAt: r.last_checked_at ?? null, createdAt: String(r.created_at), updatedAt: String(r.updated_at),
       federationDeviceId: String(r.federation_device_id || ""), federationDeviceName: String(r.federation_device_name || ""),
-      remote: isFederated(r), canManage: canManage(user, r), canManageGrants: canManageGrants(user, r), canUse: canSee(user, r, grant),
+      remote: isFederated(r), canManage: canManage(user, r), canManageGrants: canManageGrants(user, r),
+      userEnabled, canToggleUse, canUse: canToggleUse && userEnabled,
     };
+  }
+  private useMap(userId: string): Map<string, boolean> {
+    return new Map(this.db.all<any>("SELECT server_id, enabled FROM mcp_user_settings WHERE user_id = ?", userId).map((r) => [String(r.server_id), Number(r.enabled) !== 0]));
+  }
+  private userSetting(userId: string, serverId: string): boolean {
+    const r = this.db.get<any>("SELECT enabled FROM mcp_user_settings WHERE user_id = ? AND server_id = ?", userId, serverId);
+    return r ? Number(r.enabled) !== 0 : true;
   }
   private grantMap(type: string, userId: string): Map<string, number> {
     return new Map(this.db.all<any>("SELECT resource_id, granted FROM resource_grants WHERE resource_type = ? AND user_id = ?", type, userId).map((r) => [String(r.resource_id), Number(r.granted)]));

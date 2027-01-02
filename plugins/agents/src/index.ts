@@ -1121,8 +1121,11 @@ export class AgentsService extends Service {
     const mcp: any[] = [];
     try {
       const servers = db.all<any>(`SELECT m.* FROM mcp_servers m LEFT JOIN resource_grants a ON a.resource_type='mcp'
-        AND a.resource_id=m.id AND a.user_id=? WHERE m.enabled=1 AND ((m.scope='user' AND m.owner_user_id=?)
-        OR (m.scope IN ('admin','system') AND coalesce(a.granted,1)=1)) ORDER BY m.scope ASC,m.updated_at DESC LIMIT 10`,userId,userId);
+        AND a.resource_id=m.id AND a.user_id=? LEFT JOIN mcp_user_settings u ON u.user_id=? AND u.server_id=m.id
+        WHERE m.enabled=1 AND coalesce(u.enabled,1)=1 AND (
+          (m.scope='user' AND m.owner_user_id=?)
+          OR (m.scope IN ('admin','system') AND (coalesce(m.federation_device_id,'') != '' OR coalesce(a.granted,1)=1))
+        ) ORDER BY m.scope ASC,m.updated_at DESC LIMIT 10`,userId,userId,userId);
       if (servers.length) {
         const lines = servers.map((r) => {
           let tools: any[] = [];

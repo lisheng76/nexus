@@ -302,6 +302,7 @@ process.stdin.on("data", (d) => {
   assert.equal(mirrored.federationDeviceId, infoA.id);
   assert.equal(mirrored.federationDeviceName, infoA.name);
   assert.equal(mirrored.canManage, false);
+  assert.equal(mirrored.canManageGrants, false);
   assert.equal(mirrored.canUse, true);
   assert.ok((mirrored.tools || []).some((t) => t.name === "echo_tool"));
   assert.ok(!bServers.some((s) => s.id === adminMcpId || s.id === userMcpId), "admin/user MCP must not sync");
@@ -310,6 +311,16 @@ process.stdin.on("data", (d) => {
   const bUser = makeClient(baseB);
   assert.equal((await bUser.api("POST", "/api/v1/auth/login", { username: "mcpuser", password: "mcpuser123" })).status, 200);
   assert.ok((await bUser.api("GET", "/api/v1/mcp/servers")).data.servers.some((s) => s.id === systemMcpId && s.canUse && s.remote));
+  const mirrorOff = await bUser.api("PUT", `/api/v1/mcp/servers/${systemMcpId}/use`, { enabled: false });
+  assert.equal(mirrorOff.status, 200, JSON.stringify(mirrorOff.data));
+  assert.equal(mirrorOff.data.server.canUse, false);
+  const mirrorListed = (await bUser.api("GET", "/api/v1/mcp/servers")).data.servers.find((s) => s.id === systemMcpId);
+  assert.ok(mirrorListed, "disabled shared MCP should stay visible on the local device");
+  assert.equal(mirrorListed.userEnabled, false);
+  assert.equal(mirrorListed.canUse, false);
+  const mirrorOn = await bUser.api("PUT", `/api/v1/mcp/servers/${systemMcpId}/use`, { enabled: true });
+  assert.equal(mirrorOn.status, 200);
+  assert.equal(mirrorOn.data.server.canUse, true);
   const bLocalAdmin = await b.api("POST", "/api/v1/mcp/servers", { name: "LocalAdminEcho", transport: "http", url: "https://example.invalid/mcp", scope: "admin" });
   assert.equal(bLocalAdmin.status, 201, JSON.stringify(bLocalAdmin.data));
   const bLocalAdminId = bLocalAdmin.data.server.id;

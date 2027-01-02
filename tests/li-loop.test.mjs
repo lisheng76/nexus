@@ -957,6 +957,7 @@ test('private memory stays private for admin, grant types and MCP caches are ind
   const {DatabaseSync}=await import('node:sqlite');
   const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
   sql.exec(`CREATE TABLE resource_grants(resource_type,resource_id,user_id,granted);
+    CREATE TABLE mcp_user_settings(user_id,server_id,enabled,updated_at);
     CREATE TABLE memories(id,title,content,tags_json,scope,owner_user_id,enabled,created_at,updated_at);
     CREATE TABLE mcp_servers(id,scope,owner_user_id,enabled,updated_at,transport);
     INSERT INTO memories VALUES('same','note','privateNote','[]','user','a',1,'','');
@@ -985,7 +986,12 @@ test('private memory stays private for admin, grant types and MCP caches are ind
   assert.ok(!(await execMcpTool(c,{}, {...ctx,userId:'c'})).isError);
   db.run("INSERT OR REPLACE INTO resource_grants VALUES('mcp','same','c',0)");
   assert.ok((await execMcpTool(c,{}, {...ctx,userId:'c'})).isError);
-  assert.equal(executions,2);
+  db.run("DELETE FROM resource_grants WHERE resource_type='mcp' AND resource_id='same'");
+  db.run("INSERT INTO mcp_user_settings VALUES('c','same',0,'')");
+  assert.ok((await execMcpTool(c,{}, {...ctx,userId:'c'})).isError);
+  db.run("UPDATE mcp_user_settings SET enabled=1 WHERE user_id='c' AND server_id='same'");
+  assert.ok(!(await execMcpTool(c,{}, {...ctx,userId:'c'})).isError);
+  assert.equal(executions,3);
 });
 
 test('user Markdown merges sessions, remembers recovery, preserves notes, retires and forgets',async t=>{

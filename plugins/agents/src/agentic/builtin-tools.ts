@@ -625,11 +625,14 @@ export async function execMcpTool(binding: McpToolBinding, args: Record<string, 
   try {
     const s=binding.server;
     if (!ctx.db || !ctx.userId || ctx.userId!==s.principal || ctx.shared) return err('MCP 身份不可用');
-    const row=ctx.db.get<any>(`SELECT m.*,g.granted FROM mcp_servers m LEFT JOIN resource_grants g ON
-      g.resource_type='mcp' AND g.resource_id=m.id AND g.user_id=? WHERE m.id=? AND m.enabled=1 AND m.updated_at=?`,ctx.userId,s.resource,s.revision);
-    if (!row) return err('MCP 已变更或授权已撤销');
+    const row=ctx.db.get<any>(`SELECT m.*,g.granted,coalesce(u.enabled,1) AS user_enabled FROM mcp_servers m
+      LEFT JOIN resource_grants g ON g.resource_type='mcp' AND g.resource_id=m.id AND g.user_id=?
+      LEFT JOIN mcp_user_settings u ON u.user_id=? AND u.server_id=m.id
+      WHERE m.id=? AND m.enabled=1 AND m.updated_at=?`,ctx.userId,ctx.userId,s.resource,s.revision);
+    if (!row || Number(row.user_enabled) === 0) return err('MCP 已变更或授权已撤销');
     const scope=row.scope==='system'||row.scope==='admin'?row.scope:'user';
-    if (scope==='user' ? row.owner_user_id!==ctx.userId : row.granted===0) return err('MCP 已变更或授权已撤销');
+    const federated=!!String(row.federation_device_id || '');
+    if (scope==='user' ? row.owner_user_id!==ctx.userId : (!federated && row.granted===0)) return err('MCP 已变更或授权已撤销');
     let text:string;
     if (String(row.federation_device_id || '')) {
       if (scope !== 'system') return err('MCP 已变更或授权已撤销');

@@ -207,6 +207,7 @@ export function McpTab({ role }: { role: string }) {
   const [grantUsers, setGrantUsers] = useState<any[]>([]);
   const [grantMap, setGrantMap] = useState<Record<string, boolean>>({});
   const [grantBusy, setGrantBusy] = useState(false);
+  const [useBusy, setUseBusy] = useState("");
   const load = useCallback(async () => {
     try { setItems((await api<{ servers: any[] }>("/api/v1/mcp/servers")).servers || []); } catch (e) { setErr(errMessage(e)); }
   }, []);
@@ -233,6 +234,15 @@ export function McpTab({ role }: { role: string }) {
       setGrantMap(Object.fromEntries((res.grants || []).map((x) => [x.userId, x.granted])));
     } catch (e) { setErr(errMessage(e)); }
     finally { setGrantBusy(false); }
+  }
+  async function toggleUse(s: any, enabled: boolean) {
+    setErr(""); setMsg(""); setUseBusy(s.id);
+    try {
+      const res = await api<{ server: any }>(`/api/v1/mcp/servers/${s.id}/use`, { method: "PUT", body: JSON.stringify({ enabled }) });
+      setItems((list) => list.map((item) => item.id === s.id ? { ...item, ...res.server } : item));
+      setMsg(enabled ? `已启用 ${s.name}（仅对当前账号）` : `已停用 ${s.name}（仅对当前账号）`);
+    } catch (e) { setErr(errMessage(e)); }
+    finally { setUseBusy(""); }
   }
   function startEdit(s: any | null) {
     setErr(""); setMsg("");
@@ -282,10 +292,11 @@ export function McpTab({ role }: { role: string }) {
                 <td className="muted small">{s.lastStatus === "ok" ? `正常 · ${(s.tools || []).map((t: any) => t.name).join(", ")}` : s.lastStatus === "error" ? `失败：${s.lastError}` : "未测试"}</td>
                 <td>
                   <div className="actions">
+                    {s.canToggleUse && <label className="check-row" title="当前用户是否在本机使用此 MCP"><input type="checkbox" checked={!!s.userEnabled} disabled={useBusy === s.id} onChange={(e) => void toggleUse(s, e.target.checked)} /><span className="small">使用</span></label>}
                     {s.canManageGrants && <button className="small-btn" type="button" onClick={() => void openGrants(s)}>共享</button>}
                     {s.canManage && <><button className="small-btn" type="button" onClick={() => void test(s)}>测试</button> <button className="small-btn" type="button" onClick={() => startEdit(s)}>编辑</button> <button className="danger small-btn" type="button" onClick={() => void remove(s)}>删除</button></>}
                     {s.remote && <span className="muted small">跨设备共享</span>}
-                    {!s.canManage && !s.canManageGrants && !s.remote && <span className="muted small">只读</span>}
+                    {!s.canManage && !s.canManageGrants && !s.remote && !s.canToggleUse && <span className="muted small">只读</span>}
                   </div>
                 </td>
               </tr>
